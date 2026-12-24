@@ -1,6 +1,8 @@
 //! Ace Rig: tray power tool for WSL. Phase 0/1 core.
 
 mod game;
+#[allow(dead_code)]
+mod hook;
 mod icons;
 mod live;
 mod perf;
