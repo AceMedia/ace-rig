@@ -379,6 +379,9 @@ fn apply_hook(app: &AppHandle, asked: bool, edge: Option<Edge>) -> Result<(), St
         }
     }
     let config = bar.config(edge.or_else(edge_now).unwrap_or(Edge::Bottom));
+    if let Err(e) = taskbar::start_guard() {
+        log(&format!("the taskbar guard did not start: {e}"));
+    }
     // Only a click may bring it back after a trip.
     let result = if asked { hook::enable(&config) } else { hook::resume(&config) };
     *ERROR.lock().unwrap() = result.clone().err();
@@ -401,10 +404,34 @@ fn moved(seen: &mut Option<Edge>, now: Option<Edge>) -> bool {
     seen.replace(now).is_some_and(|was| was != now)
 }
 
+/// Loads the part inside Explorer when Ace Rig starts. Right after signing in, Explorer may
+/// still be building its taskbar, so this waits for that and tries again once or twice before
+/// anything is shown as wrong.
+fn load_at_start(app: &AppHandle) {
+    const TRIES: u32 = 3;
+    for n in 1..=TRIES {
+        hook::wait_until_ready();
+        // Meanwhile the user may have changed it, or it was loaded by a click.
+        if QUITTING.load(Ordering::SeqCst) || !saved(app).hook || APPLIED.lock().unwrap().is_some() {
+            return;
+        }
+        if apply_hook(app, false, None).is_ok() || matches!(hook::status(), HookStatus::Tripped { .. }) {
+            break;
+        }
+        if n < TRIES {
+            *ERROR.lock().unwrap() = None;
+            std::thread::sleep(Duration::from_secs(10));
+        }
+    }
+    announce(app);
+}
+
 /// Called now and then. When the taskbar was moved, perhaps in Windows Settings, the size saved
 /// for its new edge applies.
 pub fn check_edge(app: &AppHandle) {
-    if taskbar::hidden() && !QUITTING.load(Ordering::SeqCst) {
+    // It also watches over the part inside Explorer when this Ace Rig is ended.
+    let needed = taskbar::hidden() || APPLIED.lock().unwrap().is_some();
+    if needed && !QUITTING.load(Ordering::SeqCst) {
         // Does nothing while the guard is alive.
         let _ = taskbar::start_guard();
     }
@@ -551,10 +578,11 @@ pub fn start(app: &AppHandle) {
     taskbar::recover();
     let app = app.clone();
     std::thread::spawn(move || {
-        let bar = saved(&app);
         apply_hide(&app);
-        if bar.hook {
-            let _ = apply_hook(&app, false, None);
+        if saved(&app).hook {
+            // Not here: this thread also passes the events on.
+            let app = app.clone();
+            std::thread::spawn(move || load_at_start(&app));
         }
         announce(&app);
         for e in events {

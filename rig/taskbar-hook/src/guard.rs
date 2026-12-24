@@ -9,6 +9,7 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use windows_sys::Win32::Foundation::{FILETIME, STILL_ACTIVE};
+use windows_sys::Win32::System::RemoteDesktop::*;
 use windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
@@ -85,9 +86,10 @@ impl Guard {
             }
             return None;
         }
-        // Ace Rig closed just after the library had left, so nobody saw how it went on. A
-        // crashed Explorer is replaced at once; one that started later has nothing to do with us.
-        if leaving && shell_started().is_some_and(|s| s > at + SOON) {
+        // Ace Rig closed just after the library had left, so nobody saw how it went on. If the
+        // user has signed in since, that is why Explorer is another one. And a crashed Explorer
+        // is replaced at once; one that started later has nothing to do with us.
+        if leaving && (signed_in().is_some_and(|s| s > at) || shell_started().is_some_and(|s| s > at + SOON)) {
             let _ = fs::remove_file(self.attempt());
             return None;
         }
@@ -140,6 +142,19 @@ impl Guard {
         self.mark(pid, "leaving").ok()
     }
 
+    /// The marker there is now, if it is about process `pid`.
+    pub fn current(&self, pid: u32) -> Option<Mark> {
+        let _one = lock(&ONE);
+        let text = fs::read_to_string(self.attempt()).ok()?;
+        (text.split_whitespace().next()?.parse() == Ok(pid)).then_some(Mark(text))
+    }
+
+    /// Whether another marker than this one was written since.
+    pub fn replaced(&self, mark: &Mark) -> bool {
+        let _one = lock(&ONE);
+        fs::read_to_string(self.attempt()).is_ok_and(|now| now != mark.0)
+    }
+
     pub fn end(&self, mark: &Mark) {
         let _one = lock(&ONE);
         if fs::read_to_string(self.attempt()).is_ok_and(|now| now == mark.0) {
@@ -162,11 +177,31 @@ fn now() -> u64 {
     join(t)
 }
 
+/// When the user signed in to this session. Also right after a fast start of the PC, which
+/// keeps the system running but signs everybody out.
+fn signed_in() -> Option<u64> {
+    let mut at = std::ptr::null_mut();
+    let mut size = 0;
+    unsafe {
+        if WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTSSessionInfo, &mut at, &mut size) == 0 {
+            return None;
+        }
+        let time = (size as usize >= std::mem::size_of::<WTSINFOW>()).then(|| std::ptr::read_unaligned(at as *const WTSINFOW).LogonTime);
+        WTSFreeMemory(at.cast());
+        time.filter(|t| *t > 0).map(|t| t as u64)
+    }
+}
+
 /// When the Explorer that shows the desktop started.
 fn shell_started() -> Option<u64> {
     let mut pid = 0;
     unsafe { GetWindowThreadProcessId(GetShellWindow(), &mut pid) };
     started(pid)
+}
+
+/// How long a process has been running. None when it is not.
+pub fn age(pid: u32) -> Option<std::time::Duration> {
+    started(pid).map(|s| std::time::Duration::from_nanos(now().saturating_sub(s).saturating_mul(100)))
 }
 
 /// When a running process started. None when it is not running.
@@ -235,10 +270,19 @@ mod tests {
         let Some(shell) = shell_started() else { return };
         let (g, dir) = fresh("out");
         let mark = |at: u64| fs::write(dir.join("attempt"), format!("{} 12345 {at} leaving", std::process::id())).unwrap();
+        let signed_in = signed_in().expect("the time of the sign-in");
+        assert!(signed_in < now() && signed_in > now() - 400 * 86_400 * SECOND, "a plausible time");
         mark(shell - SOON - SECOND);
-        assert_eq!((g.tripped(), g.attempting()), (None, false), "the PC was restarted later on");
-        mark(shell - 3 * SECOND);
+        assert_eq!((g.tripped(), g.attempting()), (None, false), "Explorer was restarted later on");
+        mark(signed_in - SECOND);
+        assert_eq!((g.tripped(), g.attempting()), (None, false), "from before the sign-in");
+        // Later than the sign-in and shortly before Explorer, or after both.
+        mark((shell - 3 * SECOND).max(signed_in + SECOND));
         assert!(g.tripped().is_some(), "Explorer was replaced at once");
+        // A load that never came to an end is another matter.
+        g.clear_trip();
+        fs::write(dir.join("attempt"), format!("{} 12345 {} loading", std::process::id(), signed_in - SECOND)).unwrap();
+        assert!(g.tripped().is_some());
         fs::remove_dir_all(dir).unwrap();
     }
 

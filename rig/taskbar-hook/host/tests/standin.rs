@@ -8,7 +8,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{mpsc, OnceLock};
 use std::time::{Duration, Instant};
-use taskbar_hook::control::{Event, Options, Refusal, Session, Target};
+use taskbar_hook::control::{Event, Follower, Options, Refusal, Session, Target};
 use taskbar_hook::geom::Rect;
 use taskbar_hook::proto::{open_of, stop_event, wide, Block, Config, Messages};
 use windows_sys::Win32::Foundation::*;
@@ -191,6 +191,7 @@ fn dying_during_the_load_trips_the_guard() {
 fn a_slow_death_or_a_hang_during_the_load_trips_the_guard() {
     for how in ["--die-slowly", "--hang-on-attach"] {
         let h = Host::new("right", &[how]);
+        dll(); // Building it takes time of its own.
         let begun = Instant::now();
         let Err(Refusal::Tripped(why)) = Session::start(&h.target(), &h.options(), thick(100), |_| {}) else { panic!("{how}") };
         assert!(why.contains("stopped responding") && begun.elapsed() < Duration::from_secs(6), "{how}: {why}");
@@ -222,16 +223,26 @@ fn a_crash_just_after_leaving_trips_the_guard() {
     wait_for(&rx, |e| *e == Event::Healthy);
     assert!(!h.has_file("attempt"));
     s.stop().unwrap();
-    h.say("exit 1");
+    h.say("crash");
     assert!(matches!(wait_for(&rx, |_| true), Event::Tripped(_)));
     assert!(h.has_file("tripped"));
+
+    // Closed the ordinary way in that time, it is no crash.
+    let mut h = Host::new("right", &[]);
+    let (s, rx) = h.load(thick(100));
+    wait_for(&rx, |e| *e == Event::Healthy);
+    s.stop().unwrap();
+    assert!(h.has_file("attempt"));
+    h.say("exit 1");
+    eventually("settled", || !h.has_file("attempt"));
+    assert!(!h.has_file("tripped"));
 
     // And during it: the taskbar goes away while it is asked to put everything back.
     let mut h = Host::new("right", &[]);
     let (s, rx) = h.load(thick(100));
     wait_for(&rx, |e| *e == Event::Healthy);
     h.say("hang 700");
-    h.say("exit 1");
+    h.say("crash");
     let _ = s.stop();
     assert!(matches!(wait_for(&rx, |_| true), Event::Tripped(_)));
     assert!(h.has_file("tripped"));
@@ -326,6 +337,37 @@ fn ace_rig_being_killed_puts_the_bar_back() {
     h.until("out", |h| h.ask("loaded") == "false");
     assert_eq!(h.rect(), NATIVE);
     assert_eq!(rig.view.work(), h.work(48));
+}
+
+#[test]
+fn someone_watches_when_ace_rig_is_killed() {
+    for (last, crash) in [("crash", true), ("exit 1", false), ("rect", false)] {
+        let mut h = Host::new("right", &[]);
+        let mut rig = Rig::new(&h, &[]);
+        eventually("healthy", || !h.has_file("attempt"));
+        h.until("wider", |h| h.rect() == WIDE);
+        let (dir, taskbar, id) = (h.dir.clone(), h.child.id(), rig.child.id());
+        let guard = std::thread::spawn(move || {
+            let f = Follower::follow(&dir, id, || Some(taskbar));
+            f.see_off(Duration::from_millis(1500));
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        if crash {
+            // While it is leaving or just after: both are ours.
+            h.say("hang 500");
+            rig.kill();
+            eventually("on record", || h.has_file("attempt"));
+            h.say(last);
+        } else {
+            rig.kill();
+            h.until("out", |h| h.ask("loaded") == "false");
+            eventually("on record", || h.has_file("attempt"));
+            std::thread::sleep(Duration::from_millis(200));
+            h.say(last);
+        }
+        guard.join().unwrap();
+        assert_eq!((h.has_file("tripped"), h.has_file("attempt")), (crash, false), "{last}");
+    }
 }
 
 #[test]

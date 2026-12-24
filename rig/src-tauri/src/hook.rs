@@ -112,6 +112,19 @@ pub fn resume(config: &HookConfig) -> Result<(), String> {
     os::resume(config)
 }
 
+/// Waits up to a minute until Explorer has finished building its taskbar, as after signing in.
+/// Returns at once when it has, or when the real taskbar may not be touched anyway.
+pub fn wait_until_ready() {
+    os::wait_until_ready();
+}
+
+/// For the guard process: waits until the Ace Rig with this process id has ended. What it
+/// returns is to be run last. It takes some seconds, and sees to it that an Explorer that
+/// crashes over the library's leaving goes on record.
+pub fn follow(rig: u32) -> Box<dyn FnOnce()> {
+    os::follow(rig)
+}
+
 /// Waits a few seconds at most until the library that an ended Ace Rig had loaded has put the
 /// taskbar back and left. Returns at once when there is none.
 pub fn wait_until_out() {
@@ -149,6 +162,10 @@ mod os {
         Err("This needs Windows.".into())
     }
     pub fn wait_until_out() {}
+    pub fn wait_until_ready() {}
+    pub fn follow(_: u32) -> Box<dyn FnOnce()> {
+        Box::new(|| {})
+    }
     pub fn disable() -> Result<(), String> {
         Ok(())
     }
@@ -308,18 +325,37 @@ mod os {
         }
     }
 
+    /// Waits for a taskbar that can be worked on. False when there is none within a minute, or
+    /// none that may be touched.
+    fn ready() -> bool {
+        /// An Explorer that has run this long is done with its taskbar.
+        const OLD: Duration = Duration::from_secs(30);
+        let begun = Instant::now();
+        while begun.elapsed() < Duration::from_secs(60) {
+            let Ok(t) = target(&state_dir()) else { return false };
+            if let Ok(pid) = control::process(&t) {
+                if taskbar_hook::guard::age(pid).is_some_and(|a| a > OLD) {
+                    return true;
+                }
+                // Its window comes first, the rest a little later.
+                std::thread::sleep(Duration::from_secs(4));
+                if control::process(&t) == Ok(pid) {
+                    return true;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        false
+    }
+
+    pub fn wait_until_ready() {
+        ready();
+    }
+
     /// Explorer was restarted the ordinary way: load again once its taskbar is back.
     fn reload(turn: u64) {
         let dir = state_dir();
-        let begun = Instant::now();
-        while begun.elapsed() < Duration::from_secs(60) {
-            std::thread::sleep(Duration::from_secs(1));
-            let Ok(t) = target(&dir) else { return };
-            if control::check(&t).is_err() {
-                continue;
-            }
-            // Its window comes first, the rest a little later.
-            std::thread::sleep(Duration::from_secs(4));
+        if ready() {
             let mut w = lock(&hub().work);
             if w.turn != turn {
                 return;
@@ -335,7 +371,7 @@ mod os {
             let c = w.config.clone();
             let _ = load(&mut w, &dir, &c);
             drop(w);
-            return tell(HookEvent::Status(status()));
+            tell(HookEvent::Status(status()));
         }
     }
 
@@ -411,6 +447,11 @@ mod os {
         load(&mut w, &dir, c)
     }
 
+    pub fn follow(rig: u32) -> Box<dyn FnOnce()> {
+        let f = control::Follower::follow(&state_dir(), rig, control::taskbar_process);
+        Box::new(move || f.see_off(Duration::from_secs(5)))
+    }
+
     pub fn wait_until_out() {
         let begun = Instant::now();
         while control::taskbar_process().is_some_and(proto::loaded_in) && begun.elapsed() < Duration::from_secs(4) {
@@ -433,7 +474,17 @@ mod os {
     }
 
     #[cfg(test)]
-    mod tests {
+    pub fn off_file(on: bool) {
+        let file = state_dir().join("OFF");
+        if on {
+            std::fs::create_dir_all(state_dir()).and_then(|_| std::fs::write(file, "")).unwrap();
+        } else {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+
+    #[cfg(test)]
+    pub mod tests {
         use super::*;
 
         use std::io::{BufRead, BufReader, Write};
@@ -441,10 +492,17 @@ mod os {
         use taskbar_hook::geom::Rect;
 
         /// The stand-in taskbar of `../taskbar-hook`, as a process of its own.
-        struct Host(Child, BufReader<std::process::ChildStdout>);
+        pub struct Host(Child, BufReader<std::process::ChildStdout>);
 
         impl Host {
-            fn new(name: &str, more: &[&str]) -> Host {
+            /// Its window class.
+            pub fn class(&self) -> String {
+                match &*lock(&STAND_IN) {
+                    Some((Target::StandIn { class, .. }, _)) => class.clone(),
+                    _ => unreachable!(),
+                }
+            }
+            pub fn new(name: &str, more: &[&str]) -> Host {
                 let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../taskbar-hook");
                 let built = Command::new(env!("CARGO")).args(["build", "-q", "-j", "4", "--locked", "-p", "taskbar-host", "-p", "ace-taskbar-hook"]).env_remove("CARGO_TARGET_DIR").current_dir(&root).status().unwrap();
                 assert!(built.success());
@@ -462,7 +520,7 @@ mod os {
             fn say(&mut self, what: &str) {
                 writeln!(self.0.stdin.as_mut().unwrap(), "{what}").unwrap();
             }
-            fn ask(&mut self, what: &str) -> String {
+            pub fn ask(&mut self, what: &str) -> String {
                 self.say(what);
                 let mut line = String::new();
                 self.1.read_line(&mut line).unwrap();
@@ -484,6 +542,24 @@ mod os {
                 assert!(begun.elapsed() < Duration::from_secs(12), "waited in vain: {what}");
                 std::thread::sleep(Duration::from_millis(30));
             }
+        }
+
+        #[test]
+        fn waits_for_a_taskbar_that_is_still_being_built() {
+            let _alone = lock(&super::super::ALONE);
+            let begun = Instant::now();
+            wait_until_ready();
+            assert!(begun.elapsed() < Duration::from_secs(1), "nothing may be touched, so nothing to wait for");
+            let nowhere = Target::StandIn { class: "AceRigTest.Not.There".into(), pid: std::process::id(), screen: Rect::default() };
+            *lock(&STAND_IN) = Some((nowhere, PathBuf::new()));
+            let waiting = std::thread::spawn(ready);
+            std::thread::sleep(Duration::from_millis(1500));
+            assert!(!waiting.is_finished());
+            let h = Host::new("late", &[]);
+            let there = Instant::now();
+            assert!(waiting.join().unwrap());
+            assert!(there.elapsed() > Duration::from_secs(3), "and a little longer: {:?}", there.elapsed());
+            drop(h);
         }
 
         #[test]
@@ -588,6 +664,9 @@ mod os {
         }
     }
 }
+
+#[cfg(all(test, windows))]
+pub use os::{off_file, tests::Host};
 
 /// Tests that use the one hub or the stand-in taskbar take turns, and so does one that takes
 /// the time: the stand-in is built by its test, which keeps the PC busy.

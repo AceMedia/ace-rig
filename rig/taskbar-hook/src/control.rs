@@ -14,6 +14,7 @@ use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::LibraryLoader::*;
 use windows_sys::Win32::System::SystemInformation::GetWindowsDirectoryW;
 use windows_sys::Win32::System::Threading::*;
+use windows_sys::Win32::System::WindowsProgramming::QueryUnbiasedInterruptTime;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 /// The name of the library's hook procedure.
@@ -148,7 +149,12 @@ fn find(target: &Target) -> Result<(HWND, u32, u32, String), Refusal> {
 
 /// Whether the target looks like something the library can work on. Changes nothing.
 pub fn check(target: &Target) -> Result<(), Refusal> {
-    find(target).map(|_| ())
+    process(target).map(|_| ())
+}
+
+/// The same, and says which process the taskbar is in.
+pub fn process(target: &Target) -> Result<u32, Refusal> {
+    find(target).map(|f| f.1)
 }
 
 /// The process that shows the real taskbar. Looks only.
@@ -178,6 +184,10 @@ impl Loaded {
     }
     /// From here until some time after it has left, a crash counts as ours again.
     fn mark_leaving(&self) {
+        if shutting_down() {
+            // Explorer is about to close whatever happens here.
+            return self.unmark();
+        }
         if let Some(new) = self.guard.begin_leaving(self.pid) {
             *self.mark() = Some(new);
         }
@@ -303,7 +313,11 @@ impl Session {
         match library.deliver(window, thread, messages.attach, number) {
             Some(Ok(())) => {}
             Some(Err(_)) => return Err(given_up("The taskbar stopped responding while the taskbar part was being loaded.")),
-            None => return Err(fail(proto::last("SetWindowsHookEx"))),
+            None => {
+                let why = proto::last("SetWindowsHookEx");
+                guard.end(&mark); // Nothing was loaded.
+                return Err(fail(why));
+            }
         }
         match block.state.load(Acquire) {
             proto::STATE_NEW => return Err(given_up("The taskbar part did not answer after it was loaded.")),
@@ -419,12 +433,122 @@ fn gone(process: &Handle) -> bool {
     unsafe { WaitForSingleObject(process.0, 0) == WAIT_OBJECT_0 }
 }
 
+/// An NTSTATUS error code: the process ended by a crash. Only for one that has ended.
+fn crashed(process: &Handle) -> bool {
+    let mut code = 0;
+    unsafe { GetExitCodeProcess(process.0, &mut code) != 0 && code >= 0xC000_0000 }
+}
+
+/// Time during which the PC was awake.
+fn awake() -> Duration {
+    let mut t = 0;
+    unsafe { QueryUnbiasedInterruptTime(&mut t) };
+    Duration::from_nanos(t.saturating_mul(100))
+}
+
+/// Tells a taskbar that hangs from one, or an Ace Rig, that only slept.
+struct Pulse {
+    beat: u32,
+    since: Duration,
+    looked: Duration,
+}
+
+impl Pulse {
+    /// Looks are far closer together than this unless everything stood still.
+    const GAP: Duration = Duration::from_secs(2);
+
+    fn new(beat: u32, now: Duration) -> Self {
+        Pulse { beat, since: now, looked: now }
+    }
+    /// How long the taskbar has been silent while it could have been heard.
+    fn silent(&mut self, beat: u32, now: Duration) -> Duration {
+        if beat != self.beat || now.saturating_sub(self.looked) > Self::GAP {
+            (self.beat, self.since) = (beat, now);
+        }
+        self.looked = now;
+        now.saturating_sub(self.since)
+    }
+}
+
+/// Stands by in a process of its own, for the case that Ace Rig is ended and cannot see how
+/// Explorer gets on with the library's leaving.
+pub struct Follower {
+    guard: Guard,
+    explorer: Option<(u32, Handle)>,
+    loaded: bool,
+    mark: Option<Mark>,
+}
+
+impl Follower {
+    /// Returns once process `rig` has ended. `find` says which process the taskbar is in.
+    pub fn follow(dir: &Path, rig: u32, find: impl Fn() -> Option<u32>) -> Follower {
+        let mut f = Follower { guard: Guard::new(dir), explorer: None, loaded: false, mark: None };
+        let rig = Handle(unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, rig) });
+        loop {
+            // Held on to, so that it can still say how it ended.
+            if f.explorer.as_ref().is_none_or(|(_, h)| gone(h)) {
+                let open = |pid| (pid, Handle(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, pid) }));
+                f.explorer = find().map(open).filter(|(_, h)| !h.0.is_null());
+            }
+            f.loaded = f.explorer.as_ref().is_some_and(|(pid, _)| proto::loaded_in(*pid));
+            if rig.0.is_null() || unsafe { WaitForSingleObject(rig.0, 1000) } != WAIT_TIMEOUT {
+                break;
+            }
+        }
+        if let Some((pid, _)) = &f.explorer {
+            f.loaded |= proto::loaded_in(*pid);
+            f.mark = f.guard.current(*pid);
+            if f.mark.is_none() && f.loaded && !shutting_down() {
+                f.mark = f.guard.begin_leaving(*pid);
+            }
+        }
+        f
+    }
+
+    /// Watches Explorer until the library has been gone for `after`, and settles the marker.
+    pub fn see_off(self, after: Duration) {
+        let Some((pid, process)) = &self.explorer else { return };
+        if !self.loaded && self.mark.is_none() {
+            return;
+        }
+        let settle = || {
+            if let Some(m) = &self.mark {
+                self.guard.end(m);
+            }
+        };
+        let begun = Instant::now();
+        let mut out_at: Option<Instant> = None;
+        while out_at.is_none_or(|t| t.elapsed() < after) {
+            unsafe { WaitForSingleObject(process.0, 50) };
+            // A new Ace Rig has loaded it again, and looks after that itself.
+            if self.mark.as_ref().is_some_and(|m| self.guard.replaced(m)) {
+                return;
+            }
+            if gone(process) {
+                if crashed(process) || (out_at.is_none() && !shutting_down()) {
+                    self.guard.trip("Windows Explorer closed while the taskbar part was leaving, after Ace Rig had ended.");
+                } else {
+                    settle();
+                }
+                return;
+            }
+            if out_at.is_none() && !proto::loaded_in(*pid) {
+                out_at = Some(Instant::now());
+            }
+            if out_at.is_none() && begun.elapsed() > Duration::from_secs(600) {
+                return; // The marker says the rest.
+            }
+        }
+        settle();
+    }
+}
+
 /// Follows one load to its end, and Explorer for a little longer.
 fn watch(l: &Loaded, opt: &Options, on_event: &dyn Fn(Event)) {
-    let begun = Instant::now();
+    let begun = awake();
     let mut healthy = false;
     let mut seen = 0;
-    let (mut beat, mut beat_at) = (l.block.beat.load(Relaxed), Instant::now());
+    let mut pulse = Pulse::new(l.block.beat.load(Relaxed), begun);
     let end = |e: Event| {
         l.done.store(true, Release);
         on_event(e);
@@ -433,12 +557,7 @@ fn watch(l: &Loaded, opt: &Options, on_event: &dyn Fn(Event)) {
         l.guard.trip(why);
         end(Event::Tripped(why.into()));
     };
-    let crashed = || {
-        let mut code = 0;
-        unsafe { GetExitCodeProcess(l.process.0, &mut code) };
-        // An NTSTATUS error code.
-        code >= 0xC000_0000
-    };
+    let crashed = || crashed(&l.process);
     loop {
         unsafe { WaitForSingleObject(l.process.0, 50) };
         let leaving = l.leaving.load(Acquire);
@@ -453,6 +572,9 @@ fn watch(l: &Loaded, opt: &Options, on_event: &dyn Fn(Event)) {
         }
         if gone(&l.process) {
             // However long it had been running, a crash is a crash.
+            if !crashed() && leaving && l.out() {
+                return l.unmark(); // Closed the ordinary way, after everything was put back.
+            }
             if !crashed() && (shutting_down() || (healthy && !leaving)) {
                 l.unmark();
                 return end(Event::Closed);
@@ -475,14 +597,12 @@ fn watch(l: &Loaded, opt: &Options, on_event: &dyn Fn(Event)) {
             proto::STATE_FAULT => return tripped(&l.block.reason()),
             _ => {}
         }
-        let now = l.block.beat.load(Relaxed);
-        if now != beat {
-            (beat, beat_at) = (now, Instant::now());
-        } else if beat_at.elapsed() > opt.hang {
+        let now = awake();
+        if pulse.silent(l.block.beat.load(Relaxed), now) > opt.hang {
             unsafe { SetEvent(l.stop.0) };
             return tripped("The taskbar stopped responding while the taskbar part was loaded.");
         }
-        if !healthy && begun.elapsed() > opt.healthy {
+        if !healthy && now.saturating_sub(begun) > opt.healthy {
             healthy = true;
             l.unmark();
             on_event(Event::Healthy);
@@ -493,7 +613,9 @@ fn watch(l: &Loaded, opt: &Options, on_event: &dyn Fn(Event)) {
     while out_at.is_none_or(|t| t.elapsed() < opt.after) {
         unsafe { WaitForSingleObject(l.process.0, 50) };
         if gone(&l.process) {
-            if !crashed() && shutting_down() {
+            // Restarted by the user, for one. While the library is still in there, though, that
+            // may be how a hang was ended.
+            if !crashed() && (shutting_down() || out_at.is_some() || l.out()) {
                 break;
             }
             return tripped("Windows Explorer closed or restarted while the taskbar part was being taken out, or just after.");
@@ -506,4 +628,30 @@ fn watch(l: &Loaded, opt: &Options, on_event: &dyn Fn(Event)) {
         }
     }
     l.unmark();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sleep_is_not_a_hang() {
+        let ms = Duration::from_millis;
+        let mut p = Pulse::new(1, ms(0));
+        for t in (50..3000).step_by(50) {
+            assert_eq!(p.silent(1, ms(t)), ms(t), "silence adds up");
+        }
+        assert_eq!(p.silent(2, ms(3000)), ms(0), "heard");
+        assert_eq!(p.silent(2, ms(4000)), ms(1000));
+        // The PC slept, or Ace Rig was held up: nobody was listening.
+        assert_eq!(p.silent(2, ms(3_600_000)), ms(0));
+        assert_eq!(p.silent(2, ms(3_600_050)), ms(50));
+        for t in (3_600_100..3_610_000).step_by(100) {
+            p.silent(2, ms(t));
+        }
+        assert!(p.silent(2, ms(3_610_000)) > ms(8000), "a real hang after waking still counts");
+        let (a, b) = (awake(), Instant::now());
+        std::thread::sleep(ms(60));
+        assert!(awake() - a >= ms(40) && awake() - a <= b.elapsed() + ms(40));
+    }
 }

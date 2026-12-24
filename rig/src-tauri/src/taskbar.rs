@@ -184,6 +184,22 @@ fn home(bar: Rect, edge: Edge, screen: Rect) -> Rect {
     (x, y, x + w, y + h)
 }
 
+/// A taskbar's place flush with its edge, at the size it has now.
+fn flush(bar: Rect, edge: Edge, screen: Rect) -> Rect {
+    let r = home(bar, edge, screen);
+    let (dx, dy) = match edge {
+        Edge::Left => (screen.0 - r.0, 0),
+        Edge::Right => (screen.2 - r.2, 0),
+        Edge::Top => (0, screen.1 - r.1),
+        Edge::Bottom => (0, screen.3 - r.3),
+    };
+    (r.0 + dx, r.1 + dy, r.2 + dx, r.3 + dy)
+}
+
+fn size(r: Rect) -> (i32, i32) {
+    (r.2 - r.0, r.3 - r.1)
+}
+
 fn inside(p: (i32, i32), r: Rect) -> bool {
     p.0 >= r.0 && p.0 < r.2 && p.1 >= r.1 && p.1 < r.3
 }
@@ -428,7 +444,8 @@ const GUARD_ARG: &str = "--taskbar-guard";
 
 /// Starts a second, windowless Ace Rig that waits for this one to end, however it ends, and
 /// then brings the taskbar back. Without it a crash, or Windows closing a hung Ace Rig,
-/// leaves the taskbar hidden until Ace Rig is started again.
+/// leaves the taskbar hidden until Ace Rig is started again. It also watches how Explorer
+/// gets on when the part inside it leaves without an Ace Rig to see that.
 pub fn start_guard() -> std::io::Result<()> {
     static STARTED: Mutex<Option<std::process::Child>> = Mutex::new(None);
     let mut started = STARTED.lock().unwrap_or_else(|e| e.into_inner());
@@ -462,7 +479,7 @@ pub fn ran_as_guard() -> bool {
         return false;
     }
     if let Some(pid) = args.next().and_then(|a| a.parse::<u32>().ok()) {
-        os::wait_for_exit(pid);
+        let see_off = crate::hook::follow(pid);
         // The part inside Explorer notices the end too. It puts back the taskbar's own size
         // first, so that what is measured here is what stays.
         crate::hook::wait_until_out();
@@ -470,6 +487,7 @@ pub fn ran_as_guard() -> bool {
         recover();
         // Time for the requests this posted, and the thread that tells Explorer.
         std::thread::sleep(Duration::from_millis(1500));
+        see_off();
     }
     true
 }
@@ -498,7 +516,7 @@ mod os {
     use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
     use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
     use windows_sys::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
-    use windows_sys::Win32::System::Threading::{CreateMutexW, OpenMutexW, OpenProcess, WaitForSingleObject, INFINITE};
+    use windows_sys::Win32::System::Threading::{CreateMutexW, OpenMutexW};
     use windows_sys::Win32::UI::HiDpi::{SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_LWIN, VK_RWIN};
     use windows_sys::Win32::UI::Shell::{SHAppBarMessage, ABM_GETSTATE, ABS_AUTOHIDE, APPBARDATA};
@@ -758,10 +776,10 @@ mod os {
         }
     }
 
-    /// The true places of taskbars that are sliding, for `restore` to use midway.
-    static SLIDING: Mutex<Vec<(isize, Rect)>> = Mutex::new(Vec::new());
+    /// The true places and edges of taskbars that are sliding, for `restore` to use midway.
+    static SLIDING: Mutex<Vec<(isize, Rect, Edge)>> = Mutex::new(Vec::new());
 
-    fn sliding() -> std::sync::MutexGuard<'static, Vec<(isize, Rect)>> {
+    fn sliding() -> std::sync::MutexGuard<'static, Vec<(isize, Rect, Edge)>> {
         SLIDING.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -822,12 +840,18 @@ mod os {
                     return;
                 }
                 self.stepped = now.saturating_sub(FIRST_MS);
-                sliding().push((w as isize, bar.home));
+                sliding().push((w as isize, bar.home, bar.edge));
                 self.slide = Some(Slide { bar: *bar, asked: bar.home, at: now, moved: false, put_back: 0, leaving: false });
             }
             let Some(s) = &mut self.slide else { return };
+            let is_at = rect_of(w).unwrap_or(s.bar.home);
+            if size(is_at) != size(s.bar.home) {
+                // The part inside Explorer gave it another size on the way.
+                s.bar.home = flush(is_at, s.bar.edge, s.bar.monitor.rect);
+                (s.asked, s.moved) = (is_at, false);
+                sliding().iter_mut().filter(|e| e.0 == w as isize).for_each(|e| e.1 = s.bar.home);
+            }
             let home = s.bar.home;
-            let is_at = rect_of(w).unwrap_or(home);
             let shown = visible(w);
 
             if s.leaving {
@@ -1071,9 +1095,15 @@ mod os {
         for mut bar in find_bars(desk) {
             let mut midway = sliding();
             if let Some(i) = midway.iter().position(|s| s.0 == bar.window as isize) {
-                // Not lost, only caught sliding.
-                bar.home = midway.remove(i).1;
-                bar.place = Place::Docked;
+                // Not lost, only caught sliding. Its size may be another by now.
+                let (_, was, edge) = midway.remove(i);
+                let now = rect_of(bar.window).unwrap_or(was);
+                bar.home = if size(now) == size(was) { was } else { flush(now, edge, bar.monitor.rect) };
+                (bar.edge, bar.place) = (edge, Place::Docked);
+                move_to(bar.window, bar.home, null_mut(), SWP_NOZORDER);
+            } else if bar.place == Place::Docked && bar.home != flush(bar.home, bar.edge, bar.monitor.rect) {
+                // Sent to the place it had at another size.
+                bar.home = flush(bar.home, bar.edge, bar.monitor.rect);
                 move_to(bar.window, bar.home, null_mut(), SWP_NOZORDER);
             }
             drop(midway);
@@ -1133,16 +1163,6 @@ mod os {
         }
     }
 
-    /// Returns once the process has ended, or at once if it is already gone.
-    pub fn wait_for_exit(pid: u32) {
-        unsafe {
-            let process = OpenProcess(SYNCHRONIZE, 0, pid);
-            if !process.is_null() {
-                WaitForSingleObject(process, INFINITE);
-                CloseHandle(process);
-            }
-        }
-    }
 
     pub fn marked() -> bool {
         let h = unsafe { OpenMutexW(SYNCHRONIZE, 0, wide(MARK).as_ptr()) };
@@ -1636,6 +1656,205 @@ mod os {
             });
         }
 
+        // ---- Together with the part inside Explorer, on the stand-in taskbar of `taskbar-hook`.
+        // That one is a process of its own, far outside the visible desktop.
+
+        const FAR: Rect = (-12000, -9000, -9440, -7560);
+        const EDGE: (i32, i32) = (-9441, -8300);
+        const AWAY: (i32, i32) = (-11000, -8300);
+
+        /// The fake desk with the other stand-in's taskbar on it.
+        struct Both {
+            desk: FakeDesk,
+            class: &'static str,
+        }
+        impl Desk for Both {
+            fn classes(&self) -> [&'static str; 2] {
+                [self.class, "AceRigTest.None"]
+            }
+            fn monitors(&self) -> Vec<Monitor> {
+                self.desk.monitors()
+            }
+            fn set_work(&self, r: Rect) {
+                self.desk.set_work(r)
+            }
+            fn announce(&self) {}
+            fn pointer(&self) -> (i32, i32) {
+                self.desk.pointer()
+            }
+            fn win_key_down(&self) -> bool {
+                false
+            }
+            fn animations(&self) -> bool {
+                true
+            }
+            fn button_down(&self) -> bool {
+                self.desk.button_down()
+            }
+            fn foreground(&self) -> HWND {
+                null_mut()
+            }
+            fn saved_edge(&self) -> Option<Edge> {
+                None
+            }
+            fn auto_hide(&self) -> bool {
+                false
+            }
+            fn nudge(&self) {}
+        }
+
+        struct Pair {
+            host: crate::hook::Host,
+            both: Both,
+            watcher: Watcher,
+            now: u64,
+            window: HWND,
+        }
+
+        impl Pair {
+            fn new(name: &str, thickness: u32) -> Pair {
+                let mut host = crate::hook::Host::new(name, &[]);
+                // It does not put itself right, so that every wrong place shows.
+                host.ask("correcting 0");
+                let class: &'static str = Box::leak(host.class().into_boxed_str());
+                let work = (FAR.0, FAR.1, FAR.2 - 48, FAR.3);
+                let desk = FakeDesk::new(vec![Monitor { rect: FAR, work, primary: true }]);
+                desk.pointer.set(AWAY);
+                let window = unsafe { FindWindowW(wide(class).as_ptr(), null()) };
+                let mut p = Pair { host, both: Both { desk, class }, watcher: Watcher::default(), now: 1000, window };
+                p.wear(thickness);
+                p
+            }
+            fn wear(&mut self, thickness: u32) {
+                crate::hook::enable(&crate::hook::HookConfig { thickness, ..Default::default() }).unwrap();
+                self.host.ask("rect");
+            }
+            fn pass(&mut self, ms: u64) {
+                let o = HideOptions { reveal_ms: 0, linger_ms: 0, slide_ms: 200 };
+                for _ in 0..ms / 10 {
+                    self.now += 10;
+                    self.watcher.step(&self.both, self.now, false, 0, o);
+                    std::thread::sleep(Duration::from_millis(3));
+                }
+            }
+            /// Its place counted from the edge: how far in it reaches, and its thickness.
+            fn at(&self) -> (i32, i32) {
+                let r = rect_of(self.window).unwrap();
+                (FAR.2 - r.0, r.2 - r.0)
+            }
+            fn come(&mut self, thick: i32) {
+                self.both.desk.pointer.set(EDGE);
+                self.pass(600);
+                assert_eq!((self.at(), visible(self.window)), ((thick, thick), true), "in view");
+            }
+            fn go(&mut self) {
+                self.both.desk.pointer.set(AWAY);
+                self.pass(900);
+                assert!(!visible(self.window), "out of view");
+            }
+            fn quit(&mut self) {
+                crate::hook::disable().unwrap();
+                restore(&self.both);
+                let w = self.window;
+                let ok = || visible(w) && rect_of(w) == Some((FAR.2 - 48, FAR.1, FAR.2, FAR.3));
+                soon("the taskbar as Windows has it", ok);
+                std::thread::sleep(Duration::from_millis(700));
+                assert!(ok(), "and it stays: {:?}", self.at());
+                assert_eq!(self.both.desk.work(0), (FAR.0, FAR.1, FAR.2 - 48, FAR.3));
+                assert_eq!(self.host.ask("hooked"), "false");
+            }
+        }
+
+        #[test]
+        fn hiding_and_resizing_work_together() {
+            let _alone = crate::hook::ALONE.lock().unwrap_or_else(|e| e.into_inner());
+            let _px = RealPixels::new();
+            let mut p = Pair::new("together", 100);
+            assert_eq!(p.at(), (100, 100));
+            p.go();
+            assert_eq!(p.both.desk.work(0), FAR);
+            p.come(100);
+            p.go();
+            // Another size while it is hidden.
+            p.wear(140);
+            assert!(!visible(p.window), "it stays hidden");
+            p.come(140);
+            // And while it slides: it goes on to the right place.
+            p.both.desk.pointer.set(AWAY);
+            p.pass(100);
+            assert!(p.at().0 < 140 && visible(p.window));
+            p.wear(80);
+            p.pass(900);
+            assert!(!visible(p.window));
+            p.come(80);
+            p.both.desk.pointer.set(AWAY);
+            p.pass(100);
+            p.wear(120);
+            p.come(120);
+
+            // The edge is dragged, then it hides, and comes back at its new size.
+            let point = |x: i32, y: i32| ((y as u16 as u32) << 16 | x as u16 as u32) as isize;
+            let (x, y) = (FAR.2 - 118, FAR.1 + 700);
+            unsafe { SendMessageW(p.window, WM_NCLBUTTONDOWN, HTLEFT as usize, point(x, y)) };
+            p.both.desk.down.set(true);
+            p.both.desk.pointer.set((x, y));
+            p.pass(50);
+            let mut at = 120;
+            for to in [130, 150, 170] {
+                unsafe { SendMessageW(p.window, WM_MOUSEMOVE, 1, point(at - to + 2, 700)) };
+                at = p.at().1;
+                p.both.desk.pointer.set((FAR.2 - to + 2, y));
+                p.pass(50);
+                assert_eq!((p.at(), at), ((to, to), to));
+            }
+            unsafe { SendMessageW(p.window, WM_LBUTTONUP, 0, point(2, 700)) };
+            p.both.desk.down.set(false);
+            p.go();
+            p.come(170);
+            p.quit();
+        }
+
+        #[test]
+        fn quitting_midway_leaves_a_taskbar_in_its_place() {
+            let _alone = crate::hook::ALONE.lock().unwrap_or_else(|e| e.into_inner());
+            let _px = RealPixels::new();
+            for ms in [30, 80, 130, 180, 230] {
+                // On its way out, on its way in, and hidden.
+                let mut p = Pair::new(&format!("out{ms}"), 100);
+                p.pass(ms);
+                p.quit();
+                p.wear(100);
+                p.watcher = Watcher::default();
+                p.go();
+                p.both.desk.pointer.set(EDGE);
+                p.pass(ms);
+                p.quit();
+            }
+            let mut p = Pair::new("hidden", 100);
+            p.go();
+            p.quit();
+        }
+
+        #[test]
+        fn the_off_file_works_while_it_is_hidden() {
+            let _alone = crate::hook::ALONE.lock().unwrap_or_else(|e| e.into_inner());
+            let _px = RealPixels::new();
+            let mut p = Pair::new("off", 100);
+            p.go();
+            crate::hook::off_file(true);
+            let start = Instant::now();
+            while p.host.ask("hooked") == "true" {
+                assert!(start.elapsed() < Duration::from_secs(8));
+                p.pass(50);
+            }
+            crate::hook::off_file(false);
+            // It is shown in case nobody is there. Ace Rig is, and hides it again.
+            p.pass(900);
+            assert!(!visible(p.window));
+            p.come(48);
+            p.quit();
+        }
+
         /// The real loop in real time, watched from outside. `snap` puts the bar back that often.
         fn time_a_visit(all: &StandIns, snap: Option<u32>) -> (u128, u128, u128, usize) {
             let s = real_screen();
@@ -1784,7 +2003,7 @@ mod os {
     }
     pub fn nudge() {}
     pub fn mark(_on: bool) {}
-    pub fn wait_for_exit(_pid: u32) {}
+
     pub fn marked() -> bool {
         false
     }
