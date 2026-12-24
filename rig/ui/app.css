@@ -250,3 +250,13 @@ body.glitching .wordmark .g-m { animation: gl-m .9s steps(1) infinite; }
 .pop-limits .ace-cassette > .cassette-aperture > .btn { min-height: 0; min-block-size: 0; padding-block: 7px; font-size: 13px; }
 .pop-limits .ace-cassette > .cassette-aperture { display: flex; width: 100%; }
 .pop-limits .ace-cassette > .cassette-aperture > .btn { flex: 1 1 0; min-width: 0; justify-content: center; }
+/* Tray menu sections. */
+.pop-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--hairline); }
+.pop-tabs button { all: unset; flex: 1 1 0; text-align: center; padding: 6px 0 7px; cursor: pointer; font-weight: 650; font-size: 13px; color: var(--muted); box-shadow: inset 0 -2px 0 transparent; }
+.pop-tabs button:hover { color: var(--fg, inherit); }
+.pop-tabs button[aria-selected="true"] { color: inherit; box-shadow: inset 0 -2px 0 var(--accent); }
+.pop-charts { display: flex; flex-direction: column; gap: 6px; padding: 0 10px; }
+.pop-charts .chart-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 3px; }
+.pop-charts .chart-head b { font-size: 16px; font-variant-numeric: tabular-nums; }
+.pop-charts .chart-head small { margin-left: auto; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pop-charts canvas { height: 44px; }
