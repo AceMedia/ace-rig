@@ -146,10 +146,22 @@ pub fn stays() -> bool {
     os::stays()
 }
 
+/// Whether the kill switch file keeps the library out. That is no trip.
+pub fn switched_off() -> bool {
+    os::switched_off()
+}
+
 /// Closes Explorer the way installers do and starts it again. Its folder windows close. Only for
-/// the user's own click, after they were told that.
+/// the user's own click, after they were told that. Returns once there is a taskbar again, and
+/// that is the only success.
 pub fn restart_explorer() -> Result<(), String> {
     os::restart_explorer()
+}
+
+/// For the guard process: if the Ace Rig with this process id ended while it was restarting
+/// Explorer, sees to it that there is a taskbar again.
+pub fn finish_restart(rig: u32) {
+    os::finish_restart(rig);
 }
 
 /// Why it was not loaded when `wait_until_ready` waited in vain.
@@ -204,9 +216,13 @@ mod os {
     pub fn stays() -> bool {
         false
     }
+    pub fn switched_off() -> bool {
+        false
+    }
     pub fn restart_explorer() -> Result<(), String> {
         Err("This needs Windows.".into())
     }
+    pub fn finish_restart(_: u32) {}
     pub fn follow(_: u32) -> Box<dyn FnOnce()> {
         Box::new(|| {})
     }
@@ -219,10 +235,11 @@ mod os {
 mod os {
     use super::*;
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{mpsc, Mutex, MutexGuard, OnceLock};
     use std::time::{Duration, Instant};
     use taskbar_hook::control::{self, Event, LiveConsent, Options, Refusal, Session, Target, LIVE_FILE};
-    use taskbar_hook::guard::Guard;
+    use taskbar_hook::guard::{self, Guard};
     use taskbar_hook::proto::{self, Config};
 
     const LIBRARY: &str = "ace_taskbar_hook.dll";
@@ -331,6 +348,14 @@ mod os {
 
     pub fn listen(f: Box<dyn Fn(HookEvent) + Send + Sync>) {
         let _ = LISTENER.set(f);
+        tidy(&state_dir());
+    }
+
+    /// Files that an earlier version kept there and nothing reads any more.
+    fn tidy(dir: &Path) {
+        for f in ["sizes", "sizes.new"] {
+            let _ = std::fs::remove_file(dir.join(f));
+        }
     }
 
     /// Into Ace Rig's log. A test has one of its own.
@@ -365,7 +390,16 @@ mod os {
     fn heard(turn: u64, e: Event) {
         match e {
             Event::Resized(px) => {
-                lock(&hub().work).config.thickness = px;
+                let mut w = lock(&hub().work);
+                if !w.config.drag_resize {
+                    // Turned off while the drag was ending. What it wrote goes again.
+                    if let Some(s) = w.session.as_ref().filter(|s| s.running()) {
+                        let _ = s.apply(settings(&state_dir(), &w.config));
+                    }
+                    return;
+                }
+                w.config.thickness = px;
+                drop(w);
                 tell(HookEvent::Resized(px));
             }
             Event::Menu { x, y } => tell(HookEvent::ContextMenu { x, y }),
@@ -488,24 +522,118 @@ mod os {
     }
 
     pub fn stays() -> bool {
-        // Busy: it is being loaded or taken out just now.
-        let at_work = hub().work.try_lock().map_or(true, |w| w.session.as_ref().is_some_and(Session::running));
-        !at_work && explorer().is_some_and(proto::held_in)
+        static LAST: AtomicBool = AtomicBool::new(false);
+        // Busy: it is being loaded or taken out just now, and the last answer has to do.
+        let Ok(w) = hub().work.try_lock() else { return LAST.load(Ordering::SeqCst) };
+        let now = !w.session.as_ref().is_some_and(Session::running) && explorer().is_some_and(proto::held_in);
+        LAST.store(now, Ordering::SeqCst);
+        now
     }
 
+    pub fn switched_off() -> bool {
+        Guard::new(&state_dir()).switched_off()
+    }
+
+    /// While a restart runs, this file says whose it is and which Explorer is being closed.
+    const RESTARTING: &str = "restarting";
+    const TENTH: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 100 });
+    /// Windows, as a rule, starts Explorer again itself within this time.
+    const BY_ITSELF: Duration = TENTH.saturating_mul(50);
+    /// An Explorer that is starting has a taskbar by then.
+    const STARTING: Duration = TENTH.saturating_mul(200);
+    /// The guard cannot know whether the old one has been told to close.
+    const CLOSING: Duration = TENTH.saturating_mul(300);
+
+    /// The Explorer that is to go. Its number alone could be another process's by now.
+    struct Old {
+        pid: u32,
+        born: u64,
+    }
+
+    impl Old {
+        fn gone(&self) -> bool {
+            guard::started(self.pid) != Some(self.born)
+        }
+    }
+
+    /// What a restart sees and does. A test has the stand-in for it, never Explorer.
+    #[cfg(not(test))]
+    mod shell {
+        pub fn taskbar() -> Option<u32> {
+            super::control::taskbar_process()
+        }
+        pub fn another(than: u32) -> bool {
+            super::guard::runs_here("explorer.exe", than)
+        }
+        pub fn start() -> Result<(), String> {
+            let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+            std::process::Command::new(std::path::PathBuf::from(windows).join("explorer.exe")).spawn().map(drop).map_err(|e| format!("Windows Explorer could not be started: {e}"))
+        }
+    }
+    #[cfg(test)]
+    use tests::shell;
+
     pub fn restart_explorer() -> Result<(), String> {
-        let pid = explorer().ok_or("Windows Explorer shows no taskbar just now.")?;
-        restart::close_and_start(pid).map_err(|e| format!("Windows Explorer did not restart (error {e}). You can do it in Task Manager: choose Windows Explorer, then Restart."))?;
-        // Windows starts it again itself. Should that fail, there must still be a taskbar.
+        restart_with(restart::close_and_start)
+    }
+
+    fn restart_with(close: impl FnOnce(u32) -> Result<(), u32>) -> Result<(), String> {
+        const NONE: &str = "Windows Explorer shows no taskbar just now.";
+        let pid = explorer().ok_or(NONE)?;
+        let old = Old { pid, born: guard::started(pid).ok_or(NONE)? };
+        let (dir, me) = (state_dir(), std::process::id());
+        std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(dir.join(RESTARTING), format!("{me} {pid} {}", old.born))).map_err(|e| format!("The restart could not be prepared: {e}"))?;
+        let closed = close(pid).map_err(|e| format!("Windows Explorer did not restart (error {e}). You can do it in Task Manager: choose Windows Explorer, then Restart."));
+        // Also after an error, which can come when it has closed already.
+        let back = comes_back(&old, if closed.is_ok() { STARTING } else { BY_ITSELF });
+        if shell::taskbar().is_some() {
+            let _ = std::fs::remove_file(dir.join(RESTARTING));
+        }
+        closed.and(back)
+    }
+
+    /// Waits for the taskbar of another Explorer, and starts one if there is none. `patience` is
+    /// for the old one to close.
+    fn comes_back(old: &Old, patience: Duration) -> Result<(), String> {
         let begun = Instant::now();
-        while !cfg!(test) && explorer().is_none_or(|now| now == pid) {
-            if begun.elapsed() > Duration::from_secs(5) {
-                let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-                return std::process::Command::new(PathBuf::from(windows).join("explorer.exe")).spawn().map(drop).map_err(|e| format!("Windows Explorer could not be started: {e}"));
+        let (mut without, mut started) = (None::<Instant>, None::<Instant>);
+        loop {
+            let gone = old.gone();
+            let taskbar = shell::taskbar();
+            if taskbar.is_some_and(|now| gone || now != old.pid) {
+                return Ok(());
+            }
+            if control::shutting_down() {
+                return Err("Windows is signing out.".into());
+            }
+            if gone && started.is_none() {
+                let since = without.get_or_insert_with(Instant::now).elapsed();
+                // A second one beside one that is starting would only open a folder window.
+                if since > if shell::another(old.pid) { STARTING } else { BY_ITSELF } {
+                    shell::start()?;
+                    started = Some(Instant::now());
+                }
+            } else if started.map_or(begun.elapsed() > patience, |s| s.elapsed() > STARTING) {
+                let what = if taskbar.is_some() { "did not close" } else { "has not shown a taskbar yet" };
+                return Err(format!("Windows Explorer {what}. You can restart it in Task Manager: choose Windows Explorer, then Restart."));
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        Ok(())
+    }
+
+    pub fn finish_restart(rig: u32) {
+        let file = state_dir().join(RESTARTING);
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        let mut parts = text.split_whitespace().map(|p| p.parse::<u64>().unwrap_or(0));
+        let (Some(by), Some(pid), Some(born)) = (parts.next(), parts.next(), parts.next()) else { return };
+        if by != rig as u64 {
+            return;
+        }
+        let back = comes_back(&Old { pid: pid as u32, born }, CLOSING);
+        if let Err(e) = back.or_else(|e| if shell::taskbar().is_some() { Ok(()) } else { Err(e) }) {
+            note(&e);
+        }
+        let _ = std::fs::remove_file(file);
     }
 
     /// Windows' Restart Manager, which knows how to close Explorer and bring it back.
@@ -536,6 +664,7 @@ mod os {
             }
         }
     }
+
     fn load(w: &mut Work, dir: &Path, c: &HookConfig) -> Result<(), String> {
         w.session = None;
         w.unable = None;
@@ -587,7 +716,11 @@ mod os {
         if w.too_busy {
             return Some(TOO_BUSY.into());
         }
-        w.session.as_ref().filter(|s| s.running())?;
+        let s = w.session.as_ref()?;
+        if !s.running() {
+            // It left by itself.
+            return Guard::new(&state_dir()).kept_off();
+        }
         let asked = w.config.thickness != 0 || w.config.look.shape == Shape::Dock;
         w.unable.as_ref().filter(|_| asked).map(|why| format!("The taskbar keeps Windows' own size and shape, because its contents could not follow. {why}"))
     }
@@ -605,9 +738,9 @@ mod os {
         let mut w = lock(&hub().work);
         let dir = state_dir();
         if let Some(s) = w.session.as_ref().filter(|s| s.running()) {
-            s.apply(settings(&dir, c))?;
+            let result = s.apply(settings(&dir, c));
             w.config = c.clone();
-            return Ok(());
+            return result;
         }
         let guard = Guard::new(&dir);
         if clicked {
@@ -704,10 +837,207 @@ mod os {
 
         impl Drop for Host {
             fn drop(&mut self) {
-                *lock(&STAND_IN) = None;
+                let mut now = lock(&STAND_IN);
+                // Not the one that has replaced it.
+                if matches!(&*now, Some((Target::StandIn { pid, .. }, _)) if *pid == self.0.id()) {
+                    *now = None;
+                }
+                drop(now);
                 let _ = self.0.kill();
                 let _ = self.0.wait();
             }
+        }
+
+        /// What `restart_explorer` sees and does here. No test ever starts Explorer.
+        pub mod shell {
+            use super::*;
+
+            /// The name of the stand-in that `start` brings, or "" for one without a taskbar.
+            pub static NEXT: Mutex<Option<&str>> = Mutex::new(None);
+            pub static CAME: Mutex<Vec<Host>> = Mutex::new(Vec::new());
+            pub static ANOTHER: AtomicBool = AtomicBool::new(false);
+
+            pub fn taskbar() -> Option<u32> {
+                let t = lock(&STAND_IN).as_ref()?.0.clone();
+                control::process(&t).ok()
+            }
+            pub fn another(_: u32) -> bool {
+                ANOTHER.load(Ordering::SeqCst)
+            }
+            pub fn start() -> Result<(), String> {
+                let name = lock(&NEXT).take().ok_or("Nothing was to be started.")?;
+                if !name.is_empty() {
+                    let new = Host::new(name, &[]);
+                    lock(&CAME).push(new);
+                }
+                Ok(())
+            }
+        }
+
+        #[test]
+        fn a_restart_always_ends_with_a_taskbar() {
+            let _alone = lock(&super::super::ALONE);
+            let dir = afresh();
+            let noted = || dir.join(RESTARTING).exists();
+            let came = || std::mem::take(&mut *lock(&shell::CAME)).len();
+            let close = |pid| {
+                assert!(noted(), "the guard has to know");
+                restart::close_and_start(pid)
+            };
+            let expect = |name| *lock(&shell::NEXT) = Some(name);
+
+            // Restart Manager reports an error, and the old one has closed all the same.
+            let h = Host::new("close-1", &[]);
+            expect("new-1");
+            assert!(restart_with(|pid| close(pid).and(Err(351))).unwrap_err().contains("error 351"));
+            assert!(shell::taskbar().is_some() && !noted());
+            assert_eq!(came(), 1);
+            drop(h);
+
+            // An error, and nothing has happened.
+            let mut h = Host::new("stays", &[]);
+            expect("never");
+            assert!(restart_with(|_| Err(5)).unwrap_err().contains("error 5"));
+            assert_eq!((came(), h.ask("bridge"), noted()), (0, "48 1440".into(), false));
+            // No error, but no restart either.
+            assert!(restart_with(|_| Ok(())).unwrap_err().contains("did not close"));
+            assert_eq!(came(), 0);
+            drop(h);
+
+            // Windows does not start it again.
+            let h = Host::new("close-2", &[]);
+            expect("new-2");
+            assert_eq!(restart_with(close), Ok(()));
+            assert!(shell::taskbar().is_some() && !noted());
+            assert_eq!(came(), 1);
+            drop(h);
+
+            // It is there, but slow to show its taskbar.
+            let h = Host::new("close-3", &[]);
+            expect("a second one");
+            shell::ANOTHER.store(true, Ordering::SeqCst);
+            let slow = std::thread::spawn(|| {
+                std::thread::sleep(BY_ITSELF * 2);
+                Host::new("slow", &[])
+            });
+            assert_eq!(restart_with(close), Ok(()));
+            assert!(shell::taskbar().is_some());
+            assert_eq!(came(), 0, "one is enough");
+            shell::ANOTHER.store(false, Ordering::SeqCst);
+            drop((h, slow.join().unwrap()));
+
+            // Started, and still nothing to be seen. The guard tries again.
+            let h = Host::new("close-4", &[]);
+            expect("");
+            assert!(restart_with(close).unwrap_err().contains("has not shown a taskbar"));
+            assert!(noted());
+            expect("new-4");
+            finish_restart(std::process::id());
+            assert!(shell::taskbar().is_some() && !noted());
+            assert_eq!(came(), 1);
+            drop(h);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+
+        #[test]
+        fn the_guard_finishes_a_restart_that_ace_rig_could_not() {
+            let _alone = lock(&super::super::ALONE);
+            let dir = afresh();
+            std::fs::create_dir_all(&dir).unwrap();
+            let h = Host::new("half-way", &[]);
+            let pid = explorer().unwrap();
+            let rig = 4_000_000_001u32;
+            let file = dir.join(RESTARTING);
+            std::fs::write(&file, format!("{rig} {pid} {}", guard::started(pid).unwrap())).unwrap();
+            *lock(&shell::NEXT) = Some("finished");
+            finish_restart(rig - 1);
+            assert!(file.exists(), "another Ace Rig's");
+            // The old one closes a little after Ace Rig has ended.
+            let guard = std::thread::spawn(move || finish_restart(rig));
+            std::thread::sleep(Duration::from_millis(500));
+            assert!(!guard.is_finished());
+            restart::close_and_start(pid).unwrap();
+            guard.join().unwrap();
+            assert!(shell::taskbar().is_some() && !file.exists());
+            assert_eq!(std::mem::take(&mut *lock(&shell::CAME)).len(), 1);
+            drop(h);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+
+        #[test]
+        fn a_late_drag_does_not_bring_a_size_back() {
+            let _alone = lock(&super::super::ALONE);
+            let dir = afresh();
+            let mut h = Host::new("late-drag", &[]);
+            enable(&HookConfig { thickness: 100, ..HookConfig::default() }).unwrap();
+            until("wider", || h.ask("bridge") == "100 1440");
+            let turn = lock(&hub().work).turn;
+            heard(turn, Event::Resized(90));
+            assert_eq!(lock(&hub().work).config.thickness, 90, "a drag counts");
+            enable(&HookConfig { drag_resize: false, ..HookConfig::default() }).unwrap();
+            // The library wrote its size over the new settings as the drag ended.
+            lock(&hub().work).session.as_ref().unwrap().apply(Config { thickness: 64, ..Config::default() }).unwrap();
+            until("the drag's size", || h.ask("bridge") == "64 1440");
+            heard(turn, Event::Resized(64));
+            assert_eq!(lock(&hub().work).config.thickness, 0, "a new Explorer would get it");
+            until("its own", || h.ask("bridge") == "48 1440");
+            disable().unwrap();
+            drop(h);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+
+        #[test]
+        fn a_busy_moment_does_not_change_whether_it_stays() {
+            let _alone = lock(&super::super::ALONE);
+            let dir = afresh();
+            let mut h = Host::new("busy-stays", &[]);
+            enable(&HookConfig { thickness: 100, ..HookConfig::default() }).unwrap();
+            until("wider", || h.ask("bridge") == "100 1440");
+            for stay in [false, true] {
+                if stay {
+                    disable().unwrap();
+                }
+                assert_eq!(stays(), stay);
+                let busy = lock(&hub().work);
+                assert_eq!(std::thread::spawn(stays).join().unwrap(), stay);
+                drop(busy);
+            }
+            drop(h);
+            assert!(!stays());
+            let _ = std::fs::remove_dir_all(dir);
+        }
+
+        #[test]
+        fn the_off_file_is_no_trip() {
+            let _alone = lock(&super::super::ALONE);
+            let dir = afresh();
+            let file = dir.join("OFF").display().to_string();
+            let mut h = Host::new("off", &[]);
+            enable(&HookConfig::default()).unwrap();
+            off_file(true);
+            until("left", || shortfall().is_some_and(|s| s.contains(&file)));
+            until("out", || h.ask("loaded") == "false");
+            for load in [enable, resume] {
+                assert!(load(&HookConfig::default()).unwrap_err().contains(&file));
+                assert_eq!((status(), switched_off()), (HookStatus::Off, true));
+            }
+            off_file(false);
+            assert_eq!((resume(&HookConfig::default()), status()), (Ok(()), HookStatus::On));
+            disable().unwrap();
+            drop(h);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+
+        #[test]
+        fn old_files_are_removed() {
+            let dir = std::env::temp_dir().join(format!("ace-hook-old-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            for f in ["sizes", "OFF"] {
+                std::fs::write(dir.join(f), "").unwrap();
+            }
+            tidy(&dir);
+            assert!(!dir.join("sizes").exists() && dir.join("OFF").exists());
+            std::fs::remove_dir_all(dir).unwrap();
         }
 
         /// Forgets what an earlier test left: the last status, in memory, and its files.
@@ -924,7 +1254,7 @@ mod os {
 }
 
 #[cfg(all(test, windows))]
-pub use os::{off_file, tests::Host};
+pub use os::{off_file, tests::{shell, Host}};
 
 /// Tests that use the one hub or the stand-in taskbar take turns, and so does one that takes
 /// the time: the stand-in is built by its test, which keeps the PC busy.

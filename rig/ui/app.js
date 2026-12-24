@@ -516,7 +516,7 @@ function taskbarPreview(edge, hide, c) {
 }
 
 async function restartExplorer() {
-  if (!(await confirmBox('Restart Windows Explorer?', 'The taskbar and the desktop go away for a few seconds. Open folder windows will close. Other programs stay open.', 'Restart Explorer'))) return;
+  if (!(await confirmBox('Restart Windows Explorer?', 'The taskbar and the desktop go away for a few seconds. Open folder windows will close. Other programs stay open. Wait for any file copy or move to finish first.', 'Restart Explorer'))) return;
   try { drawTaskbar(await invoke('taskbar_restart_explorer')); toast('Windows Explorer has restarted'); } catch (e) { toast(e, true); }
 }
 

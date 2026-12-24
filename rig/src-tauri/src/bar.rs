@@ -6,7 +6,7 @@ use crate::taskbar::{self, BarInfo, Edge, HideOptions, Rect};
 use crate::{data_dir, game, show_popup, store_settings, AppState};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Mutex, TryLockError};
+use std::sync::{mpsc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition};
 
@@ -282,6 +282,8 @@ static APPLIED: Mutex<Option<HookConfig>> = Mutex::new(None);
 static SEEN: Mutex<Option<Edge>> = Mutex::new(None);
 /// One change to Explorer at a time.
 static APPLYING: Mutex<()> = Mutex::new(());
+/// Explorer is being restarted, and there may be no taskbar until that is done.
+static RESTARTING: AtomicBool = AtomicBool::new(false);
 /// Ace Rig is on its way out: nothing may load the library again.
 static QUITTING: AtomicBool = AtomicBool::new(false);
 /// A library that is not at work was in Explorer when last looked at.
@@ -466,7 +468,7 @@ fn load_at_start(app: &AppHandle) {
             // Loading it into an Explorer this busy would count as a hang and turn it off.
             log("the Explorer part was not loaded: the taskbar does not answer promptly yet");
             *ERROR.lock().unwrap() = Some(hook::TOO_BUSY.into());
-        } else if apply_hook(app, false, None).is_ok() || matches!(hook::status(), HookStatus::Tripped { .. }) || hook::stays() {
+        } else if apply_hook(app, false, None).is_ok() || matches!(hook::status(), HookStatus::Tripped { .. }) || hook::stays() || hook::switched_off() {
             break;
         }
         if n < TRIES {
@@ -590,13 +592,33 @@ pub fn hide_wanted(app: &AppHandle) -> bool {
     saved(app).hide
 }
 
+/// A flag that is up for as long as this lives.
+struct Raised<'a>(&'a AtomicBool);
+
+impl Raised<'_> {
+    fn new(flag: &AtomicBool) -> Raised<'_> {
+        flag.store(true, Ordering::SeqCst);
+        Raised(flag)
+    }
+}
+
+impl Drop for Raised<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 /// Restarts Explorer. Only the button for it leads here, after its question was answered.
 fn restart_explorer(app: &AppHandle) -> Result<BarState, String> {
     let done = {
+        // Cleared only after the lock is free, for `turn`.
+        let _busy = Raised::new(&RESTARTING);
         let _one = APPLYING.lock().unwrap_or_else(|e| e.into_inner());
         if QUITTING.load(Ordering::SeqCst) {
             return Err("Ace Rig is closing.".into());
         }
+        // It starts Explorer if this Ace Rig is ended before that is done.
+        taskbar::start_guard().map_err(|e| format!("The taskbar guard did not start: {e}"))?;
         *APPLIED.lock().unwrap() = None;
         // First, so that the crash guard sees an ordinary restart.
         if let Err(e) = hook::disable() {
@@ -714,7 +736,12 @@ fn on_event(app: &AppHandle, event: HookEvent) {
     match event {
         HookEvent::Resized(size) => {
             let edge = edge_now().unwrap_or(Edge::Bottom);
-            let Some(size) = dragged(&saved(app), edge, size) else { return };
+            let bar = saved(app);
+            if bar.hide {
+                // The drag ended as hiding was turned on, and must not leave a size behind.
+                let _ = apply_hook(app, false, None);
+            }
+            let Some(size) = dragged(&bar, edge, size) else { return };
             let saved = update(app, |b| {
                 b.set_size(edge, size);
                 Ok(())
@@ -746,26 +773,30 @@ pub fn stopped() -> bool {
     QUITTING.load(Ordering::SeqCst)
 }
 
-/// On the way out: the library leaves Explorer first, then a hidden taskbar comes back.
-pub fn stop() {
-    if QUITTING.swap(true, Ordering::SeqCst) {
-        if taskbar::hidden() {
-            taskbar::restore();
+/// Waits for a change in progress, but not for ever: for `most`, or for `restart` while
+/// Explorer is being restarted.
+fn turn<'a>(applying: &'a Mutex<()>, restarting: &AtomicBool, most: Duration, restart: Duration) -> Option<MutexGuard<'a, ()>> {
+    let begun = Instant::now();
+    loop {
+        let limit = if restarting.load(Ordering::SeqCst) { restart } else { most };
+        match applying.try_lock() {
+            Ok(g) => return Some(g),
+            Err(TryLockError::Poisoned(e)) => return Some(e.into_inner()),
+            Err(TryLockError::WouldBlock) if begun.elapsed() < limit => std::thread::sleep(Duration::from_millis(20)),
+            Err(TryLockError::WouldBlock) => return None,
         }
-        return;
     }
-    // Wait for a change in progress, but not for ever.
-    let until = Instant::now() + Duration::from_secs(3);
-    let _one = loop {
-        match APPLYING.try_lock() {
-            Ok(g) => break Some(g),
-            Err(TryLockError::Poisoned(e)) => break Some(e.into_inner()),
-            Err(TryLockError::WouldBlock) if Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
-            Err(TryLockError::WouldBlock) => break None,
+}
+
+/// On the way out: the library leaves Explorer first, then a hidden taskbar comes back. After
+/// a restart of Explorer only once that is done, or the user could be left without a desktop.
+pub fn stop() {
+    let again = QUITTING.swap(true, Ordering::SeqCst);
+    let _one = turn(&APPLYING, &RESTARTING, Duration::from_secs(3), Duration::from_secs(45));
+    if !again {
+        if let Err(e) = hook::disable() {
+            log(&format!("the Explorer part did not leave cleanly: {e}"));
         }
-    };
-    if let Err(e) = hook::disable() {
-        log(&format!("the Explorer part did not leave cleanly: {e}"));
     }
     if taskbar::hidden() {
         taskbar::restore();
@@ -1023,6 +1054,38 @@ mod tests {
         b.set_size(Edge::Left, 400);
         assert_eq!(dragged(&b, Edge::Left, 900), None);
         assert_eq!(dragged(&b, Edge::Left, 2), Some(32));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn quitting_waits_for_a_restart_of_explorer() {
+        let _alone = hook::ALONE.lock().unwrap_or_else(|e| e.into_inner());
+        static ONE: Mutex<()> = Mutex::new(());
+        static BUSY: AtomicBool = AtomicBool::new(false);
+        let short = Duration::from_millis(200);
+        let old = hook::Host::new("quit-old", &[]);
+        *hook::shell::NEXT.lock().unwrap() = Some("quit-new");
+        let (ready, go) = mpsc::channel();
+        let work = std::thread::spawn(move || {
+            let _busy = Raised::new(&BUSY);
+            let _one = ONE.lock().unwrap();
+            ready.send(()).unwrap();
+            hook::restart_explorer()
+        });
+        go.recv().unwrap();
+        assert!(turn(&ONE, &BUSY, short, Duration::from_secs(30)).is_some());
+        assert!(hook::shell::taskbar().is_some(), "never without one");
+        assert_eq!(work.join().unwrap(), Ok(()));
+        drop(old);
+        hook::shell::CAME.lock().unwrap().clear();
+        // Anything else is not worth the wait, and a restart is not worth waiting for ever.
+        let _one = ONE.lock().unwrap();
+        for restart in [false, true] {
+            BUSY.store(restart, Ordering::SeqCst);
+            let begun = Instant::now();
+            assert!(std::thread::spawn(move || turn(&ONE, &BUSY, short, short * 5).is_none()).join().unwrap());
+            assert_eq!(begun.elapsed() >= short * 5, restart);
+        }
     }
 
     #[test]
