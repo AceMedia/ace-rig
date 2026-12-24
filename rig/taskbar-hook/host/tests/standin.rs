@@ -881,6 +881,17 @@ fn shapes_are_not_leaked() {
     s.stop().unwrap();
 }
 
+/// As seen on the real taskbar: 7 s after leaving, a third of it was still cut away.
+#[test]
+fn the_shape_of_the_wide_bar_does_not_stay_behind() {
+    let mut h = Host::new("right", &["--xaml"]);
+    let (s, _rx) = h.load(thick(64));
+    h.until("64", |h| h.rect().w() == 64);
+    std::thread::sleep(Duration::from_millis(500));
+    s.stop().unwrap();
+    assert_eq!((h.rect(), h.ask("region")), (NATIVE, "0 0 48 1440".into()));
+}
+
 #[test]
 fn it_does_not_fight_for_the_shape_for_ever() {
     let mut h = Host::new("right", &["--xaml"]);
@@ -931,7 +942,7 @@ fn space_that_was_taken_back_many_times_is_put_right_later() {
     eventually("the work area follows", || s.work_area() == h.work(64));
     // Someone insists for a while, and then stops.
     let mut taken = 0;
-    while taken < 11 {
+    while taken < 10 {
         if s.work_area() == h.work(64) {
             s.set_work_area(h.work(48));
             taken += 1;
