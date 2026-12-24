@@ -1,7 +1,7 @@
 //! Ace Rig: tray power tool for WSL. Phase 0/1 core.
 
+mod bar;
 mod game;
-#[allow(dead_code)]
 mod hook;
 mod icons;
 mod live;
@@ -89,6 +89,9 @@ pub struct Settings {
     backdrop: String,
     /// The live wallpaper behind the desktop icons.
     wallpaper: wallpaper::Wallpaper,
+    /// The Windows taskbar: hiding, size, alignment and look.
+    #[serde(deserialize_with = "bar::lenient")]
+    taskbar: bar::Bar,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -112,6 +115,7 @@ impl Default for Settings {
             match_taskbar: true,
             backdrop: "none".into(),
             wallpaper: wallpaper::Wallpaper::default(),
+            taskbar: bar::Bar::default(),
         }
     }
 }
@@ -304,15 +308,21 @@ fn get_settings(state: State<AppState>) -> Settings {
 fn save_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> Result<(), String> {
     let mut s = settings;
     s.sample_ms = s.sample_ms.clamp(500, 10_000);
-    store_settings(&s)?;
+    let wallpaper_changed = {
+        let mut now = state.settings.lock().unwrap();
+        // The taskbar has its own commands. A window's copy of it may be out of date.
+        s.taskbar = now.taskbar.clone();
+        store_settings(&s)?;
+        let changed = now.wallpaper != s.wallpaper;
+        *now = s.clone();
+        changed
+    };
     if let Some(t) = app.tray_by_id("cpu") {
         let _ = t.set_visible(s.show_cpu_icon);
     }
     if let Some(t) = app.tray_by_id("mem") {
         let _ = t.set_visible(s.show_mem_icon);
     }
-    let wallpaper_changed = state.settings.lock().unwrap().wallpaper != s.wallpaper;
-    *state.settings.lock().unwrap() = s.clone();
     let _ = app.emit("settings", s);
     if wallpaper_changed {
         let app = app.clone();
@@ -446,20 +456,32 @@ fn hide_popup(app: AppHandle) {
 
 // ---------- tray menu on hover ----------
 
-/// The pointer is over a tray icon.
-static OVER_ICON: AtomicBool = AtomicBool::new(false);
-/// The pointer is over the tray menu itself.
-static OVER_POPUP: AtomicBool = AtomicBool::new(false);
+/// The tray icon the pointer last came to.
+static HOVER_ICON: Mutex<&str> = Mutex::new("");
 /// The menu is showing because of a hover, not a click, so moving away closes it.
 static HOVER_OPEN: AtomicBool = AtomicBool::new(false);
 /// Counts hovers, so a stale timer does nothing.
 static HOVER_GEN: AtomicU64 = AtomicU64::new(0);
 const HOVER_OPEN_AFTER: Duration = Duration::from_millis(450);
-const HOVER_CLOSE_AFTER: Duration = Duration::from_millis(500);
+/// Long enough to move from the icon to the menu, short enough not to hold a hidden taskbar out.
+const HOVER_CLOSE_AFTER: Duration = Duration::from_millis(250);
+
+fn pointer_within(app: &AppHandle, left: f64, top: f64, width: f64, height: f64) -> bool {
+    app.cursor_position().is_ok_and(|p| p.x >= left && p.x < left + width && p.y >= top && p.y < top + height)
+}
+
+/// Is the pointer over the tray icon it came to? This asks each time: the icon moves as a hidden
+/// taskbar slides, and no leave event comes when it slides away from under the pointer.
+fn over_icon(app: &AppHandle) -> bool {
+    let id = *HOVER_ICON.lock().unwrap();
+    app.tray_by_id(id).and_then(|t| t.rect().ok().flatten()).is_some_and(|r| {
+        let (at, size) = (r.position.to_physical::<f64>(1.0), r.size.to_physical::<f64>(1.0));
+        pointer_within(app, at.x, at.y, size.width, size.height)
+    })
+}
 
 /// The pointer came to rest on a tray icon: show the menu shortly, unless it has moved on.
 fn hover_enter(app: &AppHandle, mode: &'static str, at: PhysicalPosition<f64>) {
-    OVER_ICON.store(true, Ordering::SeqCst);
     if !app.state::<AppState>().settings.lock().unwrap().hover_open {
         return;
     }
@@ -467,37 +489,32 @@ fn hover_enter(app: &AppHandle, mode: &'static str, at: PhysicalPosition<f64>) {
     let app = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(HOVER_OPEN_AFTER);
-        if !OVER_ICON.load(Ordering::SeqCst) || HOVER_GEN.load(Ordering::SeqCst) != gen || game_popup_open(&app) {
+        if HOVER_GEN.load(Ordering::SeqCst) != gen || game_popup_open(&app) || !over_icon(&app) {
             return;
         }
         let showing = app.get_webview_window("popup").and_then(|w| w.is_visible().ok()).unwrap_or(false);
         if !showing {
             HOVER_OPEN.store(true, Ordering::SeqCst);
             show_popup(&app, mode, at, false);
+            hover_watch(&app);
         }
     });
 }
 
-/// The pointer left the icon or the menu: close a hover-opened menu unless it comes back.
-fn hover_leave(app: &AppHandle) {
-    let app = app.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(HOVER_CLOSE_AFTER);
-        if HOVER_OPEN.load(Ordering::SeqCst) && !OVER_ICON.load(Ordering::SeqCst) && !OVER_POPUP.load(Ordering::SeqCst) {
-            HOVER_OPEN.store(false, Ordering::SeqCst);
-            if let Some(w) = app.get_webview_window("popup") {
-                let _ = w.hide();
-            }
+/// Closes a hover-opened menu soon after the pointer has left both the icon and the menu. An
+/// open menu keeps a hidden taskbar out, so it must not linger.
+fn hover_watch(app: &AppHandle) {
+    let mut last_over = Instant::now();
+    while HOVER_OPEN.load(Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(50));
+        let Some(w) = app.get_webview_window("popup") else { return };
+        let over_menu = w.outer_position().ok().zip(w.outer_size().ok()).is_some_and(|(at, s)| pointer_within(app, at.x as f64, at.y as f64, s.width as f64, s.height as f64));
+        let over = over_menu || over_icon(app);
+        if over {
+            last_over = Instant::now();
+        } else if last_over.elapsed() >= HOVER_CLOSE_AFTER && HOVER_OPEN.swap(false, Ordering::SeqCst) {
+            let _ = w.hide();
         }
-    });
-}
-
-/// The tray menu reports the pointer entering and leaving it.
-#[tauri::command]
-fn popup_hover(app: AppHandle, over: bool) {
-    OVER_POPUP.store(over, Ordering::SeqCst);
-    if !over {
-        hover_leave(&app);
     }
 }
 
@@ -530,11 +547,7 @@ fn get_switches() -> switches::Board {
 async fn set_switch(app: AppHandle, id: String, on: bool) -> Result<switches::Board, String> {
     tauri::async_runtime::spawn_blocking(move || {
         if id == "taskbar_hide" {
-            // The taskbar stays on screen while the tray menu is open.
-            taskbar::set_hidden(on, move || app.get_webview_window("popup").and_then(|w| w.is_visible().ok()).unwrap_or(false));
-            if !on {
-                taskbar::restore();
-            }
+            bar::set_hide(&app, on)?;
             return Ok(switches::board());
         }
         switches::set(&id, on)?;
@@ -1208,6 +1221,12 @@ fn load_glyph(name: &str, tint: &str) -> Vec<u8> {
     base
 }
 
+/// A popup opened on purpose, not by a hover, stays until focus leaves it.
+fn pin_popup() {
+    HOVER_OPEN.store(false, Ordering::SeqCst);
+    HOVER_GEN.fetch_add(1, Ordering::SeqCst);
+}
+
 /// Shows the tray menu docked by the taskbar. `focus` is false for a hover, which must not
 /// take the keyboard from what the user is doing.
 fn show_popup(app: &AppHandle, mode: &str, at: PhysicalPosition<f64>, focus: bool) {
@@ -1216,44 +1235,7 @@ fn show_popup(app: &AppHandle, mode: &str, at: PhysicalPosition<f64>, focus: boo
         *st.popup_mode.lock().unwrap() = mode.to_string();
     }
     let _ = w.emit("popup-mode", mode.to_string());
-    let size = w.outer_size().map(|s| (s.width as f64, s.height as f64)).unwrap_or((340.0, 430.0));
-    let mut x = at.x - size.0 / 2.0;
-    let mut y = at.y - size.1 - 14.0;
-    if let Ok(monitors) = w.available_monitors() {
-        let hit = monitors.iter().find(|m| {
-            let p = m.position();
-            let s = m.size();
-            at.x >= p.x as f64 && at.x < (p.x + s.width as i32) as f64 && at.y >= p.y as f64 && at.y < (p.y + s.height as i32) as f64
-        });
-        if let Some(m) = hit {
-            // Dock against the taskbar: inside the work area, touching the edge the
-            // taskbar is on, never over it.
-            let wa = m.work_area();
-            let (l, t) = (wa.position.x as f64, wa.position.y as f64);
-            let (r, b) = (l + wa.size.width as f64, t + wa.size.height as f64);
-            let (mx, my) = (m.position().x as f64, m.position().y as f64);
-            let (mr, mb) = (mx + m.size().width as f64, my + m.size().height as f64);
-            // The side the click is past the work area on is the taskbar's side.
-            let side = 8.0;
-            if at.y >= b || at.y < t {
-                // Taskbar along the bottom or top: sit flush on it, near the click.
-                y = if at.y >= b { b - size.1 } else { t };
-                x = x.clamp(l + side, (r - size.0 - side).max(l + side));
-            } else if at.x >= r || at.x < l {
-                // Taskbar down a side: sit flush beside it, near the click.
-                x = if at.x >= r { r - size.0 } else { l };
-                y = (at.y - size.1 / 2.0).clamp(t + side, (b - size.1 - side).max(t + side));
-            } else {
-                // Auto-hidden taskbar or a click inside the work area: stay inside it.
-                if at.y < my + (mb - my) / 2.0 {
-                    y = at.y + 14.0;
-                }
-                x = x.clamp(mx + side, (mr - size.0 - side).max(mx + side));
-                y = y.clamp(my + side, (mb - size.1 - side).max(my + side));
-            }
-        }
-    }
-    let _ = w.set_position(PhysicalPosition::new(x, y));
+    bar::dock_popup(app, at);
     let _ = w.show();
     if focus {
         let _ = w.set_focus();
@@ -1271,16 +1253,17 @@ fn build_tray(app: &AppHandle, id: &'static str, tip: &str, rgba: Vec<u8>) -> ta
                 _ => "menu",
             };
             match event {
-                // A click pins the menu: it takes focus and stays until focus leaves it.
                 TrayIconEvent::Click { button_state: MouseButtonState::Up, position, .. } => {
-                    HOVER_OPEN.store(false, Ordering::SeqCst);
-                    HOVER_GEN.fetch_add(1, Ordering::SeqCst);
+                    pin_popup();
                     show_popup(tray.app_handle(), mode, position, true);
                 }
-                TrayIconEvent::Enter { position, .. } => hover_enter(tray.app_handle(), mode, position),
-                TrayIconEvent::Leave { .. } => {
-                    OVER_ICON.store(false, Ordering::SeqCst);
-                    hover_leave(tray.app_handle());
+                TrayIconEvent::Enter { position, .. } => {
+                    *HOVER_ICON.lock().unwrap() = id;
+                    hover_enter(tray.app_handle(), mode, position);
+                }
+                // Leaving before the menu opens cancels it.
+                TrayIconEvent::Leave { .. } if !HOVER_OPEN.load(Ordering::SeqCst) => {
+                    HOVER_GEN.fetch_add(1, Ordering::SeqCst);
                 }
                 _ => {}
             }
@@ -1324,6 +1307,7 @@ fn sampler(app: AppHandle) {
         if last_sample.elapsed() >= Duration::from_millis(settings.sample_ms) {
             let secs = last_sample.elapsed().as_secs_f64().min(30.0).max(0.2);
             last_sample = Instant::now();
+            bar::check_edge(&app);
             sys.refresh_cpu_usage();
             sys.refresh_memory();
             sys.refresh_processes(ProcessesToUpdate::All, true);
@@ -1487,7 +1471,6 @@ fn sampler(app: AppHandle) {
 pub fn run() {
     let settings = load_settings();
     let (show_cpu, show_mem) = (settings.show_cpu_icon, settings.show_mem_icon);
-    taskbar::recover();
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main(app.clone(), None);
@@ -1513,7 +1496,6 @@ pub fn run() {
             distro_clone,
             distro_move,
             distro_resize,
-            popup_hover,
             get_switches,
             set_switch,
             open_settings,
@@ -1542,7 +1524,11 @@ pub fn run() {
             update::update_check,
             update::update_install,
             wallpaper_get,
-            wallpaper_paused
+            wallpaper_paused,
+            bar::taskbar_state,
+            bar::taskbar_change,
+            bar::taskbar_reset,
+            bar::open_task_manager
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -1585,6 +1571,7 @@ pub fn run() {
                     show_main(h, Some(tab));
                 });
             }
+            bar::start(&handle);
             wallpaper_watch(handle.clone());
             // The saved wallpaper comes back a moment after start. `--wallpaper grid` or
             // `--wallpaper D:\clip.mp4` shows one without saving it, for testing.
@@ -1638,11 +1625,9 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while running Ace Rig")
         .run(|_app, event| {
-            // Never leave the taskbar hidden behind us.
+            // Never leave the taskbar changed or hidden behind us.
             if let tauri::RunEvent::Exit = event {
-                if taskbar::hidden() {
-                    taskbar::restore();
-                }
+                bar::stop();
             }
         });
 }

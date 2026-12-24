@@ -9,6 +9,70 @@ let note = null;
 let menuTab = 'limits';
 // The quick switches as Windows last reported them; read again each time the tab opens.
 let board = null;
+// The taskbar as the core last described it, and whether its menu was opened from the tray menu.
+let bar = null;
+let fromMenu = false;
+const barSend = taskbarSender((s) => { bar = s; built = ''; build(); });
+async function loadBar() { try { bar = await invoke('taskbar_state'); } catch (e) { toast(e, true); } built = ''; build(); }
+async function openTaskbar() { fromMenu = true; mode = 'taskbar'; built = ''; await loadBar(); focusBar(); }
+function closeTaskbar() { mode = 'menu'; built = ''; build(); loadBoard().then(() => $('[data-k="open-taskbar"]', pop)?.focus()); }
+const focusBar = () => ($('.pop-bar [aria-pressed="true"]', pop) || $('.menu button', pop))?.focus();
+
+// The taskbar's menu: a right-click on the taskbar opens it, and so does the Switches section.
+function buildTaskbar() {
+  const s = bar;
+  if (!s) { pop.replaceChildren(el('p', { class: 'muted' }, 'Reading the taskbar...')); return; }
+  const sig = 'taskbar' + fromMenu + JSON.stringify(s);
+  if (built === sig) return;
+  built = sig;
+  const on = s.status.state === 'on', c = s.config;
+  const row = (k, label, opts, value, pick, disabled) => {
+    const keys = opts.map(([v, t]) => {
+      const b = key(t, () => pick(v));
+      b.dataset.k = `${k}-${v}`; b.disabled = !!disabled;
+      // Nothing is held down while the choices are not in force.
+      b.setAttribute('aria-pressed', String(v === value && !disabled));
+      return b;
+    });
+    const group = cassette(keys);
+    group.setAttribute('aria-label', label);
+    return el('div', { class: 'bar-row' }, el('span', { class: 'pixel muted', 'aria-hidden': 'true' }, label), group);
+  };
+  const hide = el('input', { type: 'checkbox', 'data-ace': 'switch', role: 'switch', 'aria-label': 'Hide the taskbar', 'data-k': 'hide' });
+  hide.checked = s.hide; hide.onchange = () => barSend.send({ hide: hide.checked });
+  const why = { off: 'Size, alignment and shape are off. Turn them on from the taskbar page.', tripped: 'Size, alignment and shape were turned off by the guard. See the taskbar page.', unsupported: 'Size, alignment and shape cannot be used on this PC.' }[s.status.state];
+  const open = (id) => invoke('open_settings', { id }).then(() => invoke('hide_popup')).catch((e) => toast(e, true));
+  redrawKeeping(pop, () => pop.replaceChildren(
+    el('header', {}, el('span', { class: 'pixel' }, 'Taskbar'), fromMenu ? el('button', { type: 'button', class: 'settings-link', 'data-k': 'back', onclick: closeTaskbar }, 'Back') : null),
+    el('div', { class: 'ace-controls pop-limits pop-bar' },
+      row('edge', 'Position', EDGES, s.edge, (v) => barSend.send({ edge: v })),
+      el('label', { class: 'bar-hide' }, el('span', {}, 'Hide the taskbar'), hide),
+      row('align', 'Alignment', alignNames(s.edge), c.align, (v) => barSend.send({ align: v }), !on),
+      row('shape', 'Shape', SHAPES, c.look.shape, (v) => barSend.send({ shape: v }), !on),
+      row('size', 'Size', sizeNames(s.edge), c.thickness, (v) => barSend.send({ thickness: v }), !on),
+      why ? el('p', { class: 'muted bar-why' }, why) : null),
+    el('div', { class: 'menu' },
+      el('hr'),
+      item('Task Manager', () => invoke('open_task_manager').then(() => invoke('hide_popup')).catch((e) => toast(e, true))),
+      item('Windows taskbar settings', () => open('taskbar')),
+      item('Ace Rig taskbar page', () => invoke('show_main', { tab: 'taskbar' })))));
+}
+
+// Up and down go through the rows, left and right along a row's keys.
+function moveInTaskbar(e) {
+  const at = document.activeElement, step = { ArrowDown: 1, ArrowUp: -1, ArrowRight: 1, ArrowLeft: -1 }[e.key];
+  if (!step) return;
+  e.preventDefault();
+  let stops;
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+    stops = $$('.btn:not([disabled])', at?.closest('.bar-row') || el('i'));
+  } else {
+    const group = at?.closest('.bar-row');
+    stops = [...$$('.bar-row, .bar-hide input, .menu button', pop)].map((n) => (!n.matches('.bar-row') ? n : n === group ? at : $('.btn[aria-pressed="true"]:not([disabled])', n) || $('.btn:not([disabled])', n))).filter(Boolean);
+  }
+  if (stops.length) stops[(stops.indexOf(at) + step + stops.length) % stops.length].focus();
+}
+
 async function loadBoard() { try { board = await invoke('get_switches'); } catch { board = null; } built = ''; build(); }
 
 const kv = (v, k) => el('div', { class: 'kv' }, el('b', {}, v), el('span', {}, k));
@@ -64,6 +128,7 @@ function limitsPanel(s) {
 }
 
 function build() {
+  if (mode === 'taskbar') { buildTaskbar(); return; }
   const s = snap;
   if (!s) return;
   if (mode === 'menu') {
@@ -79,7 +144,7 @@ function build() {
             el('canvas', { id: 'pc-' + k, 'aria-label': METRICS[k].title + ' history' }))),
           el('div', { class: 'legend' }, el('span', {}, el('i', { class: 'w' }), 'WSL'), el('span', {}, el('i', {}), 'Whole PC')))
         : menuTab === 'switches'
-          ? el('div', { class: 'ace-controls pop-switches', role: 'tabpanel' }, board ? switchRows(board, (b) => { board = b; built = ''; build(); }, true) : el('p', { class: 'muted' }, 'Reading Windows settings...'))
+          ? el('div', { class: 'ace-controls pop-switches', role: 'tabpanel' }, board ? switchRows(board, (b) => { board = b; built = ''; build(); }, true, openTaskbar) : el('p', { class: 'muted' }, 'Reading Windows settings...'))
           : el('div', { role: 'tabpanel' }, limitsPanel(s));
       pop.replaceChildren(
         el('header', {}, wordmark(), el('span', { class: 'muted', id: 'p-state' })),
@@ -199,20 +264,20 @@ async function matchTaskbar() {
   // --popup charts opens the menu on its Charts section.
   if (mode === 'charts' || mode === 'switches') { menuTab = mode; mode = 'menu'; if (menuTab === 'switches') loadBoard(); }
   if (mode === 'game') note = await invoke('get_game_note');
+  if (mode === 'taskbar') loadBar();
   await matchTaskbar();
   snap = await invoke('get_snapshot');
   if (snap.cores) pushSnap(snap);
   build();
   listen('snapshot', (e) => { snap = e.payload; pushSnap(snap); build(); });
   listen('settings', async (e) => { settings = e.payload; await matchTaskbar(); built = ''; build(); });
-  listen('popup-mode', async (e) => { if (e.payload === 'charts' || e.payload === 'switches') menuTab = e.payload; if (menuTab === 'switches') loadBoard(); mode = METRICS[e.payload] || e.payload === 'game' ? e.payload : 'menu'; if (mode === 'game') note = await invoke('get_game_note'); await matchTaskbar(); built = ''; build(); if (mode === 'game') return; const f = $('.menu button, .btn', pop); if (f) f.focus(); });
-  // Tell the core when the pointer is over the menu, so a hover-opened menu stays while in use.
-  document.documentElement.addEventListener('mouseenter', () => invoke('popup_hover', { over: true }));
-  document.documentElement.addEventListener('mouseleave', () => invoke('popup_hover', { over: false }));
+  listen('popup-mode', async (e) => { if (e.payload === 'charts' || e.payload === 'switches') menuTab = e.payload; if (menuTab === 'switches') loadBoard(); fromMenu = false; mode = METRICS[e.payload] || e.payload === 'game' || e.payload === 'taskbar' ? e.payload : 'menu'; if (mode === 'taskbar') { bar = null; await matchTaskbar(); await loadBar(); focusBar(); return; } if (mode === 'game') note = await invoke('get_game_note'); await matchTaskbar(); built = ''; build(); if (mode === 'game') return; const f = $('.menu button, .btn', pop); if (f) f.focus(); });
+  listen('taskbar', (e) => { if (barSend.waiting()) return; bar = e.payload; if (mode === 'taskbar') build(); });
   // Test hook: the core only sends this in a dry run started with ACE_RIG_TEST_CHOICE.
   listen('game-test-choice', (e) => invoke('game_choice', { choice: e.payload }));
   addEventListener('keydown', (e) => {
     if (e.key === 'Escape') { if (mode === 'game') invoke('game_choice', { choice: 'leave' }); else invoke('hide_popup'); }
+    if (mode === 'taskbar') moveInTaskbar(e);
     if (mode === 'game' && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { const items = $$('.menu button', pop); const i = items.indexOf(document.activeElement); items[(i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus(); e.preventDefault(); }
     if (mode === 'menu' && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && document.activeElement?.getAttribute('role') === 'tab') { { const order = ['limits', 'charts', 'switches']; menuTab = order[(order.indexOf(menuTab) + (e.key === 'ArrowRight' ? 1 : -1) + order.length) % order.length]; if (menuTab === 'switches') loadBoard(); } built = ''; build(); $('.pop-tabs [aria-selected=true]', pop)?.focus(); e.preventDefault(); }
     if (mode === 'menu' && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {

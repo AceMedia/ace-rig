@@ -40,7 +40,19 @@ fn explain(e: Error) -> String {
 }
 
 async fn find(app: &AppHandle) -> Result<Option<Update>, String> {
-    let updater = app.updater_builder().timeout(Duration::from_secs(20)).build().map_err(explain)?;
+    let updater = app
+        .updater_builder()
+        .timeout(Duration::from_secs(20))
+        // The installer ends Ace Rig without the usual exit, and it cannot replace a library that
+        // Explorer still has loaded.
+        .on_before_exit({
+            let app = app.clone();
+            move || {
+                crate::bar::stop();
+                app.cleanup_before_exit();
+            }
+        })
+        .build().map_err(explain)?;
     updater.check().await.map_err(explain)
 }
 

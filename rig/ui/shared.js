@@ -41,8 +41,9 @@ function applyTheme(theme) {
 const cssVar = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 
 // Quick switches, shared by the main window's page and the tray menu's tab. `onBoard` gets
-// the fresh board after every change. `compact` leaves out the help text.
-function switchRows(board, onBoard, compact) {
+// the fresh board after every change. `compact` leaves out the help text. `onTaskbar` opens
+// the taskbar's own controls.
+function switchRows(board, onBoard, compact, onTaskbar) {
   const groups = [];
   for (const g of [...board.switches, ...board.links].map((x) => x.group)) if (!groups.includes(g)) groups.push(g);
   return groups.map((g) => {
@@ -58,6 +59,7 @@ function switchRows(board, onBoard, compact) {
     });
     const links = board.links.filter((l) => l.group === g).map((l) =>
       el('button', { type: 'button', class: 'settings-link', title: 'Opens this page in Windows Settings', onclick: () => invoke('open_settings', { id: l.id }).catch((e) => toast(e, true)) }, el('span', {}, l.label), el('small', {}, 'Settings')));
+    if (g === 'Appearance' && onTaskbar) links.unshift(el('button', { type: 'button', class: 'settings-link', 'data-k': 'open-taskbar', onclick: onTaskbar }, el('span', {}, 'Taskbar controls'), el('small', {}, 'Ace Rig')));
     return el('section', { class: 'switch-group' }, el('h2', { class: 'group' }, g), el('div', { class: compact ? 'switch-list' : 'card switch-list' }, toggles, links.length ? el('div', { class: 'settings-links' }, links) : null));
   });
 }
@@ -154,4 +156,42 @@ function wordmark() {
   svg.classList.add('wordmark');
   for (const c of ['g-r', 'g-c', 'g-m']) { const p = document.createElementNS(NS, 'path'); p.setAttribute('d', W.d); p.setAttribute('class', c); svg.append(p); }
   return svg;
+}
+
+// ---------- the Windows taskbar ----------
+// Shared by the Taskbar page and the taskbar's right-click menu.
+const EDGES = [['left', 'Left'], ['top', 'Top'], ['right', 'Right'], ['bottom', 'Bottom']];
+const SHAPES = [['bar', 'Bar'], ['dock', 'Dock']];
+const onSide = (edge) => edge === 'left' || edge === 'right';
+const alignNames = (edge) => [['windows', 'Windows'], ...(onSide(edge) ? [['start', 'Top'], ['center', 'Middle'], ['end', 'Bottom']] : [['start', 'Left'], ['center', 'Centre'], ['end', 'Right']])];
+// A side taskbar has room to be much wider than one along the top or bottom can be tall.
+const sizeNames = (edge) => (onSide(edge) ? [[0, 'Windows'], [36, 'Slim'], [96, 'Wide'], [200, 'Extra']] : [[0, 'Windows'], [36, 'Slim'], [64, 'Large'], [96, 'Extra']]);
+
+// Sends changes to the core. Quick ones, such as a slider moved with the keyboard, are gathered
+// and sent together, and `onState` only hears the reply once nothing newer is waiting.
+function taskbarSender(onState) {
+  let queue = {}, timer = 0, busy = false;
+  const waiting = () => busy || Object.keys(queue).length > 0;
+  async function flush() {
+    if (busy || !Object.keys(queue).length) return;
+    const change = queue;
+    queue = {}; busy = true;
+    let state = null;
+    try { state = await invoke('taskbar_change', { change }); }
+    catch (e) { toast(e, true); try { state = await invoke('taskbar_state'); } catch { /* keep what is shown */ } }
+    busy = false;
+    if (Object.keys(queue).length) flush();
+    else if (state) onState(state);
+  }
+  const send = (change, soon = false) => { Object.assign(queue, change); clearTimeout(timer); if (soon) timer = setTimeout(flush, 250); else flush(); };
+  return { send, waiting };
+}
+
+// Rebuilds part of the page and puts the keyboard back on the same control, found by data-k.
+function redrawKeeping(root, draw) {
+  const k = root.contains(document.activeElement) ? document.activeElement.dataset.k : null;
+  draw();
+  // Dressing a new control moves it into its well, which would drop the focus, so do that first.
+  window.AceControls?.app?.scan(root);
+  if (k) $(`[data-k="${k}"]`, root)?.focus({ preventScroll: true });
 }
