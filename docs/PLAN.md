@@ -31,7 +31,7 @@ Agreed with the owner on 24 December 2026. Findings and links are in [RESEARCH.m
 
 - **Look:** Kit tokens from RESEARCH.md section 2: charcoal `#1a1b1e` / light `#f1f1f3`, Bricolage Grotesque, Press Start 2P for labels, keycap buttons, square corners, light and dark following the system with a manual switch.
 - **Accent:** Ace Rig needs its own colour, not one already used by a Kit product. Open item; pick with the owner when the first screen exists.
-- **Tray icon:** the glitch glyph already generated for the GitHub avatar (mix of the acemedia.host and Ace Media marks). Still while idle; the glitch plays while something is happening in WSL (start, shutdown, export, a rule firing, heavy load). Stopped state is a dimmed glyph. A prototype is being made in a scratch copy of the script by another session; take the glyph file and behaviour from there.
+- **Tray icon:** the glitch glyph already generated for the GitHub avatar (mix of the acemedia.host and Ace Media marks). Still while idle; the glitch plays while something is happening in WSL (start, shutdown, export, a rule firing, heavy load). Stopped state is a dimmed glyph. A PowerShell prototype exists as commit `64a65c9` in a scratch copy of this repo (one commit ahead of `main`, not merged here): pre-rendered glitch frames that play while WSL uses CPU or changes state, the two chart icons, and a dark themed menu. Use it as the behaviour reference. It draws a stand-in because the real glyph file was not found on this PC (it loads `assets\glyph.png` if present), and its navy and blue-to-orange colours are a guess: replace them with the Kit charcoal tokens above.
 - **Companion icons:** two extra tray icons drawing WSL's share of the whole PC's CPU and memory as small charts. Each can be turned off in settings. Windows may place new icons in the overflow until the user pins them; say so on first run.
 - **Tray menu:** a borderless Tauri window placed at the tray, styled like the app, because native tray menus cannot be styled. It must close on focus loss and Escape, and work by keyboard.
 - **Window:** tabs down the left: Overview, Distros, Settings, Profiles, Network, Snapshots, Devices, Environments, Boot media, About. Tabs for later phases stay hidden until they work.
@@ -102,6 +102,7 @@ Priority from the owner: installers that download and install without a warning.
 ## Open items
 
 - Ace Rig accent colour.
+- The real glitch glyph file (made for the GitHub avatar) needs supplying; it was not found on this PC.
 - Repository rename from `ace-wsl` and whether the config folder moves from `AceWSL` to `AceRig`.
 - "Ace Rig" has not been checked against trademarks or existing products.
 - Whether SignPath or Azure signing gives an immediate clean SmartScreen result; test with a real signed build.
