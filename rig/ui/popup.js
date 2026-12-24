@@ -44,7 +44,7 @@ function buildTaskbar() {
   };
   const hide = el('input', { type: 'checkbox', 'data-ace': 'switch', role: 'switch', 'aria-label': 'Hide the taskbar', 'data-k': 'hide' });
   hide.checked = s.hide; hide.onchange = () => barSend.send({ hide: hide.checked });
-  const why = { off: 'Size, alignment and shape are off. Turn them on from the Taskbar page.', tripped: 'Size, alignment and shape were turned off by the guard. See the Taskbar page.', unsupported: 'Size, alignment and shape cannot be used on this PC.' }[s.status.state];
+  const why = s.waiting ? s.waiting + ' The Taskbar page has a button for that.' : { off: 'Size, alignment and shape are off. Turn them on from the Taskbar page.', tripped: 'Size, alignment and shape were turned off by the guard. See the Taskbar page.', unsupported: 'Size, alignment and shape cannot be used on this PC.' }[s.status.state] || (s.hide ? 'Size and shape are set aside while the taskbar hides, because the two cannot work together.' : null);
   const open = (id) => invoke('open_settings', { id }).then(() => invoke('hide_popup')).catch((e) => toast(e, true));
   redrawKeeping(pop, () => pop.replaceChildren(
     el('header', {}, el('span', { class: 'pixel' }, 'Taskbar'), fromMenu ? el('button', { type: 'button', class: 'settings-link', 'data-k': 'back', onclick: closeTaskbar }, 'Back') : null),
@@ -52,8 +52,8 @@ function buildTaskbar() {
       row('edge', 'Position', EDGES, s.edge, (v) => barSend.send({ edge: v })),
       el('label', { class: 'bar-hide' }, el('span', {}, 'Hide the taskbar'), hide),
       row('align', 'Alignment', alignNames(s.edge), c.align, (v) => barSend.send({ align: v }), !on),
-      row('shape', 'Shape', SHAPES, c.look.shape, (v) => barSend.send({ shape: v }), !on),
-      row('size', 'Size', sizeNames(s.edge), c.thickness, (v) => barSend.send({ thickness: v }), !on),
+      row('shape', 'Shape', SHAPES, c.look.shape, (v) => barSend.send({ shape: v }), !on || s.hide),
+      row('size', 'Size', sizeNames(s.edge), c.thickness, (v) => barSend.send({ thickness: v }), !on || s.hide),
       why ? el('p', { class: 'muted bar-why' }, why) : null),
     el('div', { class: 'menu' },
       el('hr'),

@@ -205,7 +205,7 @@ pub fn age(pid: u32) -> Option<std::time::Duration> {
 }
 
 /// When a running process started. None when it is not running.
-pub(crate) fn started(pid: u32) -> Option<u64> {
+fn started(pid: u32) -> Option<u64> {
     unsafe {
         let h = Handle(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid));
         if h.0.is_null() {

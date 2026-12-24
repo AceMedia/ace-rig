@@ -67,8 +67,8 @@ struct Core {
     /// a taskbar that Ace Rig had hidden.
     rescue: AtomicBool,
     work: work::Wanted,
-    /// How many lessons it took, see `teach`.
-    lessons: AtomicU32,
+    /// Everything is as Windows had it, but the hooks remain, see `Bar::detach`.
+    stays: AtomicBool,
     /// The worker is to look for the taskbar's elements, and what it found.
     look: AtomicBool,
     found: Mutex<Option<Result<Vec<u64>, String>>>,
@@ -238,7 +238,7 @@ fn start(window: HWND, block: Block) -> Result<(), (Block, String)> {
             held: Mutex::new(Some(held)),
             rescue: AtomicBool::new(false),
             work: work::Wanted::default(),
-            lessons: AtomicU32::new(0),
+            stays: AtomicBool::new(false),
             look: AtomicBool::new(false),
             found: Mutex::default(),
             bar,
@@ -301,12 +301,8 @@ extern "system-unwind" {
 
 /// Sends a message to the taskbar and waits up to `ms` for the answer.
 fn ask(c: &Core, m: u32, ms: u32) -> bool {
-    ask_with(c, m, 0, ms)
-}
-
-fn ask_with(c: &Core, m: u32, wp: WPARAM, ms: u32) -> bool {
     let mut answer = 0;
-    unsafe { SendMessageTimeoutW(c.tray as HWND, m, wp, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, ms, &mut answer) != 0 }
+    unsafe { SendMessageTimeoutW(c.tray as HWND, m, 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, ms, &mut answer) != 0 }
 }
 
 unsafe extern "system" fn worker(module: *mut c_void) -> u32 {
@@ -380,74 +376,6 @@ impl Scout {
     }
 }
 
-/// Brings Explorer to believe in its own thickness again after it has had one of ours. It keeps
-/// one of its own, and uses it whenever something makes it lay its taskbar out anew. True when
-/// it was seen to use its own twice running, or never reacted at all.
-///
-/// Three things are tried, each once. What else could be done from in here is not known, so
-/// after that, on the way out, the library stays and holds the size, and looks again now and
-/// then: undisturbed, Explorer was seen to come round by itself.
-fn teach(c: &Core, leaving: bool, why: &str) -> bool {
-    let thread_ended = || unsafe { WaitForSingleObject(c.thread.0, 0) == WAIT_OBJECT_0 };
-    let asked_out = || unsafe { WaitForSingleObject(c.stop.0, 0) == WAIT_OBJECT_0 || WaitForSingleObject(c.owner.0, 0) == WAIT_OBJECT_0 };
-    let over = || unsafe { IsWindow(c.tray as HWND) } == 0 || thread_ended() || (!leaving && (asked_out() || has(&c.block.dir(), &proto::OFF_FILES)));
-    let (mut own, mut silent, mut lessons, mut pause) = (0, 0, 0, 1u32);
-    let mut ever_ours = false;
-    loop {
-        ask(c, c.messages.tick, 500); // Says that the taskbar is alive.
-        let belief = work::probe(c, silent > 0, over);
-        if leaving {
-            // The shape, and a size Explorer took without asking.
-            ask(c, c.messages.detach, 500);
-        }
-        match belief {
-            work::Belief::Stopped => return false,
-            work::Belief::Own => {
-                (own, silent) = (own + 1, 0);
-                if own >= 2 {
-                    c.lessons.store(lessons, Release);
-                    return true;
-                }
-                continue;
-            }
-            work::Belief::Silent => {
-                silent += 1;
-                if silent < 2 {
-                    continue;
-                }
-                if !ever_ours {
-                    return true;
-                }
-            }
-            work::Belief::Ours => {
-                (own, silent, ever_ours) = (0, 0, true);
-                if lessons < bar::LESSONS {
-                    lessons += 1;
-                    ask_with(c, c.messages.teach, lessons as WPARAM, 1000);
-                    continue;
-                }
-            }
-        }
-        if !leaving {
-            return false;
-        }
-        if c.block.state.load(Acquire) == proto::STATE_ON {
-            let why = format!("{why} Explorer still uses the size the taskbar had, so the taskbar part stays and holds Windows' own until it stops.");
-            c.block.set_state(proto::STATE_OFF, why.trim());
-        }
-        // The taskbar is as it was, so nobody need wait.
-        c.block.out.store(1, Release);
-        for _ in 0..pause * 5 {
-            if over() {
-                return false;
-            }
-            unsafe { Sleep(200) };
-        }
-        pause = (pause * 2).min(30);
-        ask(c, c.messages.detach, 500);
-    }
-}
-
 /// Watches until it is time to leave, then takes everything out. True when the library may
 /// be freed.
 fn run(module: *mut c_void) -> bool {
@@ -473,16 +401,6 @@ fn run(module: *mut c_void) -> bool {
                 ask(c, c.messages.tick, 500);
                 work::settle(c, false);
                 scout.look(c, module, &dir);
-                if c.work.unlearned.swap(false, SeqCst) {
-                    // The size was withdrawn, and the library stays.
-                    c.block.settling.store(1, Release);
-                    let learned = teach(c, false, "");
-                    ask_with(c, c.messages.teach, if learned { bar::LEARNED } else { bar::TIRED }, 1000);
-                    if !learned {
-                        c.block.remark("Explorer still uses the size the taskbar had. It is held at Windows' own.");
-                    }
-                    c.block.settling.store(0, Release);
-                }
             }
             _ => {
                 c.fault("Waiting failed.");
@@ -492,26 +410,29 @@ fn run(module: *mut c_void) -> bool {
     };
 
     c.rescue.store(c.block.asked.load(Acquire) != 1, Release);
-    c.block.settling.store(1, Release);
 
     let thread_ended = || unsafe { WaitForSingleObject(c.thread.0, 0) == WAIT_OBJECT_0 };
     let window_there = || unsafe { IsWindow(c.tray as HWND) != 0 };
     let mut wait = 20;
     let mut since: Option<std::time::Instant> = None;
-    // First everything goes back; the hooks stay, so that Explorer can be watched.
-    while !c.bar.leaving() && window_there() && !thread_ended() {
-        if !ask(c, c.messages.detach, 2000) || !c.bar.leaving() {
-            unsafe { Sleep(wait) };
-            wait = (wait * 2).min(1000);
-        }
-    }
-    work::settle(c, true);
-    if c.work.ours.load(SeqCst) != 0 {
-        teach(c, true, why);
-    }
-    wait = 20;
     while !c.clean.load(Acquire) && window_there() && !thread_ended() {
-        if !ask_with(c, c.messages.detach, bar::LET_GO, 2000) || !c.clean.load(Acquire) {
+        let answered = ask(c, c.messages.detach, 2000);
+        if c.stays.load(Acquire) {
+            work::settle(c, true);
+            if !c.rescue.swap(false, AcqRel) && c.block.out.load(Acquire) == 1 {
+                unsafe { WaitForSingleObject(c.nudge.0, 1000) };
+                continue;
+            }
+            // The taskbar is as it was, so nobody need wait. From now on it is only held.
+            if c.block.state.load(Acquire) == proto::STATE_ON {
+                let why = format!("{why} It stays in Explorer until that closes, and keeps the taskbar at Windows' own size.");
+                c.block.set_state(proto::STATE_OFF, why.trim());
+            }
+            c.block.out.store(1, Release);
+            if let Some(h) = &*c.held.lock().unwrap_or_else(|e| e.into_inner()) {
+                unsafe { SetEvent(h.0) };
+            }
+        } else if !answered || !c.clean.load(Acquire) {
             // Hung, or someone else has hooked the window over us and must go first.
             unsafe { Sleep(wait) };
             let soon = since.get_or_insert_with(std::time::Instant::now).elapsed().as_secs() < 2;
@@ -543,9 +464,7 @@ fn run(module: *mut c_void) -> bool {
     }
     let left = thread_ended() || (window_there() && (0..30).any(|_| ask(c, WM_NULL, 1000)));
     if c.block.state.load(Acquire) == proto::STATE_ON {
-        let n = c.lessons.load(Acquire);
-        let told = if n > 0 { format!("{why} Explorer took its own size back after lesson {n}.") } else { why.into() };
-        c.block.set_state(proto::STATE_OFF, told.trim());
+        c.block.set_state(proto::STATE_OFF, why);
     }
     if left {
         // Before `out`, so that a new load straight afterwards is not turned away.

@@ -6,7 +6,6 @@
 use crate::geom::Rect;
 use crate::guard::{Guard, Mark};
 use crate::proto::{self, wide, Block, Config, Handle, Messages, Setup};
-use crate::sizes::Sizes;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::*};
 use std::sync::{Arc, Mutex};
@@ -22,6 +21,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 pub const EXPORT: &str = "ace_taskbar_hook";
 /// The owner's agreement to touch the real taskbar, as a file in the state folder.
 pub const LIVE_FILE: &str = "ALLOW-LIVE";
+
+/// Why it cannot be loaded into an Explorer that it could not leave.
+pub const STAYS: &str = "The taskbar part from before is still in Windows Explorer. It works again after Windows Explorer has restarted.";
 
 /// Proof that the owner agreed to use the real taskbar. There is no other way to get one.
 #[derive(Clone)]
@@ -179,7 +181,6 @@ struct Loaded {
     leaving: AtomicBool,
     done: AtomicBool,
     pid: u32,
-    started: u64,
     number: u64,
     guard: Guard,
     /// The crash guard's marker, while there is one of ours.
@@ -205,15 +206,6 @@ impl Loaded {
         if let Some(m) = self.mark().take() {
             self.guard.end(&m);
         }
-    }
-    fn sizes(&self) -> Option<Sizes> {
-        let b = &self.block;
-        let dpi = b.px_dpi.load(Acquire);
-        let (own, ours) = (b.own_px.load(Acquire), b.our_px.load(Acquire));
-        if dpi == 0 || b.px_dpi.load(Acquire) != dpi || own <= 0 || ours <= 0 || ours == own {
-            return None;
-        }
-        Some(Sizes { own, ours, dpi, window: self.window as u32, pid: self.pid, started: self.started })
     }
     fn out(&self) -> bool {
         self.block.out.load(Acquire) == 1
@@ -296,6 +288,10 @@ impl Session {
         }
         let (window, pid, thread, class) = find(target)?;
         let fail = Refusal::Failed;
+        // Of whatever version: two would undo each other's work.
+        if proto::held_in(pid) {
+            return Err(fail(if proto::settled_in(pid) { STAYS } else { "An earlier copy of the taskbar part is still leaving Explorer. Try again in a moment." }.into()));
+        }
         let process = Handle(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, pid) });
         if process.0.is_null() {
             return Err(fail(proto::last("OpenProcess")));
@@ -354,7 +350,6 @@ impl Session {
             leaving: AtomicBool::new(false),
             done: AtomicBool::new(false),
             pid,
-            started: crate::guard::started(pid).unwrap_or(0),
             number,
             guard,
             mark: Mutex::new(Some(mark)),
@@ -396,21 +391,6 @@ impl Session {
     /// The CAP_ flags.
     pub fn caps(&self) -> u32 {
         self.loaded.block.caps.load(Acquire)
-    }
-
-    /// Windows' own thickness of the taskbar and the last one the library gave it. None when
-    /// it never had one of ours, or they no longer hold.
-    pub fn sizes(&self) -> Option<Sizes> {
-        self.loaded.sizes().and_then(Sizes::now)
-    }
-
-    pub fn process(&self) -> u32 {
-        self.loaded.pid
-    }
-
-    /// The library is bringing Explorer back to its own size, and nobody is to disturb that.
-    pub fn settling(&self) -> bool {
-        self.loaded.block.settling.load(Acquire) == 1
     }
 
     /// The library's last remark, for a log.
@@ -523,13 +503,13 @@ impl Follower {
                 let open = |pid| (pid, Handle(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, pid) }));
                 f.explorer = find().map(open).filter(|(_, h)| !h.0.is_null());
             }
-            f.loaded = f.explorer.as_ref().is_some_and(|(pid, _)| proto::held_in(*pid));
+            f.loaded = f.explorer.as_ref().is_some_and(|(pid, _)| !proto::settled_in(*pid));
             if rig.0.is_null() || unsafe { WaitForSingleObject(rig.0, 1000) } != WAIT_TIMEOUT {
                 break;
             }
         }
         if let Some((pid, _)) = &f.explorer {
-            f.loaded |= proto::held_in(*pid);
+            f.loaded |= !proto::settled_in(*pid);
             f.mark = f.guard.current(*pid);
             if f.mark.is_none() && f.loaded && !shutting_down() {
                 f.mark = f.guard.begin_leaving(*pid);
@@ -565,7 +545,7 @@ impl Follower {
                 }
                 return;
             }
-            if out_at.is_none() && !proto::held_in(*pid) {
+            if out_at.is_none() && proto::settled_in(*pid) {
                 out_at = Some(Instant::now());
             }
             if out_at.is_none() && begun.elapsed() > Duration::from_secs(600) {
@@ -584,7 +564,6 @@ fn watch(l: &Loaded, opt: &Options, on_event: &dyn Fn(Event)) {
     let mut able = true;
     let mut heard = String::new();
     let mut told: Vec<String> = Vec::new();
-    let mut written = None;
     let mut pulse = Pulse::new(l.block.beat.load(Relaxed), begun);
     let end = |e: Event| {
         l.done.store(true, Release);
@@ -598,14 +577,6 @@ fn watch(l: &Loaded, opt: &Options, on_event: &dyn Fn(Event)) {
     loop {
         unsafe { WaitForSingleObject(l.process.0, 50) };
         let leaving = l.leaving.load(Acquire);
-        // For whoever comes after us, should we be killed.
-        let sizes = l.sizes();
-        if sizes.is_some() && sizes != written {
-            // Tried again next time if it fails.
-            if sizes.is_some_and(|s| s.write(&opt.dir).is_ok()) {
-                written = sizes;
-            }
-        }
         if !leaving {
             for (kind, a, b) in l.block.receive(&mut seen) {
                 match kind {

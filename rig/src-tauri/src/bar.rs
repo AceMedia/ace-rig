@@ -115,13 +115,22 @@ impl Bar {
         HideOptions { reveal_ms: self.reveal_ms, linger_ms: self.linger_ms, slide_ms: self.slide_ms }
     }
 
-    /// What the part inside Explorer is asked for while the taskbar is on `edge`.
+    /// What the part inside Explorer is asked for while the taskbar is on `edge`. This is the one
+    /// place where hiding and a size or shape of ours exclude each other: Explorer brings a size
+    /// it has once had back together with its strip, so a taskbar that hides never gets one. The
+    /// saved size and look stay, for when hiding is turned off.
     pub fn config(&self, edge: Edge) -> HookConfig {
+        if self.hide {
+            return HookConfig { align: self.align, context_menu: self.context_menu, drag_resize: false, ..HookConfig::default() };
+        }
         HookConfig { thickness: self.size(edge), align: self.align, look: self.look.clone(), drag_resize: self.drag_resize, context_menu: self.context_menu }
     }
 
     /// Applies a change from a window. Every number is brought into range.
     fn change(&mut self, c: &Change, edge: Edge) -> Result<(), String> {
+        if self.hide && c.hide != Some(false) && c.shapes() {
+            return Err(NOT_WHILE_HIDING.into());
+        }
         if let Some(id) = &c.preset {
             let (size, align, look) = preset(id).ok_or_else(|| format!("unknown look: {id}"))?;
             self.set_size(edge, size);
@@ -175,6 +184,24 @@ impl Bar {
     }
 }
 
+const NOT_WHILE_HIDING: &str = "The taskbar cannot hide and have its own size or look at the same time: Windows Explorer would keep bringing it back. Turn off \"Hide the taskbar\" first.";
+const HIDES_LATER: &str = "The taskbar will hide after Windows Explorer restarts. Until then Explorer would keep bringing back the size the taskbar had before.";
+const WORKS_LATER: &str = "Size, alignment and shape will work after Windows Explorer restarts. The part that Ace Rig loaded earlier is still in it, and keeps the taskbar at Windows' own size.";
+const STILL_IN: &str = "This is off, but the part that Ace Rig loaded stays in Windows Explorer until Explorer restarts. It only keeps the taskbar at Windows' own size.";
+const SIZE_BACK: &str = "The taskbar is back at Windows' own size. If it does not look right, it will after Windows Explorer restarts.";
+
+/// What is waiting for Explorer to restart, if anything. `used` and `stays` as in `hook`.
+fn waiting(bar: &Bar, edge: Edge, used: bool, stays: bool) -> Option<&'static str> {
+    let c = bar.config(edge);
+    match () {
+        _ if bar.hide && used => Some(HIDES_LATER),
+        _ if stays && bar.hook => Some(WORKS_LATER),
+        _ if stays => Some(STILL_IN),
+        _ if used && c.thickness == 0 && c.look.shape == Shape::Bar => Some(SIZE_BACK),
+        _ => None,
+    }
+}
+
 /// The ready-made looks: size, alignment and look together.
 const PRESETS: [&str; 3] = ["windows", "dock", "slim"];
 
@@ -217,6 +244,13 @@ pub struct Change {
     context_menu: Option<bool>,
 }
 
+impl Change {
+    /// It is about the size or look, which only a taskbar that does not hide can have.
+    fn shapes(&self) -> bool {
+        self.preset.is_some() || self.shape.is_some() || self.opacity.is_some() || self.drag_resize.is_some() || [self.thickness, self.gap, self.radius, self.magnify].iter().any(Option::is_some)
+    }
+}
+
 fn given<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Option<i64>>, D::Error> {
     Option::<i64>::deserialize(d).map(Some)
 }
@@ -234,6 +268,8 @@ pub struct BarState {
     status: HookStatus,
     /// Why it is not running although it was asked for.
     error: Option<String>,
+    /// What takes effect only after Explorer restarts, in words for the user.
+    waiting: Option<&'static str>,
     preset: Option<&'static str>,
     config: HookConfig,
 }
@@ -248,6 +284,8 @@ static SEEN: Mutex<Option<Edge>> = Mutex::new(None);
 static APPLYING: Mutex<()> = Mutex::new(());
 /// Ace Rig is on its way out: nothing may load the library again.
 static QUITTING: AtomicBool = AtomicBool::new(false);
+/// A library that is not at work was in Explorer when last looked at.
+static STAYED: AtomicBool = AtomicBool::new(false);
 /// Where the popup was last opened, to dock it again when the taskbar moves.
 static ANCHOR: Mutex<Option<(f64, f64)>> = Mutex::new(None);
 
@@ -287,15 +325,18 @@ fn state(app: &AppHandle) -> BarState {
     let bar = saved(app);
     let edge = edge_now().unwrap_or(Edge::Bottom);
     let config = bar.config(edge);
+    let stays = hook::stays();
     BarState {
         edge,
-        hide: taskbar::hidden(),
+        hide: bar.hide,
         reveal_ms: bar.reveal_ms,
         linger_ms: bar.linger_ms,
         slide_ms: bar.slide_ms,
         wanted: bar.hook,
         status: shown_status(hook::status(), &bar),
-        error: ERROR.lock().unwrap().clone().or_else(hook::shortfall),
+        // While a library stays in, `waiting` says why another cannot be loaded.
+        error: ERROR.lock().unwrap().clone().or_else(hook::shortfall).filter(|_| !stays),
+        waiting: waiting(&bar, edge, hook::used(), stays),
         preset: preset_of(&config),
         config,
     }
@@ -323,6 +364,11 @@ fn popup_open(app: &AppHandle) -> bool {
     app.get_webview_window("popup").and_then(|w| w.is_visible().ok()).unwrap_or(false)
 }
 
+/// Whether to hide it now. Not while this Explorer may bring back a size of ours.
+pub fn hides(bar: &Bar) -> bool {
+    bar.hide && !hook::used()
+}
+
 /// Hides or shows the taskbar as the saved choice says. One at a time, and never on the way
 /// out: the choice is read inside the lock, so the last one made wins.
 fn apply_hide(app: &AppHandle) {
@@ -333,18 +379,19 @@ fn apply_hide(app: &AppHandle) {
     }
     let bar = saved(app);
     taskbar::set_hide_options(bar.hide_options());
-    if bar.hide == taskbar::hidden() {
+    let hide = hides(&bar);
+    if hide == taskbar::hidden() {
         return;
     }
-    if bar.hide {
+    if hide {
         if let Err(e) = taskbar::start_guard() {
             log(&format!("the taskbar guard did not start: {e}"));
         }
     }
     // The taskbar stays on screen while the tray menu is open.
     let app = app.clone();
-    taskbar::set_hidden(bar.hide, move || popup_open(&app));
-    if !bar.hide || QUITTING.load(Ordering::SeqCst) {
+    taskbar::set_hidden(hide, move || popup_open(&app));
+    if !hide || QUITTING.load(Ordering::SeqCst) {
         taskbar::restore();
     }
 }
@@ -419,7 +466,7 @@ fn load_at_start(app: &AppHandle) {
             // Loading it into an Explorer this busy would count as a hang and turn it off.
             log("the Explorer part was not loaded: the taskbar does not answer promptly yet");
             *ERROR.lock().unwrap() = Some(hook::TOO_BUSY.into());
-        } else if apply_hook(app, false, None).is_ok() || matches!(hook::status(), HookStatus::Tripped { .. }) {
+        } else if apply_hook(app, false, None).is_ok() || matches!(hook::status(), HookStatus::Tripped { .. }) || hook::stays() {
             break;
         }
         if n < TRIES {
@@ -438,6 +485,19 @@ pub fn check_edge(app: &AppHandle) {
     if needed && !QUITTING.load(Ordering::SeqCst) {
         // Does nothing while the guard is alive.
         let _ = taskbar::start_guard();
+    }
+    let (bar, stays) = (saved(app), hook::stays());
+    let back = STAYED.swap(stays, Ordering::SeqCst) && !stays && bar.hook;
+    if back || hides(&bar) != taskbar::hidden() {
+        // Explorer has restarted, or has just had a size of ours after all.
+        let app = app.clone();
+        std::thread::spawn(move || {
+            apply_hide(&app);
+            announce(&app);
+            if back {
+                load_at_start(&app);
+            }
+        });
     }
     if !moved(&mut SEEN.lock().unwrap(), edge_now()) {
         return;
@@ -471,7 +531,9 @@ fn change(app: &AppHandle, c: Change) -> Result<BarState, String> {
         }
         Ok(())
     })?;
-    apply_hide(app);
+    if !bar.hide {
+        apply_hide(app);
+    }
     let mut result = Ok(());
     if let Some(to) = c.edge.filter(|e| Some(*e) != edge_was) {
         result = taskbar::set_edge(to);
@@ -488,16 +550,20 @@ fn change(app: &AppHandle, c: Change) -> Result<BarState, String> {
     if changed && (bar.hook || c.hook.is_some()) {
         let going = c.edge.filter(|_| result.is_ok());
         if let Err(e) = apply_hook(app, asked, going) {
-            // It did not start, so the switch goes back to off.
-            if asked {
+            // It did not start, so the switch goes back to off, unless it only has to wait.
+            if asked && !hook::stays() {
                 let _ = update(app, |b| {
                     b.hook = false;
                     Ok(())
                 });
             }
-            result = result.and(Err(e));
+            if !hook::stays() {
+                result = result.and(Err(e));
+            }
         }
     }
+    // Only now, so that Explorer has not just been given a size.
+    apply_hide(app);
     announce(app);
     result.map(|_| {
         let mut s = state(app);
@@ -511,7 +577,42 @@ fn change(app: &AppHandle, c: Change) -> Result<BarState, String> {
 
 /// Hides or shows the taskbar, for the quick switch.
 pub fn set_hide(app: &AppHandle, on: bool) -> Result<(), String> {
-    change(app, Change { hide: Some(on), ..Change::default() }).map(|_| ())
+    let now = change(app, Change { hide: Some(on), ..Change::default() })?;
+    if on && now.waiting.is_some() {
+        // Its page says why nothing happens yet, and has the button for it.
+        crate::show_main(app.clone(), Some("taskbar".into()));
+    }
+    Ok(())
+}
+
+/// Whether the taskbar is to hide, for the quick switch.
+pub fn hide_wanted(app: &AppHandle) -> bool {
+    saved(app).hide
+}
+
+/// Restarts Explorer. Only the button for it leads here, after its question was answered.
+fn restart_explorer(app: &AppHandle) -> Result<BarState, String> {
+    let done = {
+        let _one = APPLYING.lock().unwrap_or_else(|e| e.into_inner());
+        if QUITTING.load(Ordering::SeqCst) {
+            return Err("Ace Rig is closing.".into());
+        }
+        *APPLIED.lock().unwrap() = None;
+        // First, so that the crash guard sees an ordinary restart.
+        if let Err(e) = hook::disable() {
+            log(&format!("the Explorer part did not leave cleanly: {e}"));
+        }
+        log("Windows Explorer is restarted, as the user asked");
+        hook::restart_explorer()
+    };
+    STAYED.store(false, Ordering::SeqCst);
+    apply_hide(app);
+    if saved(app).hook {
+        let app = app.clone();
+        std::thread::spawn(move || load_at_start(&app));
+    }
+    announce(app);
+    done.map(|_| state(app))
 }
 
 fn reset(app: &AppHandle) -> Result<BarState, String> {
@@ -562,6 +663,11 @@ pub async fn taskbar_reset(app: AppHandle) -> Result<BarState, String> {
     off_thread(move || reset(&app)).await
 }
 
+#[tauri::command]
+pub async fn taskbar_restart_explorer(app: AppHandle) -> Result<BarState, String> {
+    off_thread(move || restart_explorer(&app)).await
+}
+
 #[tauri::command(async)]
 pub fn open_task_manager() -> Result<(), String> {
     crate::switches::task_manager()
@@ -600,7 +706,8 @@ pub fn start(app: &AppHandle) {
 /// it back, and that must not start the round again.
 fn dragged(bar: &Bar, edge: Edge, size: u32) -> Option<u32> {
     let size = size.clamp(32, 400);
-    (bar.size(edge) != size).then_some(size)
+    // One that comes late, when hiding has just been turned on, is not a choice any more.
+    (!bar.hide && bar.size(edge) != size).then_some(size)
 }
 
 fn on_event(app: &AppHandle, event: HookEvent) {
@@ -828,6 +935,70 @@ mod tests {
         edit(&mut b, Edge::Left, json!({ "align": "start" })).unwrap();
         edit(&mut b, Edge::Left, json!({ "align": "windows" })).unwrap();
         assert_eq!(b.align, Align::Windows);
+    }
+
+    const EVERY_EDGE: [Edge; 4] = [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom];
+
+    /// What must hold however the two came together.
+    fn exclusive(b: &Bar) {
+        for edge in EVERY_EDGE {
+            let c = b.config(edge);
+            let ours = c.thickness != 0 || c.look != Look::default() || c.drag_resize;
+            assert!(!(b.hide && ours), "{edge:?}: {c:?}");
+            assert_eq!((c.align, c.context_menu), (b.align, b.context_menu), "these go together with hiding");
+        }
+    }
+
+    #[test]
+    fn hiding_and_a_size_of_ours_exclude_each_other() {
+        // A settings file with both keeps hiding, and does not lose the size.
+        let s: Settings = serde_json::from_value(json!({ "taskbar": { "hide": true, "hook": true, "size_side": 64, "size_flat": 36, "align": "center", "look": { "shape": "dock", "magnify": 150, "opacity": 60 } } })).unwrap();
+        let mut b = s.taskbar;
+        exclusive(&b);
+        assert_eq!((b.hide, b.size_side, b.size_flat, b.look.shape), (true, 64, 36, Shape::Dock));
+        // Nothing gives it a size or look while it hides, and what is saved stays as it was.
+        let was = b.clone();
+        for v in [json!({ "preset": "dock" }), json!({ "preset": "slim" }), json!({ "preset": "windows" }), json!({ "thickness": 100 }), json!({ "shape": "bar" }), json!({ "gap": 1 }), json!({ "radius": 1 }), json!({ "magnify": 120 }), json!({ "opacity": null }), json!({ "drag_resize": true }), json!({ "hook": true, "thickness": 64 })] {
+            assert_eq!(edit(&mut b, Edge::Left, v.clone()), Err(NOT_WHILE_HIDING.into()), "{v}");
+            assert_eq!(b, was);
+        }
+        assert_eq!(dragged(&b, Edge::Left, 180), None);
+        for v in [json!({ "align": "end" }), json!({ "context_menu": false }), json!({ "hook": false }), json!({ "hook": true }), json!({ "edge": "top" }), json!({ "linger_ms": 5 })] {
+            edit(&mut b, Edge::Left, v).unwrap();
+            exclusive(&b);
+        }
+        // Without hiding the size is back.
+        edit(&mut b, Edge::Left, json!({ "hide": false })).unwrap();
+        let c = b.config(Edge::Left);
+        assert_eq!((c.thickness, c.look.shape, c.drag_resize), (64, Shape::Dock, true));
+        // Hiding a taskbar that has a size, from any of the switches, and both in one go.
+        for v in [json!({ "hide": true }), json!({ "hide": true, "preset": "dock" }), json!({ "hide": true, "thickness": 90 })] {
+            let mut b = Bar { hide: false, ..b.clone() };
+            edit(&mut b, Edge::Left, v).unwrap();
+            exclusive(&b);
+            assert!(b.hide && b.size_side >= 64);
+        }
+        edit(&mut b, Edge::Left, json!({ "hide": true })).unwrap();
+        edit(&mut b, Edge::Left, json!({ "hide": false, "preset": "slim" })).unwrap();
+        assert_eq!((b.hide, b.config(Edge::Left).thickness), (false, 36));
+    }
+
+    #[test]
+    fn it_says_what_waits_for_explorer() {
+        let edge = Edge::Right;
+        let sized = Bar { hook: true, size_side: 64, ..Bar::default() };
+        let hiding = Bar { hide: true, ..sized.clone() };
+        let plain = Bar { size_side: 0, ..sized.clone() };
+        let off = Bar { hook: false, ..sized.clone() };
+        for b in [&sized, &hiding, &plain, &off] {
+            assert_eq!(waiting(b, edge, false, false), None, "a new Explorer");
+        }
+        assert_eq!(waiting(&sized, edge, true, false), None, "it has the size that is wanted");
+        assert_eq!(waiting(&hiding, edge, true, false), Some(HIDES_LATER));
+        assert_eq!(waiting(&hiding, edge, true, true), Some(HIDES_LATER));
+        assert_eq!(waiting(&plain, edge, true, false), Some(SIZE_BACK));
+        assert_eq!(waiting(&sized, edge, true, true), Some(WORKS_LATER));
+        assert_eq!(waiting(&off, edge, true, true), Some(STILL_IN));
     }
 
     #[test]

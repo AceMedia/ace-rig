@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::*};
 use std::sync::mpsc;
 use std::time::Duration;
 use taskbar_hook::control::{Options, Session, Target};
-use taskbar_hook::geom::{edge_of, with_inset, Rect};
+use taskbar_hook::geom::{edge_of, inset, with_inset, Rect};
 use taskbar_hook::proto::{set_stand_in_work, stand_in_work, STAND_IN_CLAIMED, wide, Config, Messages, STAND_IN_POINTER};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::{CreateRectRgn, GetWindowRgnBox, SetWindowRgn, HRGN, RGN_ERROR};
@@ -45,12 +45,12 @@ thread_local! {
     /// The thickness it had when it was last in view. When it is shown it takes that again, as
     /// Explorer was seen to do. 0: it always knows better.
     static MEMORY: Cell<i32> = const { Cell::new(0) };
-    /// As seen on the real one: a thickness of its own that it goes back to, with its strip,
-    /// whenever the work area changes. 0: it only knows its real one.
+    /// As seen on the real one: the thickness that another program gave it while it was in
+    /// view. From then on it goes back to that, with its strip, whenever its strip is taken, and
+    /// it never comes to believe in its real one again. 0: it only knows its real one.
     static BELIEF: Cell<i32> = const { Cell::new(0) };
-    /// What makes it take over the size its window has: 1 a change in view that it was asked
-    /// about, 2 the end of a drag, 3 word that its settings have changed, 0 nothing.
-    static LEARNS: Cell<i32> = const { Cell::new(0) };
+    /// It does as said there. Off for tests of something else.
+    static LEARNS: Cell<bool> = const { Cell::new(true) };
     /// It keeps giving its contents their own thickness.
     static INSISTS: Cell<bool> = const { Cell::new(false) };
     /// It takes its contents away just before the library's message for new findings comes, and
@@ -192,21 +192,20 @@ unsafe extern "system" fn tray_proc(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
             }
             let before = LAST.get();
             let p = &*(lp as *const WINDOWPOS);
+            let asked = p.flags & SWP_NOSENDCHANGING == 0;
+            let resized = (r.w(), r.h()) != (before.w(), before.h());
+            if LEARNS.get() && asked && resized && IsWindowVisible(w) != 0 && r.w().min(r.h()) != n.w().min(n.h()) {
+                learn(w);
+            }
             if BELIEF.get() != 0 {
-                if (r.w(), r.h()) != (before.w(), before.h()) {
+                if resized {
                     SetTimer(w, LATE_SHAPE, 330, None);
-                }
-                LAST.set(r);
-                let asked = p.flags & SWP_NOSENDCHANGING == 0;
-                if LEARNS.get() == 1 && asked && IsWindowVisible(w) != 0 && (r.w(), r.h()) != (before.w(), before.h()) {
-                    learn(w);
                 }
                 if torn() && (p.flags & SWP_HIDEWINDOW != 0 || (!asked && r != remembered())) {
                     let n = remembered();
                     SetWindowPos(w, std::ptr::null_mut(), n.l, n.t, n.w(), n.h(), SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
                     SetTimer(w, LAY_OUT, 1, None);
                 }
-                return 0;
             }
             if CUTS.get() && r != before {
                 LAST.set(r);
@@ -223,15 +222,10 @@ unsafe extern "system" fn tray_proc(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
             }
             return 0;
         }
-        WM_EXITSIZEMOVE if LEARNS.get() == 2 => {
-            learn(w);
-            return 0;
-        }
-        WM_SETTINGCHANGE | STAND_IN_CLAIMED if BELIEF.get() != 0 => {
-            if m == STAND_IN_CLAIMED || wp == SPI_SETWORKAREA as usize {
+        STAND_IN_CLAIMED if BELIEF.get() != 0 => {
+            let n = NATIVE.get();
+            if stand_in_work(w as usize).is_some_and(|a| inset(a, SCREEN, edge_of(n, SCREEN).unwrap()) < n.w().min(n.h())) {
                 SetTimer(w, LAY_OUT, 140, None);
-            } else if LEARNS.get() == 3 {
-                learn(w);
             }
             return 0;
         }
@@ -411,17 +405,8 @@ fn obey(w: HWND, line: &str) -> String {
                 RENEWS.set(arg(0) == 1);
                 "ok".into()
             }
-            // The size the bar has now, and what makes it learn another.
-            "believes" => {
-                learn(w);
-                LEARNS.set(arg(0));
-                LAST.set(rect_of(w));
-                BELIEF.get().to_string()
-            }
-            // From here on it learns, or by itself after a while.
-            "comes-round" => {
-                let n = NATIVE.get();
-                BELIEF.set(n.w().min(n.h()));
+            "learns" => {
+                LEARNS.set(arg(0) == 1);
                 "ok".into()
             }
             "belief" => BELIEF.get().to_string(),
@@ -442,7 +427,7 @@ fn obey(w: HWND, line: &str) -> String {
             }
             "asked" => ASKED.load(Relaxed).to_string(),
             "dpi" => {
-                SetPropW(w, wide(taskbar_hook::sizes::STAND_IN_DPI).as_ptr(), arg(0) as usize as HANDLE);
+                SetPropW(w, wide(taskbar_hook::proto::STAND_IN_DPI).as_ptr(), arg(0) as usize as HANDLE);
                 "ok".into()
             }
             "insist" => {
@@ -565,7 +550,8 @@ fn bar(name: &str, edge: &str) {
 fn owner(args: &[String]) {
     let target = Target::StandIn { class: args[0].clone(), pid: args[1].parse().unwrap(), screen: SCREEN };
     let opt = Options { dir: args[2].clone().into(), dll: args[3].clone().into(), healthy: Duration::from_millis(300), hang: Duration::from_secs(5), after: Duration::from_secs(1) };
-    let s = Session::start(&target, &opt, Config { thickness: 100, dock: args.len() > 4, magnify: 150, ..Default::default() }, |_| {});
+    let thickness = if args.last().is_some_and(|a| a == "plain") { 0 } else { 100 };
+    let s = Session::start(&target, &opt, Config { thickness, dock: args.last().is_some_and(|a| a == "dock"), magnify: 150, ..Default::default() }, |_| {});
     match &s {
         Ok(s) => {
             s.set_work_area(Rect { r: SCREEN.r - 48, ..SCREEN });

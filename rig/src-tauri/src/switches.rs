@@ -58,9 +58,10 @@ const LINKS: &[(&str, &str, &str, &str)] = &[
 /// Keep awake is held by Ace Rig itself, not stored in Windows.
 static KEEP_AWAKE: AtomicBool = AtomicBool::new(false);
 
-pub fn board() -> Board {
+/// `hides`: whether the taskbar is to hide, which is a setting of ours.
+pub fn board(hides: bool) -> Board {
     Board {
-        switches: SWITCHES.iter().map(|&(id, label, help, group)| Switch { id, label, help, group, on: state(id) }).collect(),
+        switches: SWITCHES.iter().map(|&(id, label, help, group)| Switch { id, label, help, group, on: if id == "taskbar_hide" { hides } else { state(id) } }).collect(),
         links: LINKS.iter().map(|&(id, label, group, _)| Link { id, label, group }).collect(),
     }
 }
@@ -84,7 +85,6 @@ pub fn task_manager() -> Result<(), String> {
 pub fn state(id: &str) -> bool {
     match id {
         "keep_awake" => KEEP_AWAKE.load(Ordering::SeqCst),
-        "taskbar_hide" => crate::taskbar::hidden(),
         _ => os::state(id),
     }
 }
@@ -242,7 +242,7 @@ mod tests {
 
     #[test]
     fn the_board_lists_everything() {
-        let b = board();
+        let b = board(false);
         assert_eq!(b.switches.len(), SWITCHES.len());
         assert_eq!(b.links.len(), LINKS.len());
     }

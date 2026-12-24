@@ -15,7 +15,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 pub const MAGIC: u32 = u32::from_le_bytes(*b"AceT");
 /// Raise this whenever `Shared` or the meaning of a field changes.
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 
 /// The class of the real taskbar. Anything of this class counts as live.
 pub const LIVE_CLASS: &str = "Shell_TrayWnd";
@@ -80,20 +80,12 @@ pub struct Shared {
     pub asked: AtomicU32,
 
     pub state: AtomicU32,
-    /// 1 once everything was put back and no window of the taskbar leads to the library.
+    /// 1 once everything was put back. The library may remain, see `settled_in`.
     pub out: AtomicU32,
     pub caps: AtomicU32,
     /// Counts up from the taskbar's own thread, so it stops when that thread hangs.
     pub beat: AtomicU32,
     pub native: AtomicU32,
-    /// Windows' own thickness and the last one of ours, in real pixels. 0: none yet.
-    pub own_px: AtomicI32,
-    pub our_px: AtomicI32,
-    /// The scaling they were measured at. 0 while there are none, or they are being written.
-    pub px_dpi: AtomicU32,
-    /// 1 while the library brings Explorer back to its own size. Ace Rig keeps still then: what
-    /// it does to the taskbar or its space makes Explorer start over.
-    pub settling: AtomicU32,
     reason: [AtomicU16; REASON],
     sent: AtomicU32,
     events: [[AtomicU32; 4]; EVENTS],
@@ -292,6 +284,13 @@ impl Shared {
 
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// A property of a stand-in's window: the scaling it pretends to have.
+pub const STAND_IN_DPI: &str = "AceRigTest.Dpi";
+
+pub fn stand_in_dpi(window: usize) -> u32 {
+    (unsafe { GetPropW(window as HWND, wide(STAND_IN_DPI).as_ptr()) } as usize as u32).max(96)
 }
 
 const STAND_IN_WORK: &str = "AceRigTest.Work";
@@ -506,17 +505,55 @@ fn held_name(pid: u32) -> Vec<u16> {
     wide(&format!("Local\\AceRig.Taskbar.Held.{pid}"))
 }
 
-/// Made by the library in its own process before it changes anything, and closed once it has put
-/// everything back. That it is then still in memory does not matter to anyone.
-pub fn hold() -> Result<Handle, String> {
+/// An event only this user may open, which stays until it is signalled again.
+fn event(name: &[u16]) -> Result<Handle, String> {
     let mine = OnlyMe::new()?;
-    let h = unsafe { CreateEventW(&mine.attributes(), 1, 0, held_name(GetCurrentProcessId()).as_ptr()) };
+    let h = unsafe { CreateEventW(&mine.attributes(), 1, 0, name.as_ptr()) };
     (!h.is_null()).then_some(Handle(h)).ok_or_else(|| last("CreateEvent"))
+}
+
+fn open_event(name: &[u16]) -> Option<Handle> {
+    let h = unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, 0, name.as_ptr()) };
+    (!h.is_null()).then_some(Handle(h))
+}
+
+/// Made by the library in its own process before it changes anything, and closed once it has let
+/// go of the taskbar. That it is then still in memory does not matter to anyone. Signalled when
+/// everything is put back but the library has to stay.
+pub fn hold() -> Result<Handle, String> {
+    event(&held_name(unsafe { GetCurrentProcessId() }))
 }
 
 /// Whether the library in process `pid` still has hold of the taskbar.
 pub fn held_in(pid: u32) -> bool {
-    !Handle(unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, 0, held_name(pid).as_ptr()) }).0.is_null()
+    open_event(&held_name(pid)).is_some()
+}
+
+/// Whether process `pid` has its taskbar as Windows made it: no library has hold of it, or only
+/// one that keeps it like that.
+pub fn settled_in(pid: u32) -> bool {
+    open_event(&held_name(pid)).is_none_or(|h| unsafe { WaitForSingleObject(h.0, 0) } == WAIT_OBJECT_0)
+}
+
+fn used_name(pid: u32) -> Vec<u16> {
+    wide(&format!("Local\\AceRig.Taskbar.Used.{pid}"))
+}
+
+/// Notes in this process that its taskbar has had a size of ours. The note lasts as long as the
+/// process does, whatever becomes of the library and of Ace Rig.
+pub fn mark_used() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        if let Ok(h) = event(&used_name(unsafe { GetCurrentProcessId() })) {
+            std::mem::forget(h);
+        }
+    });
+}
+
+/// Whether the taskbar of process `pid` has had a size of ours. Explorer then goes back to that
+/// size until it closes.
+pub fn used_in(pid: u32) -> bool {
+    open_event(&used_name(pid)).is_some()
 }
 
 /// Creates or opens the kill switch of process `pid`.
@@ -538,13 +575,12 @@ pub struct Messages {
     pub apply: u32,
     pub tick: u32,
     pub detach: u32,
-    pub teach: u32,
 }
 
 impl Messages {
     pub fn register() -> Self {
         let m = |s: &str| unsafe { RegisterWindowMessageW(wide(s).as_ptr()) };
-        Messages { attach: m("AceRig.Taskbar.Attach.1"), apply: m("AceRig.Taskbar.Apply.1"), tick: m("AceRig.Taskbar.Tick.1"), detach: m("AceRig.Taskbar.Detach.1"), teach: m("AceRig.Taskbar.Teach.1") }
+        Messages { attach: m("AceRig.Taskbar.Attach.1"), apply: m("AceRig.Taskbar.Apply.1"), tick: m("AceRig.Taskbar.Tick.1"), detach: m("AceRig.Taskbar.Detach.1") }
     }
 }
 
