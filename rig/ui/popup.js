@@ -161,15 +161,36 @@ function build() {
 // The tray menu dresses as an extension of the taskbar: its light or dark mode and, when
 // Windows shows the accent colour on the taskbar, that colour. The game prompt keeps the
 // app's own theme.
+// The colours the controls use, worked out from the taskbar's colour so that keys, switches,
+// sliders, hovers and the active tab all sit in the same family as the taskbar.
+const PALETTE = ['--bg', '--bg-2', '--bg-3', '--below', '--accent', '--accent-text', '--on-accent', '--hairline', '--muted'];
+function paletteFrom(hex) {
+  const n = parseInt(hex.slice(1), 16), rgb = [n >> 16 & 255, n >> 8 & 255, n & 255];
+  const mix = (to, k) => '#' + rgb.map((v) => Math.round(v + (to - v) * k).toString(16).padStart(2, '0')).join('');
+  // The accent keeps the taskbar's hue, pushed bright enough to read on it.
+  const [r, g, b] = rgb.map((v) => v / 255), max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
+  const hue = d === 0 ? 0 : max === r ? ((g - b) / d + 6) % 6 * 60 : max === g ? ((b - r) / d + 2) * 60 : ((r - g) / d + 4) * 60;
+  const sat = d === 0 ? 0 : Math.max(78, Math.round(d / (1 - Math.abs(max + min - 1)) * 100));
+  return {
+    '--bg': hex, '--bg-2': mix(255, 0.07), '--bg-3': mix(255, 0.16), '--below': mix(0, 0.42),
+    '--accent': `hsl(${hue.toFixed(0)} ${sat}% 74%)`, '--accent-text': `hsl(${hue.toFixed(0)} ${sat}% 84%)`, '--on-accent': mix(0, 0.72),
+    '--hairline': 'rgb(255 255 255 / 20%)', '--muted': 'rgb(255 255 255 / 72%)',
+  };
+}
+
 async function matchTaskbar() {
   const root = document.documentElement;
-  if (mode === 'game' || settings?.match_taskbar === false) { root.style.removeProperty('--taskbar'); document.body.classList.remove('on-accent'); applyTheme(settings.theme); return; }
+  const plain = () => PALETTE.forEach((p) => root.style.removeProperty(p));
+  if (mode === 'game' || settings?.match_taskbar === false) { plain(); root.style.removeProperty('--taskbar'); document.body.classList.remove('on-accent'); applyTheme(settings.theme); return; }
   let look = null;
   try { look = await invoke('taskbar_look'); } catch { /* keep the app theme */ }
   if (!look) { applyTheme(settings.theme); return; }
   applyTheme(look.accent ? 'dark' : look.light ? 'light' : 'dark');
   root.style.setProperty('--taskbar', look.accent || (look.light ? '#f3f3f3' : '#1c1c1c'));
   document.body.classList.toggle('on-accent', !!look.accent);
+  plain();
+  if (look.accent) for (const [p, v] of Object.entries(paletteFrom(look.accent))) root.style.setProperty(p, v);
+  built = ''; if (typeof build === 'function' && snap) build();
 }
 
 (async function init() {

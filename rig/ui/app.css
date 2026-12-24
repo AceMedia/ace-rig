@@ -253,8 +253,8 @@ body.glitching .wordmark .g-m { animation: gl-m .9s steps(1) infinite; }
 /* Tray menu sections. */
 .pop-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--hairline); }
 .pop-tabs button { all: unset; flex: 1 1 0; text-align: center; padding: 6px 0 7px; cursor: pointer; font-weight: 650; font-size: 13px; color: var(--muted); box-shadow: inset 0 -2px 0 transparent; }
-.pop-tabs button:hover { color: var(--fg, inherit); }
-.pop-tabs button[aria-selected="true"] { color: inherit; box-shadow: inset 0 -2px 0 var(--accent); }
+.pop-tabs button:hover { color: var(--ink); background: color-mix(in srgb, var(--ink) 8%, transparent); box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--accent) 45%, transparent); }
+.pop-tabs button[aria-selected="true"] { color: var(--accent-text); box-shadow: inset 0 -2px 0 var(--accent); }
 .pop-charts { display: flex; flex-direction: column; gap: 6px; padding: 0 10px; }
 .pop-charts .chart-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 3px; }
 .pop-charts .chart-head b { font-size: 16px; font-variant-numeric: tabular-nums; }
@@ -297,3 +297,13 @@ body:not(.has-backdrop) #backdrop { display: none; }
 body.has-backdrop .card { background: color-mix(in srgb, var(--bg-2) 84%, transparent); backdrop-filter: blur(3px); }
 .backdrop-prev { background: var(--below); }
 .backdrop-prev::before, .backdrop-prev::after { content: none; }
+/* Tray menu: hovers and pressed items in the theme's own colours. */
+.pop .menu button:hover, .pop .menu button:focus-visible { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.pop .menu button:active { background: color-mix(in srgb, var(--accent) 30%, transparent); }
+.pop .menu button:hover small { color: var(--accent-text); }
+.pop-switches .settings-link:hover, .pop-switches .settings-link:focus-visible { background: color-mix(in srgb, var(--accent) 20%, transparent); border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
+.pop-switches .field:hover .name { color: var(--accent-text); }
+.pop-switches h2.group, .pop-charts .chart-head b { color: var(--accent-text); }
+body.popup ::-webkit-scrollbar { width: 8px; }
+body.popup ::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--accent) 45%, transparent); }
+body.popup ::-webkit-scrollbar-track { background: var(--below); }
