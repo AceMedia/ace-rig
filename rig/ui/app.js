@@ -300,8 +300,30 @@ const pages = {
   },
 
   about() {
+    const version = el('p', {}, 'Ace Rig');
+    T.app.getVersion().then((v) => { version.textContent = 'Ace Rig ' + v; }).catch(() => {});
+    const status = el('p', { class: 'muted' }, 'Updates come from the releases on GitHub. Nothing is checked until you ask.');
+    const actions = el('div', { class: 'actions', style: 'margin-top:10px' });
+    const install = async (v) => {
+      if (!(await confirmBox('Install version ' + v + '?', 'Ace Rig closes while the installer runs, then starts again. WSL is left alone.', 'Install'))) return;
+      status.textContent = 'Downloading version ' + v + '…';
+      try { await invoke('update_install'); } catch (e) { status.textContent = String(e); }
+    };
+    const check = async () => {
+      status.textContent = 'Checking…';
+      let u;
+      try { u = await invoke('update_check'); } catch (e) { status.textContent = String(e); return; }
+      if (!u.available) status.textContent = 'Ace Rig ' + u.current + ' is the latest version.';
+      else if (!u.can_install) status.textContent = 'Version ' + u.available + ' is out. This build cannot install updates by itself: get the installer from github.com/AceMedia/ace-rig/releases.';
+      else {
+        status.textContent = 'Version ' + u.available + ' is available.';
+        actions.replaceChildren(key('Install ' + u.available, () => install(u.available)), key('Check again', check, 'btn-ghost'));
+      }
+    };
+    actions.append(key('Check for updates', check, 'btn-ghost'));
     page.replaceChildren(
-      el('header', {}, el('div', {}, el('h1', {}, 'About'), el('p', {}, 'Ace Rig 0.2.0 alpha 1'))),
+      el('header', {}, el('div', {}, el('h1', {}, 'About'), version)),
+      el('div', { class: 'card' }, el('h3', {}, 'Updates'), status, actions),
       el('div', { class: 'card' },
         el('p', {}, 'A tray power tool for the Windows Subsystem for Linux, by Ace Media. Free software under the GNU General Public License, version 3 or later.'),
         el('p', { class: 'muted', style: 'margin-top:10px' }, 'This is an early build. Port forwarding, snapshots, USB devices and boot media are planned and not in this build. The tray glyph is a stand-in until the real artwork is added as glyph.png.')),

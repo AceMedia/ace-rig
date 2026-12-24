@@ -5,6 +5,7 @@ mod icons;
 mod live;
 mod perf;
 mod switches;
+mod update;
 mod win;
 mod wsl;
 
@@ -1170,6 +1171,7 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main(app.clone(), None);
         }))
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState {
             snap: Mutex::new(Snapshot::default()),
             settings: Mutex::new(settings),
@@ -1208,7 +1210,9 @@ pub fn run() {
             get_power_plans,
             set_power_plan,
             get_game_note,
-            game_choice
+            game_choice,
+            update::update_check,
+            update::update_install
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

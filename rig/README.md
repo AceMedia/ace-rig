@@ -16,9 +16,10 @@ The Tauri rewrite of Ace WSL: a tray power tool for the Windows Subsystem for Li
 - **Live limits:** the tray menu has memory and processor sliders and the profile keys. A change is saved to `.wslconfig` for the next start and applied to the running WSL at once through Linux control groups: a processor-time quota (`cpu.max`) and a soft memory cap (`memory.high`) on the systemd slices. Going above what WSL started with, and the hard memory limit, still need a restart. Needs a distro running systemd with cgroup v2.
 - **Profiles and rules:** profiles are named limits. A rule names a program and says what happens to WSL when it starts: ask, apply a profile without a restart, shut WSL down, or nothing. Whatever a rule changes is put back when the program closes. The game list from the Ace WSL script is copied in as "ask" rules the first time.
 - **Installer:** `npx tauri build` writes a per-user NSIS installer to `src-tauri/target/release/bundle/nsis`. It is unsigned, so Windows SmartScreen warns.
+- **Updates:** About shows the running version and a "Check for updates" key. It reads the latest GitHub release and, when a newer signed installer is there, offers to install it. Nothing is checked or downloaded until you ask. See [Releases and updates](#releases-and-updates).
 - **Options:** theme, tray icons, glitch, refresh rate, close-to-tray, shutdown confirmation, Ace WSL hooks.
 
-Not in this build: per-distro `wsl.conf`, export/import/clone/move/resize, port forwarding, snapshots, USB devices, boot media, installer, updater, signing.
+Not in this build: per-distro `wsl.conf`, export/import/clone/move/resize, port forwarding, snapshots, USB devices, boot media, code signing (Authenticode).
 
 ## Build and run
 
@@ -42,7 +43,32 @@ Tests: `cargo test --lib` in `src-tauri`.
 
 To try the game watch without touching WSL, set `ACE_RIG_TEST_GAME` to a harmless process name and `ACE_RIG_GAME_DRYRUN=1` before starting Ace Rig, then start that process. Choices are written to `%LOCALAPPDATA%\AceRig\rig.log` and nothing is shut down or rewritten. `ACE_RIG_TEST_CHOICE=lower` answers the prompt by itself after 8 seconds, in a dry run only.
 
+## Releases and updates
+
+`.github/workflows/rig.yml` runs on every pull request and push to `main`: it runs the tests, builds the installer on a Windows runner and keeps it as the `ace-rig-installer` workflow artifact. Pushing a tag `v<version>` (it must match `version` in `src-tauri/tauri.conf.json`, for example `v0.2.0-alpha.1`) also creates a **draft** GitHub release with the installer attached. Nothing is public until the draft is published by hand.
+
+The updater in the app reads `https://github.com/AceMedia/ace-rig/releases/latest/download/latest.json`. GitHub's "latest" is the newest published release that is not marked as a pre-release, so a release ticked "pre-release" is never offered to installed copies.
+
+Updates are verified with a signing key pair (minisign, separate from Windows code signing). Until it is set up, everything still builds and runs: the installer has no update signature, releases have no `latest.json`, and "Check for updates" answers that no update was found. To turn updates on, once:
+
+1. Generate the key pair on your own PC, outside the repository. Give it a password when asked, and keep the private key file and password somewhere safe: if they are lost, installed copies can never be updated again.
+
+   ```powershell
+   npx tauri signer generate -w "$HOME\.tauri\ace-rig.key"
+   ```
+
+2. Put the content of `ace-rig.key.pub` (one long line) in `plugins.updater.pubkey` in `src-tauri/tauri.conf.json`, and commit that. The public key is not secret. A build with an empty `pubkey` can check for updates but refuses to install them.
+3. On GitHub, under Settings, Secrets and variables, Actions, add two repository secrets:
+   - `TAURI_SIGNING_PRIVATE_KEY`: the content of `ace-rig.key`.
+   - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`: the password from step 1.
+
+From then on the workflow builds with `src-tauri/tauri.updater.conf.json`, which writes `-setup.exe.sig` beside the installer, and a tagged release also gets the signature and a `latest.json`. Pull requests from forks have no secrets and build unsigned. Never commit the private key.
+
+To release: raise `version` in `tauri.conf.json`, `Cargo.toml` and `package.json`, merge, push the tag, then check and publish the draft. Only copies installed from a build that already has the public key can update themselves; earlier ones need the new installer run by hand once.
+
 ## Where things are
+
+- `src-tauri/src/update.rs`: the update check and install commands.
 
 - `src-tauri/src/lib.rs`: commands, tray, the sampling loop.
 - `src-tauri/src/wsl.rs`: `wsl.exe`, the Lxss registry key, line-preserving `.wslconfig` edits.
