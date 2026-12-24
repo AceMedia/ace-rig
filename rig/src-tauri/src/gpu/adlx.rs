@@ -62,9 +62,10 @@ pub(super) mod slot {
     pub const TUNE_PRESET: usize = 13;
     pub const TUNE_FAN: usize = 16;
     pub const TUNE_POWER: usize = 17;
-    pub const AUTO_CURRENT: [usize; 3] = [6, 7, 8];
-    /// Power saver, quiet, turbo, rage. Balanced (10) is how a card arrives.
-    pub const PRESET_CURRENT: [(usize, &str); 4] = [(8, "Power Saver"), (9, "Quiet"), (11, "Turbo"), (12, "Rage")];
+    /// (offered, on now) for each kind of automatic tuning.
+    pub const AUTO: [(usize, usize); 3] = [(3, 6), (4, 7), (5, 8)];
+    /// (offered, on now, name). Balanced (5, 10) is how a card arrives.
+    pub const PRESET: [(usize, usize, &str); 4] = [(3, 8, "Power Saver"), (4, 9, "Quiet"), (6, 11, "Turbo"), (7, 12, "Rage")];
     pub const POWER_RANGE: usize = 3;
     pub const POWER_GET: usize = 4;
     pub const POWER_SET: usize = 5;
@@ -424,7 +425,10 @@ impl Radeon {
         let c = &self.cards[card];
         into.metrics = self.metrics(card)?;
         let tuning = self.lib.child(slot::SYS_TUNING)?;
-        let mode = soft(self.tuning_mode(&tuning, c))?.flatten();
+        // Not knowing is not the same as knowing there is none.
+        let mode = soft(self.tuning_mode(&tuning, c))?.unwrap_or_else(|| {
+            Some("The AMD driver did not say whether automatic tuning or a preset is on. Changing the power limit or fan could end one for good, so those are locked.".into())
+        });
         into.controls = self.tuning(&tuning, c, mode.as_deref())?;
         into.note = mode;
 
@@ -477,19 +481,24 @@ impl Radeon {
                 "AMD Software has {what} on. Changing the power limit or fan here would end that, and Ace Rig could not put it back, so those are locked. Turn it off in AMD Software first."
             ))
         };
-        if tuning.flag_for(slot::TUNE_FACTORY, &c.obj)? {
+        // If this is refused, the two questions below still settle it.
+        if soft(tuning.flag_for(slot::TUNE_FACTORY, &c.obj))? == Some(true) {
             return Ok(None);
         }
         if tuning.flag_for(slot::TUNE_HAS_AUTO, &c.obj)? {
             let auto = tuning.child_for(slot::TUNE_AUTO, &c.obj)?.query("IADLXGPUAutoTuning")?;
-            if slot::AUTO_CURRENT.iter().any(|at| auto.flag(*at).unwrap_or(false)) {
-                return Ok(say("automatic tuning"));
+            for (has, on) in slot::AUTO {
+                if auto.flag(has)? && auto.flag(on)? {
+                    return Ok(say("automatic tuning"));
+                }
             }
         }
         if tuning.flag_for(slot::TUNE_HAS_PRESET, &c.obj)? {
             let preset = tuning.child_for(slot::TUNE_PRESET, &c.obj)?.query("IADLXGPUPresetTuning")?;
-            if let Some((_, name)) = slot::PRESET_CURRENT.iter().find(|(at, _)| preset.flag(*at).unwrap_or(false)) {
-                return Ok(say(&format!("the {name} preset")));
+            for (has, on, name) in slot::PRESET {
+                if preset.flag(has)? && preset.flag(on)? {
+                    return Ok(say(&format!("the {name} preset")));
+                }
             }
         }
         Ok(None)
