@@ -123,6 +123,15 @@ pub fn turn(vertical: bool) -> windows_core::Result<()> {
     })
 }
 
+/// How wide the element that `--bound` limits may become.
+pub fn room(px: i32) -> windows_core::Result<()> {
+    KEEP.with_borrow(|k| {
+        let Some((_, _, root)) = k else { return Ok(()) };
+        let px = XamlReader::Load(&HSTRING::from(format!("<x:String {NS}>{px}</x:String>")))?;
+        named(root, "RootGrid")?.SetTag(&px)
+    })
+}
+
 /// Another icon list in the place of the old one. Everything else stays.
 pub fn new_icons(vertical: bool) -> windows_core::Result<()> {
     KEEP.with_borrow(|k| {

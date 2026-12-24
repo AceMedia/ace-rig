@@ -291,6 +291,7 @@ fn obey(w: HWND, line: &str) -> String {
             "turn" => island::turn(NATIVE.get().h() > NATIVE.get().w()).map_or_else(|e| format!("error {e}"), |_| "ok".into()),
             "new-icons" => island::new_icons(NATIVE.get().h() > NATIVE.get().w()).map_or_else(|e| format!("error {e}"), |_| "ok".into()),
             "contents" => island::contents(arg(0) == 1).map_or_else(|e| format!("error {e}"), |_| "ok".into()),
+            "room" => island::room(arg(0)).map_or_else(|e| format!("error {e}"), |_| "ok".into()),
             "fixed" => island::fixed().unwrap_or_else(|e| format!("error {e}")),
             "insist" => {
                 INSISTS.set(arg(0) == 1);

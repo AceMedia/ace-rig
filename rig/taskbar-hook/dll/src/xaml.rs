@@ -63,6 +63,9 @@ pub struct Around {
     pub resized: bool,
     /// Windows' own thickness in real pixels.
     pub own: i32,
+    /// Where the window is on the desktop, and whether all of it shows.
+    pub at: (i32, i32),
+    pub shown: bool,
 }
 
 /// Our listeners on one element, for its two events that ask for a menu.
@@ -158,6 +161,8 @@ pub struct Xaml {
     told: bool,
     /// The thickness to follow, and whether that is a width.
     goal: (f64, bool),
+    /// Where the window was last.
+    at: (i32, i32),
     /// When Windows began to undo the thickness of the elements, and how often it has.
     tug: Option<(Instant, u32)>,
     /// When the icon list was last looked for, while there was none.
@@ -205,8 +210,9 @@ impl Xaml {
         let mut frames: Vec<FrameworkElement> = Vec::new();
         for e in handles.iter().filter_map(|&h| tap::element(h)) {
             if class_of(&e, pretend) == "Taskbar.TaskbarFrame" {
-                if let Ok(f) = e.cast() {
-                    if !frames.contains(&f) {
+                if let Ok(f) = e.cast::<FrameworkElement>() {
+                    // One that Explorer has taken away meanwhile, or has not put in yet, is none.
+                    if f.IsLoaded().unwrap_or(false) && !frames.contains(&f) {
                         frames.push(f);
                     }
                 }
@@ -238,6 +244,7 @@ impl Xaml {
             since: None,
             told: false,
             goal: (0.0, false),
+            at: (0, 0),
             tug: None,
             searched: Cell::new(Instant::now()),
         };
@@ -260,6 +267,9 @@ impl Xaml {
                 }
             }
             open.extend(children(&e));
+        }
+        if x.icons.as_ref().is_some_and(|i| !i.IsLoaded().unwrap_or(false)) {
+            return Err("The taskbar's icon list is not there yet.".into());
         }
         Ok(x)
     }
@@ -477,7 +487,7 @@ impl Xaml {
 
         // Without it both menus open, which is no reason to stop here.
         let _ = self.claim(c.menu && c.claim);
-        self.fill(across, v, around.resized, around.own as f64 / unit)?;
+        self.fill(across, v, around, around.own as f64 / unit)?;
         self.fade(c.opacity)?;
 
         let list = self.icon_list();
@@ -579,7 +589,8 @@ impl Xaml {
 
     /// Explorer gives some element of the taskbar a fixed thickness. It must follow the
     /// window's, or what shows is only a part of the bar.
-    fn fill(&mut self, across: f64, vertical: bool, resized: bool, own: f64) -> Result<()> {
+    fn fill(&mut self, across: f64, vertical: bool, around: Around, own: f64) -> Result<()> {
+        let resized = around.resized;
         let sizes = [FrameworkElement::WidthProperty()?, FrameworkElement::HeightProperty()?, FrameworkElement::MaxWidthProperty()?, FrameworkElement::MaxHeightProperty()?];
         let (size, most) = if vertical { (&sizes[0], &sizes[2]) } else { (&sizes[1], &sizes[3]) };
         // On another edge the bar lies the other way, and what was its thickness is its length.
@@ -590,11 +601,17 @@ impl Xaml {
             (self.short, self.since, self.tug, self.odd) = (None, None, None, None);
             return Ok(());
         }
-        self.since.get_or_insert_with(Instant::now);
-        if self.goal != (across, vertical) {
-            self.goal = (across, vertical);
-            self.short = None; // As with every step of a drag: they need time to follow.
+        let new_goal = std::mem::replace(&mut self.goal, (across, vertical)) != (across, vertical);
+        let moved = std::mem::replace(&mut self.at, around.at) != around.at;
+        // Whether the elements follow is only judged on a bar that is there to see: a hidden
+        // one need not be laid out. And they need time, as after every step of a drag.
+        if new_goal || !around.shown {
+            self.short = None;
         }
+        if new_goal || moved || !around.shown {
+            self.tug = None;
+        }
+        self.since = self.since.or_else(|| Some(Instant::now())).filter(|_| around.shown);
         let thick = |f: &FrameworkElement| if vertical { f.ActualWidth() } else { f.ActualHeight() }.unwrap_or(0.0);
         // The layout follows later, so this is still what Windows had made of them.
         if self.odd.is_none() {
@@ -623,12 +640,12 @@ impl Xaml {
                 short = Some(f);
             }
         }
-        if undone {
+        if undone && around.shown && !moved && !new_goal {
             let (since, n) = self.tug.filter(|t| t.0.elapsed() < TUG_TIME).unwrap_or((Instant::now(), 0));
             self.tug = Some((since, n + 1));
         }
         // The layout follows a moment later. Whoever is still too thin then is told outright.
-        match short {
+        match short.filter(|_| around.shown) {
             None => self.short = None,
             Some(f) => {
                 let late = self.short.get_or_insert_with(Instant::now).elapsed() > Duration::from_millis(400);

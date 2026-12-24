@@ -178,7 +178,7 @@ pub struct Bar {
     queue: Cell<HHOOK>,
     /// How often the elements were looked for without finding them.
     misses: Cell<u32>,
-    /// They were found once, and when the search was given up since.
+    /// There are elements to search, and when the search among them was given up.
     had: Cell<bool>,
     gave_up: Cell<u64>,
     /// The contents did not follow a size of ours, so it stays Windows' own until another is
@@ -481,7 +481,7 @@ impl Bar {
             self.misses.set(0);
         }
         if self.misses.get() >= TRIES && self.had.get() && unsafe { GetTickCount64() } - self.gave_up.get() > 30_000 {
-            self.misses.set(TRIES - 1); // They were there once, so they may come back.
+            self.misses.set(TRIES - 1); // They may have come, or come back.
         }
         let list = c.take_found();
         let missed = list.is_some();
@@ -492,12 +492,12 @@ impl Bar {
         if let Some(list) = list.filter(|_| self.xaml.borrow().is_none()) {
             // Without a connection there is little point in asking many times.
             let step = if list.is_err() { TRIES / 3 } else { 1 };
+            self.had.set(list.is_ok());
             match list.and_then(|l| Xaml::find(&l, self.pretend.is_some())) {
                 Ok(x) => {
                     self.allow(c, x.caps());
                     self.xaml.replace(Some(x));
                     self.misses.set(0);
-                    self.had.set(true);
                 }
                 // Tried a few more times: Explorer may still be building its taskbar.
                 Err(why) => {
@@ -570,8 +570,14 @@ impl Bar {
         }
     }
 
+    /// All of the bar is on the screen, as far as it goes: neither hidden nor sliding.
+    fn in_view(&self) -> bool {
+        unsafe { IsWindowVisible(self.tray) != 0 && !geom::slid_away(rect_of(self.tray), self.screen(), self.edge()) }
+    }
+
     fn around(&self, size: (i32, i32)) -> Around {
-        Around { edge: self.edge(), size, dpi: self.dpi(), resized: self.changed(), own: self.native_thickness() }
+        let r = rect_of(self.tray);
+        Around { edge: self.edge(), size, dpi: self.dpi(), resized: self.changed(), own: self.native_thickness(), at: (r.l, r.t), shown: self.in_view() }
     }
 
     /// Keeps the window's shape right. Explorer cuts its taskbar to the thickness it believes
@@ -816,8 +822,7 @@ impl Bar {
             return;
         }
         let edge = self.edge();
-        let shown = unsafe { IsWindowVisible(self.tray) } != 0 && !geom::slid_away(rect_of(self.tray), self.screen(), edge);
-        if c.work.publish(edge, self.thickness(), self.native_thickness(), shown) {
+        if c.work.publish(edge, self.thickness(), self.native_thickness(), self.in_view()) {
             c.nudge();
         }
     }
@@ -869,6 +874,10 @@ impl Bar {
             // Kept in the block as well, so that a later look at it does not undo the drag.
             c.block.write_config(cfg);
             c.block.send(proto::EV_RESIZED, cfg.thickness, 0);
+        }
+        if self.unfit.get() {
+            // The size was withdrawn on the way, which could not be done then.
+            unsafe { PostMessageW(self.tray, c.messages.apply, 0, 0) };
         }
         self.publish(c);
     }

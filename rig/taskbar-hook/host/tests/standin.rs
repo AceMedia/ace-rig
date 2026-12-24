@@ -1511,6 +1511,143 @@ fn an_element_that_never_filled_the_bar_need_not_do_so_now() {
     s.stop().unwrap();
 }
 
+fn no_trouble(rx: &mpsc::Receiver<Event>) {
+    let bad: Vec<Event> = rx.try_iter().filter(|e| matches!(e, Event::Unable(_) | Event::Tripped(_))).collect();
+    assert_eq!(bad, []);
+}
+
+/// As at every start: Ace Rig hides the taskbar first. Nobody lays a hidden one out, so its
+/// contents follow only some time after it is shown.
+#[test]
+fn a_hidden_bar_is_not_judged() {
+    for (off, invisible) in [(true, true), (false, true), (true, false)] {
+        for dock in [false, true] {
+            let what = format!("off: {off}, invisible: {invisible}, dock: {dock}");
+            let mut h = Host::new("right", &["--xaml", "--bound"]);
+            let (fixed, was) = (h.ask("fixed"), h.ask("region"));
+            h.ask("correcting 0");
+            if off {
+                slide(&h, 2560, SWP_NOSENDCHANGING);
+            }
+            if invisible {
+                h.ask("show 0");
+            }
+            let (s, rx) = h.load(Config { dock, ..thick(64) });
+            let gap = if dock { 8 } else { 0 };
+            h.until(&what, |h| h.rect().w() == 64 + gap);
+            std::thread::sleep(Duration::from_millis(4500));
+            // Another size while it is hidden.
+            s.apply(Config { dock, ..thick(90) }).unwrap();
+            h.until(&what, |h| h.rect().w() == 90 + gap);
+            std::thread::sleep(Duration::from_millis(4500));
+            no_trouble(&rx);
+            if invisible {
+                h.ask("show 1");
+            }
+            if off {
+                glide(&h, 2560, 2470 - gap, 200);
+            }
+            std::thread::sleep(Duration::from_millis(1500));
+            no_trouble(&rx);
+            assert_eq!(h.ask("room 1000"), "ok");
+            h.until(&what, |h| h.rect() == Rect::new(2470 - gap, 0, 2560, 1440) && h.is_filled() && h.is_dock() == dock);
+            std::thread::sleep(Duration::from_millis(3500));
+            no_trouble(&rx);
+            assert_eq!(h.rect().w(), 90 + gap);
+            s.stop().unwrap();
+            h.ask("room 48");
+            assert_eq!((h.rect(), h.ask("fixed"), h.ask("region")), (NATIVE, fixed, was), "{what}");
+        }
+    }
+    // Once shown it is judged like any other.
+    let mut h = Host::new("right", &["--xaml", "--bound"]);
+    h.ask("show 0");
+    let (_s, rx) = h.load(thick(64));
+    h.until("64", |h| h.rect().w() == 64);
+    std::thread::sleep(Duration::from_millis(3500));
+    no_trouble(&rx);
+    h.ask("show 1");
+    let begun = Instant::now();
+    assert!(matches!(wait_for(&rx, |e| *e != Event::Healthy), Event::Unable(_)));
+    assert!(begun.elapsed() > Duration::from_millis(2500), "{:?}", begun.elapsed());
+    h.until("Windows' own", |h| h.rect() == NATIVE);
+}
+
+/// Explorer lays its contents out anew when the size changes and when the bar moves.
+#[test]
+fn undoing_the_width_counts_only_while_the_bar_rests() {
+    for slides in [false, true] {
+        let mut h = Host::new("right", &["--xaml"]);
+        let (s, rx) = h.load(thick(100));
+        h.until("100", |h| h.rect() == WIDE && h.is_filled());
+        h.ask("correcting 0");
+        h.ask("insist 1");
+        let begun = Instant::now();
+        let mut i = 0;
+        while begun.elapsed() < Duration::from_secs(8) {
+            i += 1;
+            if slides {
+                glide(&h, 2460, 2560, 300);
+                glide(&h, 2560, 2460, 300);
+            } else {
+                s.apply(thick(100 + i % 2 * 20)).unwrap();
+                std::thread::sleep(Duration::from_millis(900));
+            }
+        }
+        no_trouble(&rx);
+        h.ask("insist 0");
+        s.apply(thick(100)).unwrap();
+        h.until("100", |h| h.rect() == WIDE && h.is_filled());
+        s.stop().unwrap();
+    }
+}
+
+#[test]
+fn a_size_withdrawn_during_a_drag_goes_when_it_ends() {
+    for end in [WM_LBUTTONUP, WM_CANCELMODE] {
+        let mut h = Host::new("right", &["--xaml", "--bound"]);
+        let (s, rx) = h.load(thick(64));
+        h.until("64", |h| h.rect().w() == 64);
+        unsafe { SendMessageW(h.window(), WM_NCLBUTTONDOWN, HTLEFT as WPARAM, point(SCREEN.l + 2498, SCREEN.t + 700)) };
+        drag(&mut h, WM_MOUSEMOVE, 2472, 700);
+        assert_eq!(h.rect().w(), 90);
+        // Held still, until Explorer does something that makes the library look.
+        std::thread::sleep(Duration::from_millis(3300));
+        h.ask("cut");
+        assert!(matches!(wait_for(&rx, |e| *e != Event::Healthy), Event::Unable(_)));
+        std::thread::sleep(Duration::from_millis(300));
+        drag(&mut h, end, 2472, 700);
+        h.until("Windows' own", |h| h.rect() == NATIVE && h.is_whole());
+        s.stop().unwrap();
+    }
+}
+
+/// The contents go away between the search and its answer. What it found is no use then.
+#[test]
+fn elements_that_are_gone_again_are_not_taken() {
+    let mut told = 0;
+    for delay in (0..10).map(|i| i * 100) {
+        let mut h = Host::new("right", &["--xaml"]);
+        let fixed = h.ask("fixed");
+        let (s, _rx) = h.load(thick(80));
+        std::thread::sleep(Duration::from_millis(delay));
+        assert_eq!(h.ask("contents 0"), "ok");
+        if s.caps() & CAP_KNOWN == 0 {
+            told += 1;
+            let end = Instant::now() + Duration::from_millis(1500);
+            while Instant::now() < end {
+                assert_eq!((s.caps() & CAP_KNOWN, h.rect()), (0, NATIVE), "gone after {delay} ms");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        assert_eq!(h.ask("contents 1"), "ok");
+        h.until("found", |h| h.rect().w() == 80 && h.is_filled());
+        s.stop().unwrap();
+        assert_eq!((h.rect(), h.ask("fixed")), (NATIVE, fixed));
+    }
+    assert!(told > 2, "{told}");
+}
+
 /// A long drag never gives the elements time to follow.
 #[test]
 fn a_long_drag_is_no_failure() {

@@ -418,7 +418,7 @@ fn load_at_start(app: &AppHandle) {
         if !ready {
             // Loading it into an Explorer this busy would count as a hang and turn it off.
             log("the Explorer part was not loaded: the taskbar does not answer promptly yet");
-            *ERROR.lock().unwrap() = Some("The Windows taskbar was too busy after the start. Turn this off and on again to try once more.".into());
+            *ERROR.lock().unwrap() = Some(hook::TOO_BUSY.into());
         } else if apply_hook(app, false, None).is_ok() || matches!(hook::status(), HookStatus::Tripped { .. }) {
             break;
         }

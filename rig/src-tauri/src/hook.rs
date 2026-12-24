@@ -127,10 +127,14 @@ pub fn follow(rig: u32) -> Box<dyn FnOnce()> {
 }
 
 /// Why the taskbar keeps its size and shape although the library is on and was asked to change
-/// them. None when there is nothing to say.
+/// them, or why it was not loaded again after a restart of Explorer. None when there is nothing
+/// to say.
 pub fn shortfall() -> Option<String> {
     os::shortfall()
 }
+
+/// Why it was not loaded when `wait_until_ready` waited in vain.
+pub const TOO_BUSY: &str = "The Windows taskbar was too busy after the start. Turn this off and on again to try once more.";
 
 /// Waits a few seconds at most until the library that an ended Ace Rig had loaded has put the
 /// taskbar back. Returns at once when there is none, or only one that has let go already.
@@ -280,6 +284,8 @@ mod os {
         restarts: Vec<Instant>,
         /// Why size and shape cannot be changed, as the library said.
         unable: Option<String>,
+        /// Explorer was restarted, and its taskbar did not get ready in time.
+        too_busy: bool,
     }
 
     struct Hub {
@@ -404,12 +410,22 @@ mod os {
 
     /// Explorer was restarted the ordinary way: load again once its taskbar is back.
     fn reload(turn: u64) {
+        let is_ready = ready();
+        reload_now(turn, is_ready);
+    }
+
+    fn reload_now(turn: u64, is_ready: bool) {
         let dir = state_dir();
-        if ready() {
-            let mut w = lock(&hub().work);
-            if w.turn != turn {
-                return;
-            }
+        let mut w = lock(&hub().work);
+        if w.turn != turn {
+            return;
+        }
+        if !is_ready {
+            // Without consent it is not a matter of waiting.
+            w.too_busy = target(&dir).is_ok();
+            drop(w);
+            tell(HookEvent::Status(HookStatus::Off));
+        } else {
             w.restarts.retain(|t| t.elapsed() < Duration::from_secs(600));
             if w.restarts.len() >= RESTARTS {
                 let reason = "Windows Explorer restarted several times in a few minutes.".to_string();
@@ -428,6 +444,7 @@ mod os {
     fn load(w: &mut Work, dir: &Path, c: &HookConfig) -> Result<(), String> {
         w.session = None;
         w.unable = None;
+        w.too_busy = false;
         w.turn += 1;
         let turn = w.turn;
         w.config = c.clone();
@@ -472,6 +489,9 @@ mod os {
 
     pub fn shortfall() -> Option<String> {
         let w = hub().work.try_lock().ok()?;
+        if w.too_busy {
+            return Some(TOO_BUSY.into());
+        }
         w.session.as_ref().filter(|s| s.running())?;
         let asked = w.config.thickness != 0 || w.config.look.shape == Shape::Dock;
         w.unable.as_ref().filter(|_| asked).map(|why| format!("The taskbar keeps Windows' own size and shape, because its contents could not follow. {why}"))
@@ -520,6 +540,7 @@ mod os {
     pub fn disable() -> Result<(), String> {
         let mut w = lock(&hub().work);
         w.turn += 1;
+        w.too_busy = false;
         let Some(s) = w.session.take() else { return Ok(()) };
         if s.running() {
             *lock(&hub().status) = Some(HookStatus::Off);
@@ -638,6 +659,26 @@ mod os {
             assert!(!waiting.is_finished());
             assert!(waiting.join().unwrap());
             assert!(begun.elapsed() > calm + Duration::from_secs(1), "{:?} after {calm:?}", begun.elapsed());
+        }
+
+        #[test]
+        fn a_restarted_explorer_that_stays_busy_is_reported() {
+            let _alone = lock(&super::super::ALONE);
+            let h = Host::new("restart", &[]);
+            let turn = lock(&hub().work).turn;
+            reload_now(turn + 1, false);
+            assert_eq!(shortfall(), None, "something else happened meanwhile");
+            reload_now(turn, false);
+            assert_eq!((status(), shortfall()), (HookStatus::Off, Some(TOO_BUSY.into())));
+            assert_eq!(enable(&HookConfig::default()), Ok(()));
+            assert_eq!((status(), shortfall()), (HookStatus::On, None), "a click tries again");
+            disable().unwrap();
+            let turn = lock(&hub().work).turn;
+            reload_now(turn, false);
+            disable().unwrap();
+            assert_eq!(shortfall(), None, "turned off, so nothing is wrong");
+            drop(h);
+            let _ = std::fs::remove_dir_all(state_dir());
         }
 
         #[test]
