@@ -333,3 +333,70 @@ body.popup ::-webkit-scrollbar-track { background: var(--below); }
 /* Same trim on the held-down key's face: without this a pressed first or last key shows only
    a sliver of face with its label hanging below. */
 :root body .pop-limits .ace-cassette > .cassette-aperture > .btn.btn.btn.btn:is(:first-child, :last-child):is(.arc-key-down, :active)::before { --cassette-layer-floor: 100%; }
+
+/* ----- Taskbar page ----- */
+.pill.bad { background: color-mix(in srgb, var(--bad) 22%, var(--bg-2)); color: var(--bad); }
+.banner.bad { border-left-color: var(--bad); background: color-mix(in srgb, var(--bad) 10%, var(--bg-2)); }
+.card > .banner { margin: 4px 0 0; }
+.slide { display: grid; gap: 4px; }
+.slide b { font-variant-numeric: tabular-nums; text-align: right; }
+.tile:focus-visible { color: var(--ink); background: color-mix(in srgb, var(--accent) 20%, var(--below)); }
+.tile[disabled] { opacity: .45; cursor: default; }
+.waiting .field .name, .waiting .field .help, .waiting .slide b { color: color-mix(in srgb, var(--muted) 75%, var(--bg-2)); }
+.waiting .field label, .waiting .ace-range-well { opacity: .5; }
+.needs { padding-bottom: 10px; }
+/* A small screen with the taskbar as chosen. */
+.bar-prev { position: relative; height: 190px; max-width: 340px; margin: 0 auto; overflow: hidden; border: 1px solid var(--k-outline); background: linear-gradient(140deg, color-mix(in srgb, var(--accent) 45%, var(--below)), var(--below) 75%); display: flex; }
+.bar-prev[data-edge="right"] { flex-direction: row-reverse; }
+.bar-prev[data-edge="top"] { flex-direction: column; }
+.bar-prev[data-edge="bottom"] { flex-direction: column-reverse; }
+.bar-prev-win { order: 2; flex: 1; margin: 10px; background: var(--bg-2); border: 1px solid var(--k-outline); border-top: 9px solid var(--bg-3); }
+.bar-prev.hides .bar-prev-win { position: absolute; inset: 0; margin: 0; }
+.bar-prev-bar { order: 1; position: relative; z-index: 1; flex: none; display: flex; align-items: center; justify-content: var(--place); padding: 0 6px; height: var(--size); background: color-mix(in srgb, var(--below) var(--strength), transparent); }
+.bar-prev:is([data-edge="left"], [data-edge="right"]) .bar-prev-bar { flex-direction: column; height: auto; width: var(--size); padding: 6px 0; }
+.bar-prev.hides .bar-prev-bar { opacity: .75; }
+.bar-prev[data-edge="top"].hides .bar-prev-bar, .bar-prev[data-edge="bottom"].hides .bar-prev-bar { width: 100%; }
+.bar-prev[data-shape="dock"] .bar-prev-bar { align-self: var(--place); width: auto !important; border-radius: var(--radius); margin: var(--gap); padding: 0 8px; border: 1px solid color-mix(in srgb, var(--ink) 25%, transparent); }
+.bar-prev[data-shape="dock"]:is([data-edge="left"], [data-edge="right"]) .bar-prev-bar { width: var(--size) !important; padding: 8px 0; }
+.bar-prev-icons { display: flex; gap: 5px; align-items: center; }
+.bar-prev:is([data-edge="left"], [data-edge="right"]) .bar-prev-icons { flex-direction: column; }
+.bar-prev-icons i { width: var(--icon); height: var(--icon); background: color-mix(in srgb, var(--ink) 60%, transparent); }
+.bar-prev-icons i:nth-child(3) { background: var(--accent); transform: scale(var(--grow)); }
+/* The same idea as a tile's picture. */
+.bar-swatch { background: color-mix(in srgb, var(--accent) 22%, var(--bg-3)); }
+.bar-swatch::before { content: none; }
+.bar-swatch::after { background: color-mix(in srgb, var(--ink) 55%, var(--bg)); }
+.bar-swatch.at-bottom::after { inset: auto 0 0 0; width: auto; height: 10px; }
+.bar-swatch.at-top::after { inset: 0 0 auto 0; width: auto; height: 10px; }
+.bar-swatch.at-left::after { inset: 0 auto 0 0; width: 10px; height: auto; }
+.bar-swatch.at-right::after { inset: 0 0 0 auto; width: 10px; height: auto; }
+.bar-swatch.slim::after { height: 6px; }
+.bar-swatch.dock::after { border-radius: 4px; }
+.bar-swatch.dock:is(.at-top, .at-bottom)::after { left: 16px; right: 16px; }
+.bar-swatch.dock.at-bottom::after { bottom: 4px; }
+.bar-swatch.dock.at-top::after { top: 4px; }
+.bar-swatch.dock:is(.at-left, .at-right)::after { top: 8px; bottom: 8px; }
+.bar-swatch.dock.at-left::after { left: 4px; }
+.bar-swatch.dock.at-right::after { right: 4px; }
+.bar-swatch i { display: none; position: absolute; z-index: 1; background: var(--accent); }
+.bar-swatch[class*="align-"] i { display: block; }
+.bar-swatch:is(.at-top, .at-bottom) i { width: 18px; height: 4px; left: 3px; }
+.bar-swatch.at-top i { top: 3px; }
+.bar-swatch.at-bottom i { bottom: 3px; }
+.bar-swatch:is(.at-top, .at-bottom).align-center i { left: calc(50% - 9px); }
+.bar-swatch:is(.at-top, .at-bottom).align-end i { left: auto; right: 3px; }
+.bar-swatch:is(.at-left, .at-right) i { width: 4px; height: 14px; top: 3px; }
+.bar-swatch.at-left i { left: 3px; }
+.bar-swatch.at-right i { right: 3px; }
+.bar-swatch:is(.at-left, .at-right).align-center i { top: calc(50% - 7px); }
+.bar-swatch:is(.at-left, .at-right).align-end i { top: auto; bottom: 3px; }
+/* The taskbar's right-click menu. */
+.pop-bar { gap: 8px; padding-top: 0; }
+.bar-row { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
+.pop-bar .ace-cassette > .cassette-aperture > .btn { padding-inline: 4px; }
+.pop-limits .bar-row .ace-cassette { margin-top: 2px; }
+.bar-hide { display: flex; justify-content: space-between; align-items: center; font-weight: 600; }
+.bar-hide .ace-toggle-well { font-size: 10.5px; }
+.bar-why { font-size: 13px; line-height: 1.35; }
+.pop-bar .btn:focus-visible .btn-text { text-decoration: underline; text-underline-offset: 3px; }
+.pop-bar .btn[disabled] { opacity: .45; cursor: default; }

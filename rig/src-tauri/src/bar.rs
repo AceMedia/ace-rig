@@ -1,0 +1,775 @@
+//! The taskbar's settings: what the Taskbar page and the taskbar menu change, how it is saved,
+//! and handing it to `taskbar` (position, hiding) and `hook` (size, alignment, look).
+
+use crate::hook::{self, Align, HookConfig, HookEvent, HookStatus, Look, Shape};
+use crate::taskbar::{self, BarInfo, Edge, HideOptions, Rect};
+use crate::{data_dir, game, show_popup, store_settings, AppState};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Mutex, TryLockError};
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition};
+
+/// The saved choices. The defaults leave the taskbar as Windows has it. The position is not
+/// here because Windows remembers that itself.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct Bar {
+    pub hide: bool,
+    pub reveal_ms: u32,
+    pub linger_ms: u32,
+    /// How long the taskbar takes to slide in or out. 0 does it in one step.
+    pub slide_ms: u32,
+    /// The user wants the part inside Explorer on. Cleared when the crash guard trips.
+    pub hook: bool,
+    /// Why the crash guard last turned it off, until the user turns it on again.
+    pub trip: Option<String>,
+    /// Where the taskbar was before Ace Rig first moved it.
+    pub edge_before: Option<Edge>,
+    /// Thickness down a side and along the top or bottom. A comfortable width down the side
+    /// would be far too tall along the bottom, so each is remembered. 0 keeps Windows' own.
+    pub size_side: u32,
+    pub size_flat: u32,
+    pub align: Align,
+    pub look: Look,
+    pub drag_resize: bool,
+    pub context_menu: bool,
+}
+
+impl Default for Bar {
+    fn default() -> Self {
+        let (hide, hook) = (HideOptions::default(), HookConfig::default());
+        Bar {
+            hide: false,
+            reveal_ms: hide.reveal_ms,
+            linger_ms: hide.linger_ms,
+            slide_ms: hide.slide_ms,
+            hook: false,
+            trip: None,
+            edge_before: None,
+            size_side: hook.thickness,
+            size_flat: hook.thickness,
+            align: hook.align,
+            look: hook.look,
+            drag_resize: hook.drag_resize,
+            context_menu: hook.context_menu,
+        }
+    }
+}
+
+/// Reads the saved choices. Anything unreadable gives the defaults here, rather than failing
+/// the whole settings file and losing every other setting with it.
+pub fn lenient<'de, D: Deserializer<'de>>(d: D) -> Result<Bar, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value::<Bar>(value).unwrap_or_default().clean())
+}
+
+fn within(v: i64, low: u32, high: u32) -> u32 {
+    v.clamp(low as i64, high as i64) as u32
+}
+
+/// 0 keeps Windows' own size; anything else is a usable thickness.
+fn thickness(v: i64) -> u32 {
+    if v <= 0 {
+        0
+    } else {
+        within(v, 32, 400)
+    }
+}
+
+fn is_side(edge: Edge) -> bool {
+    matches!(edge, Edge::Left | Edge::Right)
+}
+
+impl Bar {
+    fn clean(mut self) -> Self {
+        self.reveal_ms = self.reveal_ms.min(2000);
+        self.linger_ms = self.linger_ms.min(5000);
+        self.slide_ms = self.slide_ms.min(600);
+        self.size_side = thickness(self.size_side as i64);
+        self.size_flat = thickness(self.size_flat as i64);
+        self.look.gap = self.look.gap.min(40);
+        self.look.radius = self.look.radius.min(40);
+        self.look.magnify = self.look.magnify.clamp(100, 200);
+        self.look.opacity = self.look.opacity.map(|o| o.min(100));
+        self
+    }
+
+    fn size(&self, edge: Edge) -> u32 {
+        if is_side(edge) {
+            self.size_side
+        } else {
+            self.size_flat
+        }
+    }
+
+    fn set_size(&mut self, edge: Edge, size: u32) {
+        if is_side(edge) {
+            self.size_side = size;
+        } else {
+            self.size_flat = size;
+        }
+    }
+
+    fn hide_options(&self) -> HideOptions {
+        HideOptions { reveal_ms: self.reveal_ms, linger_ms: self.linger_ms, slide_ms: self.slide_ms }
+    }
+
+    /// What the part inside Explorer is asked for while the taskbar is on `edge`.
+    pub fn config(&self, edge: Edge) -> HookConfig {
+        HookConfig { thickness: self.size(edge), align: self.align, look: self.look.clone(), drag_resize: self.drag_resize, context_menu: self.context_menu }
+    }
+
+    /// Applies a change from a window. Every number is brought into range.
+    fn change(&mut self, c: &Change, edge: Edge) -> Result<(), String> {
+        if let Some(id) = &c.preset {
+            let (size, look) = preset(id).ok_or_else(|| format!("unknown look: {id}"))?;
+            self.set_size(edge, size);
+            self.look = look;
+        }
+        if let Some(v) = c.hide {
+            self.hide = v;
+        }
+        if let Some(v) = c.reveal_ms {
+            self.reveal_ms = within(v, 0, 2000);
+        }
+        if let Some(v) = c.linger_ms {
+            self.linger_ms = within(v, 0, 5000);
+        }
+        if let Some(v) = c.slide_ms {
+            self.slide_ms = within(v, 0, 600);
+        }
+        if let Some(v) = c.thickness {
+            self.set_size(edge, thickness(v));
+        }
+        if let Some(v) = c.align {
+            self.align = v;
+        }
+        if let Some(v) = c.shape {
+            self.look.shape = v;
+        }
+        if let Some(v) = c.gap {
+            self.look.gap = within(v, 0, 40);
+        }
+        if let Some(v) = c.radius {
+            self.look.radius = within(v, 0, 40);
+        }
+        if let Some(v) = c.magnify {
+            self.look.magnify = within(v, 100, 200);
+        }
+        if let Some(v) = c.opacity {
+            self.look.opacity = v.map(|o| within(o, 0, 100));
+        }
+        if let Some(v) = c.drag_resize {
+            self.drag_resize = v;
+        }
+        if let Some(v) = c.context_menu {
+            self.context_menu = v;
+        }
+        if let Some(v) = c.hook {
+            self.hook = v;
+            self.trip = None;
+        }
+        Ok(())
+    }
+}
+
+/// The ready-made looks: size and look together.
+const PRESETS: [&str; 3] = ["windows", "dock", "slim"];
+
+fn preset(id: &str) -> Option<(u32, Look)> {
+    match id {
+        "windows" => Some((0, Look::default())),
+        "dock" => Some((64, Look { shape: Shape::Dock, gap: 8, radius: 18, magnify: 150, opacity: Some(60) })),
+        "slim" => Some((36, Look::default())),
+        _ => None,
+    }
+}
+
+/// A change from a window: only the named parts change.
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct Change {
+    edge: Option<Edge>,
+    hide: Option<bool>,
+    reveal_ms: Option<i64>,
+    linger_ms: Option<i64>,
+    slide_ms: Option<i64>,
+    hook: Option<bool>,
+    preset: Option<String>,
+    thickness: Option<i64>,
+    align: Option<Align>,
+    shape: Option<Shape>,
+    gap: Option<i64>,
+    radius: Option<i64>,
+    magnify: Option<i64>,
+    /// null keeps Windows' own background, which is not the same as leaving it out.
+    #[serde(deserialize_with = "given")]
+    opacity: Option<Option<i64>>,
+    drag_resize: Option<bool>,
+    context_menu: Option<bool>,
+}
+
+fn given<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Option<i64>>, D::Error> {
+    Option::<i64>::deserialize(d).map(Some)
+}
+
+/// What the windows show.
+#[derive(Serialize, Clone, Debug)]
+pub struct BarState {
+    edge: Edge,
+    hide: bool,
+    reveal_ms: u32,
+    linger_ms: u32,
+    slide_ms: u32,
+    /// The user asked for the part inside Explorer, whether or not it is running.
+    wanted: bool,
+    status: HookStatus,
+    /// Why it is not running although it was asked for.
+    error: Option<String>,
+    preset: Option<&'static str>,
+    config: HookConfig,
+}
+
+/// Why the part inside Explorer last failed to start.
+static ERROR: Mutex<Option<String>> = Mutex::new(None);
+/// One change to Explorer at a time.
+static APPLYING: Mutex<()> = Mutex::new(());
+/// Ace Rig is on its way out: nothing may load the library again.
+static QUITTING: AtomicBool = AtomicBool::new(false);
+/// Where the popup was last opened, to dock it again when the taskbar moves.
+static ANCHOR: Mutex<Option<(f64, f64)>> = Mutex::new(None);
+
+fn log(text: &str) {
+    game::log(&data_dir(), &format!("taskbar: {text}"));
+}
+
+fn edge_now() -> Option<Edge> {
+    let bars = taskbar::bars();
+    bars.iter().find(|b| b.primary).or(bars.first()).map(|b| b.edge)
+}
+
+fn saved(app: &AppHandle) -> Bar {
+    app.state::<AppState>().settings.lock().unwrap().taskbar.clone()
+}
+
+/// Changes the saved choices. Nothing changes if they cannot be written.
+fn update(app: &AppHandle, f: impl FnOnce(&mut Bar) -> Result<(), String>) -> Result<Bar, String> {
+    let state = app.state::<AppState>();
+    let mut settings = state.settings.lock().unwrap();
+    let mut next = settings.clone();
+    f(&mut next.taskbar)?;
+    store_settings(&next)?;
+    *settings = next;
+    Ok(settings.taskbar.clone())
+}
+
+/// The status to show. A trip is remembered by Ace Rig too, so it still shows after a restart.
+fn shown_status(now: HookStatus, bar: &Bar) -> HookStatus {
+    match (now, &bar.trip) {
+        (HookStatus::Off, Some(reason)) => HookStatus::Tripped { reason: reason.clone() },
+        (s, _) => s,
+    }
+}
+
+fn state(app: &AppHandle) -> BarState {
+    let bar = saved(app);
+    let edge = edge_now().unwrap_or(Edge::Bottom);
+    let config = bar.config(edge);
+    BarState {
+        edge,
+        hide: taskbar::hidden(),
+        reveal_ms: bar.reveal_ms,
+        linger_ms: bar.linger_ms,
+        slide_ms: bar.slide_ms,
+        wanted: bar.hook,
+        status: shown_status(hook::status(), &bar),
+        error: ERROR.lock().unwrap().clone(),
+        preset: PRESETS.into_iter().find(|id| preset(id) == Some((config.thickness, config.look.clone()))),
+        config,
+    }
+}
+
+fn announce(app: &AppHandle) {
+    let _ = app.emit("taskbar", state(app));
+}
+
+/// Explorer takes a moment to move the taskbar: say again where it is, and dock an open popup
+/// beside its new place.
+fn announce_soon(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(700));
+        announce(&app);
+        let at = *ANCHOR.lock().unwrap();
+        if let Some((x, y)) = at.filter(|_| popup_open(&app) && !crate::game_popup_open(&app)) {
+            dock_popup(&app, PhysicalPosition::new(x, y));
+        }
+    });
+}
+
+fn popup_open(app: &AppHandle) -> bool {
+    app.get_webview_window("popup").and_then(|w| w.is_visible().ok()).unwrap_or(false)
+}
+
+fn apply_hide(app: &AppHandle, bar: &Bar) {
+    taskbar::set_hide_options(bar.hide_options());
+    if bar.hide == taskbar::hidden() {
+        return;
+    }
+    // The taskbar stays on screen while the tray menu is open.
+    let app = app.clone();
+    taskbar::set_hidden(bar.hide, move || popup_open(&app));
+    if !bar.hide {
+        taskbar::restore();
+    }
+}
+
+fn record_trip(app: &AppHandle, reason: &str) {
+    log(&format!("the crash guard turned the Explorer part off: {reason}"));
+    let _ = update(app, |b| {
+        b.hook = false;
+        b.trip = Some(reason.to_string());
+        Ok(())
+    });
+}
+
+/// Makes the part inside Explorer match the saved choices. `asked` is true only when the user
+/// has just turned it on: nothing else may start it again after the crash guard tripped.
+fn apply_hook(app: &AppHandle, asked: bool) -> Result<(), String> {
+    let _one = APPLYING.lock().unwrap_or_else(|e| e.into_inner());
+    if QUITTING.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    let bar = saved(app);
+    if !bar.hook {
+        *ERROR.lock().unwrap() = None;
+        return hook::disable();
+    }
+    if !asked {
+        if let HookStatus::Tripped { reason } = hook::status() {
+            record_trip(app, &reason);
+            return Ok(());
+        }
+    }
+    let result = hook::enable(&bar.config(edge_now().unwrap_or(Edge::Bottom)));
+    *ERROR.lock().unwrap() = result.clone().err();
+    if let Err(e) = &result {
+        log(&format!("the Explorer part: {e}"));
+        if let HookStatus::Tripped { reason } = hook::status() {
+            record_trip(app, &reason);
+        }
+    }
+    result
+}
+
+fn change(app: &AppHandle, c: Change) -> Result<BarState, String> {
+    let edge_was = edge_now();
+    let was = saved(app);
+    // A size sent together with a new position belongs to that position.
+    let edge = c.edge.or(edge_was).unwrap_or(Edge::Bottom);
+    let bar = update(app, |b| {
+        b.change(&c, edge)?;
+        if let (Some(to), Some(from)) = (c.edge, edge_was) {
+            if to != from {
+                let first = *b.edge_before.get_or_insert(from);
+                if first == to {
+                    b.edge_before = None;
+                }
+            }
+        }
+        Ok(())
+    })?;
+    apply_hide(app, &bar);
+    let mut result = Ok(());
+    if let Some(to) = c.edge.filter(|e| Some(*e) != edge_was) {
+        result = taskbar::set_edge(to);
+        if result.is_err() {
+            let _ = update(app, |b| {
+                b.edge_before = was.edge_before;
+                Ok(())
+            });
+        }
+        announce_soon(app);
+    }
+    let asked = c.hook == Some(true);
+    let changed = c.hook.is_some() || c.edge.is_some() || was.config(edge) != bar.config(edge);
+    if changed && (bar.hook || c.hook.is_some()) {
+        if let Err(e) = apply_hook(app, asked) {
+            // It did not start, so the switch goes back to off.
+            if asked {
+                let _ = update(app, |b| {
+                    b.hook = false;
+                    Ok(())
+                });
+            }
+            result = result.and(Err(e));
+        }
+    }
+    announce(app);
+    result.map(|_| {
+        let mut s = state(app);
+        if let Some(to) = c.edge {
+            s.edge = to;
+            s.config = saved(app).config(to);
+        }
+        s
+    })
+}
+
+/// Hides or shows the taskbar, for the quick switch.
+pub fn set_hide(app: &AppHandle, on: bool) -> Result<(), String> {
+    change(app, Change { hide: Some(on), ..Change::default() }).map(|_| ())
+}
+
+fn reset(app: &AppHandle) -> Result<BarState, String> {
+    let before = saved(app).edge_before;
+    update(app, |b| {
+        *b = Bar { edge_before: before, ..Bar::default() };
+        Ok(())
+    })?;
+    let mut result = apply_hook(app, false);
+    apply_hide(app, &Bar::default());
+    if let Some(edge) = before {
+        let moved = taskbar::set_edge(edge);
+        if moved.is_ok() {
+            let _ = update(app, |b| {
+                b.edge_before = None;
+                Ok(())
+            });
+        }
+        result = result.and(moved);
+        announce_soon(app);
+    }
+    announce(app);
+    result.map(|_| {
+        let mut s = state(app);
+        s.edge = before.unwrap_or(s.edge);
+        s
+    })
+}
+
+// ---------- commands ----------
+
+#[tauri::command(async)]
+pub fn taskbar_state(app: AppHandle) -> BarState {
+    state(&app)
+}
+
+async fn off_thread<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn taskbar_change(app: AppHandle, change: Change) -> Result<BarState, String> {
+    off_thread(move || self::change(&app, change)).await
+}
+
+#[tauri::command]
+pub async fn taskbar_reset(app: AppHandle) -> Result<BarState, String> {
+    off_thread(move || reset(&app)).await
+}
+
+#[tauri::command]
+pub fn open_task_manager() -> Result<(), String> {
+    crate::switches::task_manager()
+}
+
+// ---------- start, events and exit ----------
+
+/// Brings the saved choices back at start and listens to the part inside Explorer.
+pub fn start(app: &AppHandle) {
+    let (send, events) = mpsc::channel::<HookEvent>();
+    // The listener may be called from the library's own thread, so it only passes the event on.
+    let send = Mutex::new(send);
+    hook::listen(move |e| {
+        if let Ok(s) = send.lock() {
+            let _ = s.send(e);
+        }
+    });
+    taskbar::recover();
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let bar = saved(&app);
+        apply_hide(&app, &bar);
+        if bar.hook {
+            let _ = apply_hook(&app, false);
+        }
+        announce(&app);
+        for e in events {
+            on_event(&app, e);
+        }
+    });
+}
+
+/// The size to save after a drag, or None when it is already saved. Applying a size can report
+/// it back, and that must not start the round again.
+fn dragged(bar: &Bar, edge: Edge, size: u32) -> Option<u32> {
+    let size = size.clamp(32, 400);
+    (bar.size(edge) != size).then_some(size)
+}
+
+fn on_event(app: &AppHandle, event: HookEvent) {
+    match event {
+        HookEvent::Resized(size) => {
+            let edge = edge_now().unwrap_or(Edge::Bottom);
+            let Some(size) = dragged(&saved(app), edge, size) else { return };
+            let saved = update(app, |b| {
+                b.set_size(edge, size);
+                Ok(())
+            });
+            if saved.is_ok() {
+                let _ = apply_hook(app, false);
+            }
+        }
+        HookEvent::ContextMenu { x, y } => {
+            // A question about a game stays until it is answered.
+            if !crate::game_popup_open(app) {
+                crate::pin_popup();
+                show_popup(app, "taskbar", PhysicalPosition::new(x as f64, y as f64), true);
+            }
+            return;
+        }
+        HookEvent::Status(HookStatus::Tripped { reason }) => record_trip(app, &reason),
+        HookEvent::Status(_) => {}
+    }
+    announce(app);
+}
+
+/// On the way out: the library leaves Explorer first, then a hidden taskbar comes back.
+pub fn stop() {
+    if QUITTING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    // Wait for a change in progress, but not for ever.
+    let until = Instant::now() + Duration::from_secs(3);
+    let _one = loop {
+        match APPLYING.try_lock() {
+            Ok(g) => break Some(g),
+            Err(TryLockError::Poisoned(e)) => break Some(e.into_inner()),
+            Err(TryLockError::WouldBlock) if Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
+            Err(TryLockError::WouldBlock) => break None,
+        }
+    };
+    if let Err(e) = hook::disable() {
+        log(&format!("the Explorer part did not leave cleanly: {e}"));
+    }
+    if taskbar::hidden() {
+        taskbar::restore();
+    }
+}
+
+// ---------- docking the popup ----------
+
+fn contains(r: Rect, at: (i32, i32)) -> bool {
+    at.0 >= r.0 && at.0 < r.2 && at.1 >= r.1 && at.1 < r.3
+}
+
+/// Where a popup of `size` goes for a click at `at`: flush beside the taskbar, near the click,
+/// and always on this screen. With no taskbar on the screen it goes by the click. All in
+/// screen pixels.
+fn place(at: (i32, i32), size: (i32, i32), screen: Rect, bar: Option<&BarInfo>) -> (i32, i32) {
+    const MARGIN: i32 = 8;
+    const LIFT: i32 = 14;
+    let (w, h) = size;
+    let (mut x, mut y) = (at.0 - w / 2, at.1 - h / 2);
+    let (mut mx, mut my) = (MARGIN, MARGIN);
+    match bar {
+        Some(b) => {
+            // A hidden taskbar may be parked off the screen. It comes back while the popup is
+            // open, so leave room for it at the edge.
+            let (bw, bh) = (b.rect.2 - b.rect.0, b.rect.3 - b.rect.1);
+            match b.edge {
+                Edge::Left => x = if b.on_screen { b.rect.2 } else { screen.0 + bw },
+                Edge::Right => x = if b.on_screen { b.rect.0 } else { screen.2 - bw } - w,
+                Edge::Top => y = if b.on_screen { b.rect.3 } else { screen.1 + bh },
+                Edge::Bottom => y = if b.on_screen { b.rect.1 } else { screen.3 - bh } - h,
+            }
+            if is_side(b.edge) {
+                mx = 0;
+            } else {
+                my = 0;
+            }
+        }
+        None => y = if at.1 < (screen.1 + screen.3) / 2 { at.1 + LIFT } else { at.1 - h - LIFT },
+    }
+    // The top left corner wins on a screen too small for the popup.
+    (x.min(screen.2 - w - mx).max(screen.0 + mx), y.min(screen.3 - h - my).max(screen.1 + my))
+}
+
+/// Moves the popup beside the taskbar on the screen that holds `at`.
+pub fn dock_popup(app: &AppHandle, at: PhysicalPosition<f64>) {
+    let Some(w) = app.get_webview_window("popup") else { return };
+    *ANCHOR.lock().unwrap() = Some((at.x, at.y));
+    let point = (at.x as i32, at.y as i32);
+    let monitors = w.available_monitors().unwrap_or_default();
+    let rect = |m: &tauri::Monitor| -> Rect {
+        let (p, s) = (m.position(), m.size());
+        (p.x, p.y, p.x + s.width as i32, p.y + s.height as i32)
+    };
+    let Some(m) = monitors.iter().find(|m| contains(rect(m), point)).cloned().or_else(|| w.primary_monitor().ok().flatten()) else { return };
+    let screen = rect(&m);
+    // The popup takes the scale of the screen it moves to.
+    let scale = m.scale_factor() / w.scale_factor().unwrap_or(1.0);
+    let size = w.outer_size().map(|s| (s.width as f64, s.height as f64)).unwrap_or((340.0, 590.0));
+    let size = ((size.0 * scale).round() as i32, (size.1 * scale).round() as i32);
+    let bars = taskbar::bars();
+    let (x, y) = place(point, size, screen, bars.iter().find(|b| b.monitor == screen));
+    let to = PhysicalPosition::new(x, y);
+    let _ = w.set_position(to);
+    if scale != 1.0 {
+        // Windows may shift the window as its scale changes.
+        let _ = w.set_position(to);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Settings;
+    use serde_json::json;
+
+    fn edit(b: &mut Bar, edge: Edge, v: serde_json::Value) -> Result<(), String> {
+        b.change(&serde_json::from_value::<Change>(v).map_err(|e| e.to_string())?, edge)
+    }
+
+    #[test]
+    fn old_settings_files_still_load() {
+        let s: Settings = serde_json::from_value(json!({ "theme": "dark", "sample_ms": 2000, "hover_open": false })).unwrap();
+        assert_eq!((s.theme.as_str(), s.sample_ms, s.hover_open), ("dark", 2000, false));
+        assert_eq!(s.taskbar, Bar::default());
+        assert!(!s.taskbar.hook && !s.taskbar.hide);
+        // The defaults ask Explorer for nothing.
+        assert_eq!(s.taskbar.config(Edge::Bottom), HookConfig::default());
+    }
+
+    #[test]
+    fn settings_round_trip() {
+        let mut s = Settings::default();
+        s.taskbar = Bar { hide: true, hook: true, size_side: 180, edge_before: Some(Edge::Bottom), trip: Some("why".into()), align: Align::End, ..Bar::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.taskbar, s.taskbar);
+    }
+
+    #[test]
+    fn bad_taskbar_settings_do_not_lose_the_rest() {
+        let s: Settings = serde_json::from_value(json!({ "theme": "light", "taskbar": { "align": "sideways", "hide": true } })).unwrap();
+        assert_eq!((s.theme.as_str(), &s.taskbar), ("light", &Bar::default()));
+        // Partial and out of range values are filled in and brought into range.
+        let s: Settings = serde_json::from_value(json!({ "taskbar": { "size_side": 9999, "linger_ms": 9000, "slide_ms": 9000, "look": { "gap": 900, "magnify": 5 } } })).unwrap();
+        assert_eq!((s.taskbar.size_side, s.taskbar.linger_ms, s.taskbar.slide_ms), (400, 5000, 600));
+        assert_eq!((s.taskbar.look.gap, s.taskbar.look.magnify, s.taskbar.reveal_ms), (40, 100, HideOptions::default().reveal_ms));
+    }
+
+    #[test]
+    fn changes_are_clamped() {
+        let mut b = Bar::default();
+        edit(&mut b, Edge::Left, json!({ "thickness": 9999, "gap": -5, "radius": 99, "magnify": 1, "opacity": 300, "reveal_ms": -1, "linger_ms": 99999, "slide_ms": 601 })).unwrap();
+        assert_eq!((b.size_side, b.size_flat, b.reveal_ms, b.linger_ms, b.slide_ms), (400, 0, 0, 5000, 600));
+        assert_eq!((b.look.gap, b.look.radius, b.look.magnify, b.look.opacity), (0, 40, 100, Some(100)));
+        edit(&mut b, Edge::Left, json!({ "thickness": 5, "gap": 41, "magnify": 201, "reveal_ms": 2001, "linger_ms": -1, "slide_ms": 0 })).unwrap();
+        assert_eq!((b.size_side, b.look.gap, b.look.magnify, b.reveal_ms, b.linger_ms, b.slide_ms), (32, 40, 200, 2000, 0, 0));
+        edit(&mut b, Edge::Left, json!({ "thickness": 0 })).unwrap();
+        assert_eq!(b.size_side, 0);
+    }
+
+    #[test]
+    fn only_known_ids() {
+        let mut b = Bar::default();
+        assert!(edit(&mut b, Edge::Left, json!({ "preset": "calc.exe" })).is_err());
+        assert!(edit(&mut b, Edge::Left, json!({ "edge": "middle" })).is_err());
+        assert!(edit(&mut b, Edge::Left, json!({ "align": "justify" })).is_err());
+        assert!(edit(&mut b, Edge::Left, json!({ "shape": "blob" })).is_err());
+        assert!(edit(&mut b, Edge::Left, json!({ "surprise": 1 })).is_err());
+        assert_eq!(b, Bar::default());
+        assert!(PRESETS.iter().all(|id| preset(id).is_some()));
+    }
+
+    #[test]
+    fn null_opacity_is_windows_own() {
+        let mut b = Bar::default();
+        edit(&mut b, Edge::Top, json!({ "opacity": 40 })).unwrap();
+        edit(&mut b, Edge::Top, json!({ "gap": 3 })).unwrap();
+        assert_eq!(b.look.opacity, Some(40));
+        edit(&mut b, Edge::Top, json!({ "opacity": null })).unwrap();
+        assert_eq!(b.look.opacity, None);
+    }
+
+    #[test]
+    fn each_way_round_has_its_own_size() {
+        let mut b = Bar::default();
+        edit(&mut b, Edge::Right, json!({ "thickness": 220 })).unwrap();
+        assert_eq!((b.config(Edge::Left).thickness, b.config(Edge::Bottom).thickness), (220, 0));
+        edit(&mut b, Edge::Bottom, json!({ "preset": "slim" })).unwrap();
+        assert_eq!((b.config(Edge::Right).thickness, b.config(Edge::Top).thickness), (220, 36));
+    }
+
+    #[test]
+    fn a_drag_is_saved_once() {
+        let mut b = Bar::default();
+        assert_eq!(dragged(&b, Edge::Left, 180), Some(180));
+        b.set_size(Edge::Left, 180);
+        assert_eq!(dragged(&b, Edge::Left, 180), None);
+        b.set_size(Edge::Left, 400);
+        assert_eq!(dragged(&b, Edge::Left, 900), None);
+        assert_eq!(dragged(&b, Edge::Left, 2), Some(32));
+    }
+
+    #[test]
+    fn a_trip_shows_until_it_is_turned_on_again() {
+        let mut b = Bar { trip: Some("Explorer stopped".into()), ..Bar::default() };
+        assert_eq!(shown_status(HookStatus::Off, &b), HookStatus::Tripped { reason: "Explorer stopped".into() });
+        edit(&mut b, Edge::Left, json!({ "align": "end" })).unwrap();
+        assert!(b.trip.is_some() && !b.hook);
+        edit(&mut b, Edge::Left, json!({ "hook": true })).unwrap();
+        assert!(b.trip.is_none() && b.hook);
+        assert_eq!(shown_status(HookStatus::On, &b), HookStatus::On);
+    }
+
+    const MAIN: Rect = (0, 0, 2560, 1440);
+    const SECOND: Rect = (-1920, 200, 0, 1280);
+    const POPUP: (i32, i32) = (340, 590);
+
+    fn bar(monitor: Rect, edge: Edge, on_screen: bool) -> BarInfo {
+        let (l, t, r, b) = monitor;
+        // Parked off the screen when hidden.
+        let out = if on_screen { 0 } else { 48 };
+        let rect = match edge {
+            Edge::Left => (l - out, t, l + 48 - out, b),
+            Edge::Right => (r - 48 + out, t, r + out, b),
+            Edge::Top => (l, t - out, r, t + 48 - out),
+            Edge::Bottom => (l, b - 48 + out, r, b + out),
+        };
+        BarInfo { monitor, primary: true, edge, rect, on_screen }
+    }
+
+    #[test]
+    fn popup_docks_beside_the_bar_on_every_edge() {
+        for shown in [true, false] {
+            let at = |edge, p| place(p, POPUP, MAIN, Some(&bar(MAIN, edge, shown)));
+            assert_eq!(at(Edge::Left, (20, 700)), (48, 405));
+            assert_eq!(at(Edge::Right, (2540, 700)), (2512 - 340, 405));
+            assert_eq!(at(Edge::Top, (1000, 10)), (830, 48));
+            assert_eq!(at(Edge::Bottom, (1000, 1430)), (830, 1392 - 590));
+        }
+    }
+
+    #[test]
+    fn popup_stays_on_screen() {
+        let inside = |(x, y): (i32, i32), s: Rect| x >= s.0 && y >= s.1 && x + POPUP.0 <= s.2 && y + POPUP.1 <= s.3;
+        for screen in [MAIN, SECOND] {
+            let corners = [(screen.0, screen.1), (screen.2 - 1, screen.1), (screen.0, screen.3 - 1), (screen.2 - 1, screen.3 - 1)];
+            for at in corners {
+                for edge in [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom] {
+                    for shown in [true, false] {
+                        assert!(inside(place(at, POPUP, screen, Some(&bar(screen, edge, shown))), screen), "{at:?} {edge:?}");
+                    }
+                }
+                assert!(inside(place(at, POPUP, screen, None), screen));
+            }
+        }
+        // Too small a screen: the start of the menu is what shows.
+        let tiny = (0, 0, 300, 400);
+        assert_eq!(place((10, 390), POPUP, tiny, Some(&bar(tiny, Edge::Bottom, true))), (8, 0));
+    }
+}

@@ -188,8 +188,21 @@ const pages = {
     page.replaceChildren(
       el('header', {}, el('div', {}, el('h1', {}, 'Quick switches'), el('p', {}, 'The Windows settings you flip most, in one place. Each switch shows what Windows has now; the Settings keys open the page for things Windows only lets you change there.'))),
       body);
-    const show = (board) => { if (tab === 'switches') body.replaceChildren(...switchRows(board, show, false)); };
+    const show = (board) => { if (tab === 'switches') body.replaceChildren(...switchRows(board, show, false, () => go('taskbar'))); };
     try { show(await invoke('get_switches')); } catch (e) { body.replaceChildren(el('p', { class: 'muted' }, String(e))); }
+  },
+
+  async taskbar() {
+    const body = el('div', { id: 'taskbar-body' }, el('div', { class: 'card' }, el('p', { class: 'muted' }, 'Reading the taskbar...')));
+    const reset = async () => {
+      if (!(await confirmBox('Put everything back?', 'The taskbar goes back to how Windows draws it, where it was before Ace Rig moved it. Your choices on this page are cleared.', 'Put everything back'))) return;
+      try { drawTaskbar(await invoke('taskbar_reset')); toast('The taskbar is back to Windows\' own'); } catch (e) { toast(e, true); }
+    };
+    page.replaceChildren(
+      el('header', {}, el('div', {}, el('h1', {}, 'Taskbar'), el('p', {}, 'Where the Windows taskbar sits, when it shows and how it looks. Changes apply at once.')),
+        el('div', { class: 'actions' }, key('Put everything back', reset, 'btn-ghost'))),
+      body);
+    try { drawTaskbar(await invoke('taskbar_state')); } catch (e) { body.replaceChildren(el('p', { class: 'muted' }, String(e))); }
   },
 
   distros() {
@@ -474,6 +487,109 @@ const pages = {
   },
 };
 
+// ---------- Taskbar page ----------
+const taskbarSend = taskbarSender((s) => drawTaskbar(s));
+
+// A row of tiles to pick one from. One tab stop; the arrow keys move and choose.
+function pickTiles(k, label, help, opts, value, pick, disabled) {
+  const at = Math.max(0, opts.findIndex(([v]) => v === value));
+  const tiles = opts.map(([v, t, preview], i) => el('button', {
+    type: 'button', class: 'tile', role: 'radio', 'aria-checked': String(v === value), tabindex: i === at ? 0 : -1, disabled: !!disabled, 'data-k': `${k}-${v}`,
+    onclick: () => pick(v),
+    onkeydown: (e) => {
+      const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+      if (!step) return;
+      e.preventDefault();
+      const next = tiles[(i + step + tiles.length) % tiles.length];
+      next.focus(); next.click();
+    },
+  }, preview, el('span', {}, t)));
+  return el('div', { class: 'field stack' }, el('div', {}, el('div', { class: 'name' }, label), el('div', { class: 'help' }, help)), el('div', { class: 'tiles', role: 'radiogroup', 'aria-label': label }, tiles));
+}
+
+// The taskbar on a small screen, as the choices would have it.
+function taskbarPreview(edge, hide, c) {
+  const size = Math.round((c.thickness || 48) * 0.3), dock = c.look.shape === 'dock';
+  const icon = Math.max(7, Math.min(size - 6, 20));
+  const place = { start: 'flex-start', center: 'center', end: 'flex-end' }[c.align];
+  const vars = `--size:${size}px;--icon:${icon}px;--gap:${dock ? Math.round(c.look.gap * 0.6) : 0}px;--radius:${dock ? Math.round(c.look.radius * 0.6) : 0}px;--grow:${c.look.magnify / 100};--strength:${c.look.opacity ?? 88}%;--place:${place}`;
+  return el('div', { class: 'bar-prev' + (hide ? ' hides' : ''), 'data-edge': edge, 'data-shape': c.look.shape, style: vars, 'aria-hidden': 'true' },
+    el('div', { class: 'bar-prev-win' }), el('div', { class: 'bar-prev-bar' }, el('div', { class: 'bar-prev-icons' }, Array.from({ length: 6 }, () => el('i')))));
+}
+
+function drawTaskbar(s) {
+  const body = $('#taskbar-body');
+  // While a change is on its way, its reply is the state to show.
+  if (tab !== 'taskbar' || !body || taskbarSend.waiting()) return;
+  // Redrawing under a slider being dragged would drop it, so wait until it is let go.
+  if ($('input[type="range"]:active', body)) { addEventListener('pointerup', () => setTimeout(() => drawTaskbar(s), 50), { once: true }); return; }
+  const c = structuredClone(s.config), look = c.look, on = s.status.state === 'on', side = onSide(s.edge);
+  const plain = { thickness: 0, align: 'center', look: { shape: 'bar', gap: 0, radius: 0, magnify: 100, opacity: null } };
+  const prev = el('div', {});
+  const preview = () => prev.replaceChildren(taskbarPreview(s.edge, s.hide, on ? c : plain));
+  const field = (label, help, control) => el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, label), el('div', { class: 'help' }, help)), control);
+  const toggle = (k, label, help, checked, set, disabled) => {
+    const input = el('input', { type: 'checkbox', 'data-ace': 'switch', role: 'switch', 'aria-label': label, 'data-k': k, disabled: !!disabled });
+    input.checked = checked; input.onchange = () => set(input.checked);
+    return field(label, help, el('label', {}, input));
+  };
+  const slider = (k, label, help, min, max, step, value, words, change, disabled) => {
+    const out = el('b');
+    const input = el('input', { type: 'range', 'data-ace': true, min, max, step, 'aria-label': label, 'data-k': k, disabled: !!disabled });
+    input.value = value;
+    const show = () => { out.textContent = words(Number(input.value)); input.setAttribute('aria-valuetext', out.textContent); };
+    input.oninput = () => { show(); change(Number(input.value)); preview(); };
+    input.onchange = () => { show(); taskbarSend.send(change(Number(input.value)), true); };
+    show();
+    return field(label, help, el('div', { class: 'slide' }, out, input));
+  };
+  const time = (none) => (v) => (!v ? none : v < 1000 ? v + ' ms' : (v / 1000).toFixed(2).replace(/\.?0+$/, '') + ' s');
+  const st = s.status.state, turnOn = () => taskbarSend.send({ hook: true });
+  const pill = el('span', { class: 'pill ' + ({ on: 'on', tripped: 'bad' }[st] || '') }, st.toUpperCase());
+  const note = st === 'tripped' ? el('div', { class: 'banner bad', role: 'status' }, el('span', {}, 'The guard turned this off. ' + s.status.reason + ' It stays off until you turn it on again.'), key('Turn it on again', turnOn))
+    : st === 'unsupported' ? el('div', { class: 'banner', role: 'status' }, el('span', {}, 'This cannot be used on this PC. ' + s.status.reason + ' Position and hiding still work.'))
+      : st === 'off' && s.error ? el('div', { class: 'banner bad', role: 'status' }, el('span', {}, 'It could not be started. ' + s.error)) : null;
+  const master = el('input', { type: 'checkbox', 'data-ace': 'switch', role: 'switch', 'aria-label': 'Change the taskbar from inside Explorer', 'data-k': 'hook', disabled: st === 'unsupported' });
+  master.checked = on; master.onchange = () => taskbarSend.send({ hook: master.checked });
+  const mini = (cls, style) => el('span', { class: 'swatch bar-swatch ' + cls, style }, el('i'));
+  const off = !on;
+
+  const scroll = page.scrollTop;
+  redrawKeeping(body, () => body.replaceChildren(
+    prev,
+    el('h2', { class: 'group' }, 'Position and hiding'),
+    el('div', { class: 'card' },
+      pickTiles('edge', 'Position', 'Moves the taskbar at once.', EDGES.map(([v, t]) => [v, t, mini('at-' + v)]), s.edge, (v) => taskbarSend.send({ edge: v })),
+      toggle('hide', 'Hide the taskbar', 'The taskbar goes off the screen, so windows maximise into all of it. Touch the edge with the pointer to bring the taskbar back over them. It returns when Ace Rig quits and hides again when Ace Rig starts.', s.hide, (v) => taskbarSend.send({ hide: v })),
+      slider('reveal', 'Wait before showing', 'How long the pointer rests on the edge before a hidden taskbar comes back.', 0, 2000, 10, s.reveal_ms, time('At once'), (v) => ({ reveal_ms: v })),
+      slider('linger', 'Stay for', 'How long the taskbar stays after the pointer leaves it.', 0, 5000, 50, s.linger_ms, time('Leave at once'), (v) => ({ linger_ms: v })),
+      slider('slide', 'Slide speed', 'How long the taskbar takes to slide in or out. Lower is faster.', 0, 600, 10, s.slide_ms, time('No animation'), (v) => ({ slide_ms: v }))),
+    el('h2', { class: 'group' }, 'Inside Explorer'),
+    el('div', { class: 'card' },
+      el('div', { class: 'field' },
+        el('div', {}, el('div', { class: 'name' }, 'Change the taskbar from inside Explorer ', pill), el('div', { class: 'help' }, 'Size, alignment and the dock look need this. Windows does not allow them from outside, so Ace Rig loads a small library into Explorer, the program that draws the taskbar. A fault there could restart the taskbar. If that happens, a guard turns this off.')),
+        el('label', {}, master)),
+      note),
+    el('h2', { class: 'group' }, 'Size, alignment and look'),
+    el('div', { class: 'card' + (off ? ' waiting' : '') },
+      off ? el('p', { class: 'muted needs' }, 'These work once "Change the taskbar from inside Explorer" is on.') : null,
+      pickTiles('preset', 'Ready-made look', 'Sets size and look together. Change anything below to make it your own.', [
+        ['windows', 'Windows', mini('at-bottom')], ['dock', 'Mac-style dock', mini('at-bottom dock')], ['slim', 'Slim', mini('at-bottom slim')]], s.preset, (v) => taskbarSend.send({ preset: v }), off),
+      slider('size', side ? 'Width' : 'Height', `In pixels at 100% scaling. All the way down keeps Windows' own size. The sides and the top or bottom each remember theirs.`, 31, 400, 1, c.thickness || 31, (v) => (v < 32 ? 'Windows\' own' : v + ' px'), (v) => { c.thickness = v < 32 ? 0 : v; return { thickness: c.thickness }; }, off),
+      toggle('drag', 'Drag the edge to resize', 'Drag the taskbar\'s inner edge to make it larger or smaller.', c.drag_resize, (v) => taskbarSend.send({ drag_resize: v }), off),
+      toggle('context', 'Ace Rig menu on right-click', 'A right-click on an empty part of the taskbar opens Ace Rig\'s menu. Task Manager and the Windows taskbar settings are in it too.', c.context_menu, (v) => taskbarSend.send({ context_menu: v }), off),
+      pickTiles('align', 'Alignment', side ? 'Where the icons sit down the taskbar.' : 'Where the icons sit along the taskbar.', alignNames(s.edge).map(([v, t]) => [v, t, mini(`at-${s.edge} align-${v}`)]), c.align, (v) => taskbarSend.send({ align: v }), off),
+      pickTiles('shape', 'Shape', 'A bar fills the edge. A dock floats clear of it, only as long as its icons need.', [['bar', 'Bar', mini('at-' + s.edge)], ['dock', 'Dock', mini(`at-${s.edge} dock`)]], look.shape, (v) => taskbarSend.send({ shape: v }), off),
+      look.shape === 'dock' ? [
+        slider('gap', 'Gap', 'The space between the dock and the screen edge.', 0, 40, 1, look.gap, (v) => v + ' px', (v) => { look.gap = v; return { gap: v }; }, off),
+        slider('radius', 'Corner radius', 'How round the dock\'s corners are.', 0, 40, 1, look.radius, (v) => v + ' px', (v) => { look.radius = v; return { radius: v }; }, off)] : null,
+      slider('magnify', 'Icon growth', 'How large an icon grows under the pointer.', 100, 200, 5, look.magnify, (v) => (v === 100 ? 'Off' : v + '%'), (v) => { look.magnify = v; return { magnify: v }; }, off),
+      toggle('own-bg', 'Windows\' own background', 'Off: choose how strong the background is.', look.opacity == null, (v) => taskbarSend.send({ opacity: v ? null : 80 }), off),
+      look.opacity == null ? null : slider('opacity', 'Background strength', '0% is clear, 100% is solid.', 0, 100, 5, look.opacity, (v) => v + '%', (v) => { look.opacity = v; return { opacity: v }; }, off))));
+  preview();
+  page.scrollTop = scroll;
+}
+
 function toggleMetric(id) {
   open.has(id) ? open.delete(id) : open.add(id);
   const card = $(`[data-metric="${id}"]`);
@@ -598,6 +714,7 @@ async function go(name) {
   listen('snapshot', (e) => { snap = e.payload; Backdrop.setLoad(snap.host_cpu / 100); pushSnap(snap); render(); });
   listen('settings', (e) => { const was = settings?.backdrop; settings = e.payload; applyTheme(settings.theme); if (was !== settings.backdrop) Backdrop.set(settings.backdrop); });
   listen('goto', (e) => go(e.payload));
+  listen('taskbar', (e) => drawTaskbar(e.payload));
 listen('wallpaper-error', (e) => toast(e.payload, true));
 // A test hook: shows a scene without saving it as the setting.
 listen('backdrop', (e) => Backdrop.set(e.payload));

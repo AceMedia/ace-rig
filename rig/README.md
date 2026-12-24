@@ -9,6 +9,8 @@ The Tauri rewrite of Ace WSL: a tray power tool for the Windows Subsystem for Li
 - **Overview:** one chart each for CPU, GPU, memory, disk and network, WSL against the whole PC. Click a chart for detail. GPU load and memory come from Windows counters, so NVIDIA, AMD and Intel all work with no driver.
 - **Specs:** processor, graphics, memory, drives, board and Windows version, with copy-as-text. No serial numbers.
 - **Power:** see and switch the Windows power plan.
+- **Taskbar:** move the Windows taskbar to any edge, and hide it off the screen so windows maximise into all of it; touching the edge slides it back over them. The wait, stay and slide times can be set. The choice is remembered: the taskbar returns when Ace Rig quits and hides again when it starts. Size, dragging the edge to resize, alignment, and a bar or dock look need "Change the taskbar from inside Explorer", which is off by default. It loads a small library into Explorer; a fault there could restart the taskbar, so a guard turns it off if that happens and it stays off until you turn it on again. "Put everything back" undoes all of it.
+- **Taskbar menu:** the same controls in a popup beside the taskbar, with Task Manager and the Windows taskbar settings. A right-click on an empty part of the taskbar opens it while the Explorer part is on; the Switches section of the tray menu opens it at any time.
 - **Distros:** state, WSL version and disk size; open a shell, start, stop, make default.
 - **Limits:** memory and processor sliders and presets, written to `.wslconfig`.
 - **WSL settings:** the documented `.wslconfig` keys in groups. Only changed lines are rewritten.
@@ -72,6 +74,9 @@ To release: raise `version` in `tauri.conf.json`, `Cargo.toml` and `package.json
 
 - `src-tauri/src/lib.rs`: commands, tray, the sampling loop.
 - `src-tauri/src/wsl.rs`: `wsl.exe`, the Lxss registry key, line-preserving `.wslconfig` edits.
+- `src-tauri/src/bar.rs`: the taskbar settings, the commands behind the Taskbar page and menu, and docking the popup beside the taskbar.
+- `src-tauri/src/taskbar.rs`: moving and hiding the taskbar.
+- `src-tauri/src/hook.rs`: the Explorer part, seen from Ace Rig's side.
 - `src-tauri/src/win.rs`: hardware details and power plans.
 - `src-tauri/src/perf.rs`: GPU load and memory, and CPU time of the WSL virtual machine, from Windows performance counters (its process is protected, so a process handle cannot read it).
 - `src-tauri/src/icons.rs`: tray glyph frames and chart icons, drawn in code.

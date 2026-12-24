@@ -33,7 +33,7 @@ pub struct Board {
 const SWITCHES: &[(&str, &str, &str, &str)] = &[
     ("dark", "Dark mode", "Windows and apps use the dark theme.", "Appearance"),
     ("transparency", "Transparency effects", "See-through taskbar, Start and menus.", "Appearance"),
-    ("taskbar_hide", "Hide the taskbar", "The taskbar goes away and returns when the pointer touches its screen edge. Works for a taskbar docked at the side. Off again when Ace Rig quits.", "Appearance"),
+    ("taskbar_hide", "Hide the taskbar", "Windows use the whole screen, and touching the taskbar's edge brings it back over them. Works on every edge. The taskbar returns when Ace Rig quits and hides again when it starts.", "Appearance"),
     ("taskbar_autohide", "Windows auto-hide", "Windows' own taskbar auto-hide. Some Windows builds ignore it for a taskbar docked at the side.", "Appearance"),
     ("game_mode", "Game Mode", "Windows gives a running game priority and holds back updates.", "Power and performance"),
     ("keep_awake", "Keep awake", "Stops the PC and screen sleeping while Ace Rig runs. Off again when Ace Rig quits.", "Power and performance"),
@@ -41,6 +41,7 @@ const SWITCHES: &[(&str, &str, &str, &str)] = &[
 
 /// id, label, group, settings page. Only these pages can be opened.
 const LINKS: &[(&str, &str, &str, &str)] = &[
+    ("taskbar", "Windows taskbar settings", "Appearance", "ms-settings:taskbar"),
     ("hdr", "HDR", "Display", "ms-settings:display-hdr"),
     ("display", "Resolution and refresh rate", "Display", "ms-settings:display-advanced"),
     ("nightlight", "Night light", "Display", "ms-settings:nightlight"),
@@ -74,6 +75,12 @@ pub fn open(id: &str) -> Result<(), String> {
     std::process::Command::new("explorer.exe").arg(uri).spawn().map(|_| ()).map_err(|e| format!("could not open Windows Settings: {e}"))
 }
 
+/// Opens Task Manager. It goes through the shell because it may ask Windows to run elevated,
+/// which starting the program directly cannot do.
+pub fn task_manager() -> Result<(), String> {
+    os::task_manager()
+}
+
 pub fn state(id: &str) -> bool {
     match id {
         "keep_awake" => KEEP_AWAKE.load(Ordering::SeqCst),
@@ -96,8 +103,8 @@ mod os {
     use std::time::Duration;
     use windows_sys::Win32::Foundation::{LPARAM, RECT};
     use windows_sys::Win32::System::Power::{SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED};
-    use windows_sys::Win32::UI::Shell::{SHAppBarMessage, ABM_GETSTATE, ABM_SETSTATE, ABS_AUTOHIDE, APPBARDATA};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_SETTINGCHANGE};
+    use windows_sys::Win32::UI::Shell::{SHAppBarMessage, ShellExecuteW, ABM_GETSTATE, ABM_SETSTATE, ABS_AUTOHIDE, APPBARDATA};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, SW_SHOWNORMAL, WM_SETTINGCHANGE};
     use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE};
     use winreg::RegKey;
 
@@ -118,6 +125,19 @@ mod os {
         let wide: Vec<u16> = what.encode_utf16().chain(std::iter::once(0)).collect();
         unsafe {
             SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, wide.as_ptr() as LPARAM, SMTO_ABORTIFHUNG, 200, std::ptr::null_mut());
+        }
+    }
+
+    pub fn task_manager() -> Result<(), String> {
+        let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        let (verb, file) = (wide("open"), wide(&format!(r"{root}\System32\Taskmgr.exe")));
+        let done = unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };
+        // Windows answers with a number above 32 when it worked.
+        if done as usize > 32 {
+            Ok(())
+        } else {
+            Err("Windows did not open Task Manager.".into())
         }
     }
 
@@ -188,6 +208,9 @@ mod os {
 
 #[cfg(not(windows))]
 mod os {
+    pub fn task_manager() -> Result<(), String> {
+        Err("Task Manager is only available on Windows.".into())
+    }
     pub fn state(_id: &str) -> bool {
         false
     }
@@ -211,6 +234,7 @@ mod tests {
     #[test]
     fn only_known_pages_and_switches() {
         assert_eq!(page("hdr"), Some("ms-settings:display-hdr"));
+        assert_eq!(page("taskbar"), Some("ms-settings:taskbar"));
         assert_eq!(page("cmd.exe"), None);
         assert!(open("../evil").is_err());
         assert!(set("nope", true).is_err());
