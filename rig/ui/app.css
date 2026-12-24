@@ -260,3 +260,7 @@ body.glitching .wordmark .g-m { animation: gl-m .9s steps(1) infinite; }
 .pop-charts .chart-head b { font-size: 16px; font-variant-numeric: tabular-nums; }
 .pop-charts .chart-head small { margin-left: auto; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pop-charts canvas { height: 44px; }
+/* The tray menu takes the taskbar's colour so it reads as part of it. */
+body.popup { background: var(--taskbar, var(--bg)); }
+body.popup .frame { border-color: color-mix(in srgb, var(--ink) 14%, transparent); }
+body.popup.on-accent { --muted: color-mix(in srgb, var(--ink) 72%, transparent); --hairline: color-mix(in srgb, var(--ink) 22%, transparent); }
