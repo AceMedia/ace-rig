@@ -243,3 +243,8 @@ body.glitching .wordmark .g-m { animation: gl-m .9s steps(1) infinite; }
 .mini-chart { width: 22px; height: 22px; display: block; background: linear-gradient(to top, #ff4fd8 0 38%, #5a5b63 38% 70%, transparent 70%) 0 0 / 5px 100%, linear-gradient(to top, #ff4fd8 0 55%, #5a5b63 55% 85%, transparent 85%) 6px 0 / 5px 100%, linear-gradient(to top, #ff4fd8 0 30%, #5a5b63 30% 60%, transparent 60%) 12px 0 / 5px 100%, linear-gradient(to top, #ff4fd8 0 62%, #5a5b63 62% 90%, transparent 90%) 18px 0 / 5px 100%; background-repeat: no-repeat; }
 .mini-chart.b { filter: hue-rotate(40deg); }
 @media (prefers-reduced-motion: reduce) { .tray-preview.live .mark-prev { animation: none; } }
+
+/* Preset keys in the tray menu: one shallow group as wide as the sliders. */
+.pop-limits .ace-cassette { align-self: stretch; --ace-cassette-depth: .15 !important; }
+.pop-limits .ace-cassette > .cassette-aperture { display: flex; width: 100%; }
+.pop-limits .ace-cassette > .cassette-aperture > .btn { flex: 1 1 0; min-width: 0; justify-content: center; }
