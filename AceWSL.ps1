@@ -281,7 +281,7 @@ function Invoke-GameWatch {
             elseif ($choice -eq 'lower') {
                 $script:Saved = $l
                 Set-WslLimit ([int]$script:Settings.gamingMemoryGb) $l.Processors
-                Stop-Wsl $script:Settings; Start-Wsl
+                Stop-Wsl $script:Settings; Start-Wsl; Invoke-AfterRestore $script:Settings
             }
         }
     } elseif (-not $game -and $script:GameRunning) {
