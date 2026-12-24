@@ -372,7 +372,7 @@ const pages = {
         tiles('backdrop', 'Background', 'A moving scene behind the pages, in the theme\'s colours. Starfield, Code rain and Load pulse speed up as the PC works harder. Still if Windows is set to reduce motion.', [['none', 'None', el('span', { class: 'swatch backdrop-prev' })], ...Backdrop.names().map(([v, t]) => [v, t, Backdrop.preview(v)])])),
       el('h2', { class: 'group' }, 'Desktop wallpaper'),
       el('div', { class: 'card' }, (() => {
-        const wp = s.wallpaper || (s.wallpaper = { kind: 'none', scene: '', video: '' });
+        const wp = s.wallpaper || (s.wallpaper = { kind: 'none', scene: '', video: '', playlist: [], rotate_mins: 10, pause_fullscreen: true, pause_battery: true });
         const on = (kind, scene) => wp.kind === kind && (kind !== 'scene' || wp.scene === scene);
         const pick = (kind, scene) => { s.wallpaper = { ...wp, kind, scene: scene || wp.scene }; save(); pages.options(); };
         const tile = (kind, scene, label, preview) => el('button', { type: 'button', class: 'tile', role: 'radio', 'aria-checked': String(on(kind, scene)), onclick: () => pick(kind, scene) }, preview, el('span', {}, label));
@@ -385,10 +385,38 @@ const pages = {
             el('div', { class: 'tiles', role: 'radiogroup', 'aria-label': 'Live wallpaper' },
               tile('none', '', 'None', el('span', { class: 'swatch backdrop-prev' })),
               Backdrop.names().map(([v, t]) => tile('scene', v, t, Backdrop.preview(v))),
-              wp.video ? tile('video', '', 'Video', el('span', { class: 'swatch backdrop-prev video-prev' }, '▶')) : null)),
+              wp.video ? tile('video', '', 'Video', el('span', { class: 'swatch backdrop-prev video-prev' }, '▶')) : null,
+              (wp.playlist || []).length ? tile('playlist', '', 'Playlist', el('span', { class: 'swatch backdrop-prev video-prev' }, '↻')) : null)),
           el('div', { class: 'field stack' },
             el('div', {}, el('div', { class: 'name' }, 'Video file'), el('div', { class: 'help' }, 'The full path of an .mp4, .webm, .mkv, .mov or .m4v file. It plays muted, on a loop, filling the screen.')),
             el('div', { class: 'row-input' }, path, cassette(key('Use this video', useVideo, 'btn-ghost')))),
+          (() => {
+            const list = el('textarea', { 'data-ace': true, rows: '4', 'aria-label': 'Playlist', spellcheck: 'false', placeholder: 'grid\nrain\nD:\\Videos\\loop.mp4' });
+            list.value = (wp.playlist || []).join('\n');
+            const mins = el('select', { 'data-ace': true, 'aria-label': 'Minutes each' }, [1, 5, 10, 30, 60].map((m) => el('option', { value: m }, m === 60 ? '1 hour each' : `${m} min each`)));
+            mins.value = String(wp.rotate_mins || 10);
+            const usePlaylist = () => {
+              const entries = list.value.split('\n').map((x) => x.trim()).filter(Boolean);
+              if (!entries.length) { toast('Add at least one scene name or video path, one per line.', true); return; }
+              s.wallpaper = { ...wp, kind: 'playlist', playlist: entries, rotate_mins: Number(mins.value) }; save(); pages.options();
+            };
+            return el('div', { class: 'field stack' },
+              el('div', {}, el('div', { class: 'name' }, 'Playlist'), el('div', { class: 'help' }, 'One per line, shown in turn: a scene name (' + Backdrop.names().map(([v]) => v).join(', ') + ') or the full path of a video.')),
+              list,
+              el('div', { class: 'row-input' }, mins, cassette(key('Use this playlist', usePlaylist, 'btn-ghost'))));
+          })(),
+          (() => {
+            const rule = (prop, label, help) => {
+              const input = el('input', { type: 'checkbox', 'data-ace': 'switch', role: 'switch', 'aria-label': label });
+              input.checked = wp[prop] !== false;
+              input.onchange = () => { s.wallpaper = { ...s.wallpaper, [prop]: input.checked }; save(); };
+              return el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, label), el('div', { class: 'help' }, help)), el('label', {}, input));
+            };
+            return [
+              rule('pause_fullscreen', 'Pause for full-screen apps', 'Holds the wallpaper still while a game or other full-screen app is in front, so it costs nothing while you play.'),
+              rule('pause_battery', 'Pause on battery', 'Holds the wallpaper still while the PC runs on its battery.'),
+            ];
+          })(),
         ];
       })()),
       el('h2', { class: 'group' }, 'Tray'),
