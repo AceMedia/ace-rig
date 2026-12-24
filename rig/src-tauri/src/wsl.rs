@@ -125,6 +125,49 @@ pub fn list_distros() -> Vec<Distro> {
     out
 }
 
+// ---------- distro tools ----------
+
+/// A name WSL accepts for a distro, and that is safe to pass on a command line.
+pub fn valid_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 64 && !name.starts_with('-') && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// A full Windows path on a drive (C:\...), with nothing that could be read as an option.
+pub fn valid_path(path: &str) -> bool {
+    let b = path.as_bytes();
+    b.len() > 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/') && !path.contains('"') && !path.chars().any(|c| c.is_control())
+}
+
+/// A backup file: a tar archive, or a copy of the virtual disk.
+pub fn backup_kind(file: &str) -> Option<&'static str> {
+    let lower = file.to_ascii_lowercase();
+    if lower.ends_with(".tar") {
+        Some("tar")
+    } else if lower.ends_with(".vhdx") {
+        Some("vhd")
+    } else {
+        None
+    }
+}
+
+/// Arguments for `wsl --export`.
+pub fn export_args<'a>(name: &'a str, file: &'a str) -> Vec<&'a str> {
+    let mut a = vec!["--export", name, file];
+    if backup_kind(file) == Some("vhd") {
+        a.push("--vhd");
+    }
+    a
+}
+
+/// Arguments for `wsl --import`.
+pub fn import_args<'a>(name: &'a str, folder: &'a str, file: &'a str) -> Vec<&'a str> {
+    let mut a = vec!["--import", name, folder, file, "--version", "2"];
+    if backup_kind(file) == Some("vhd") {
+        a.push("--vhd");
+    }
+    a
+}
+
 // ---------- .wslconfig ----------
 
 pub fn wslconfig_path() -> PathBuf {
@@ -249,6 +292,22 @@ pub fn limits(text: &str) -> (Option<f64>, Option<u32>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distro_names_and_paths() {
+        assert!(valid_name("Ubuntu-24.04") && valid_name("ace_dev"));
+        assert!(!valid_name("") && !valid_name("--unregister") && !valid_name("a b") && !valid_name("a;b"));
+        assert!(valid_path(r"D:\WSL\ace") && valid_path("C:/x/y.tar"));
+        assert!(!valid_path("--vhd") && !valid_path(r"\\server\share") && !valid_path("C:\\a\"b") && !valid_path("relative\\x"));
+    }
+
+    #[test]
+    fn backup_arguments() {
+        assert_eq!(export_args("ace", r"D:\b\ace.tar"), ["--export", "ace", r"D:\b\ace.tar"]);
+        assert_eq!(export_args("ace", r"D:\b\ace.VHDX"), ["--export", "ace", r"D:\b\ace.VHDX", "--vhd"]);
+        assert_eq!(import_args("new", r"D:\d\new", r"D:\b\ace.tar"), ["--import", "new", r"D:\d\new", r"D:\b\ace.tar", "--version", "2"]);
+        assert_eq!(backup_kind("x.zip"), None);
+    }
 
     #[test]
     fn keeps_other_lines_and_comments() {
