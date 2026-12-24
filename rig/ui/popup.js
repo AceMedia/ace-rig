@@ -5,6 +5,8 @@ let snap = null;
 let settings = null;
 let built = '';
 let note = null;
+// Which section of the tray menu is showing; kept while the app runs.
+let menuTab = 'limits';
 
 const kv = (v, k) => el('div', { class: 'kv' }, el('b', {}, v), el('span', {}, k));
 const item = (label, onclick, hint, disabled) => el('button', { type: 'button', onclick, disabled: !!disabled }, el('span', {}, label), hint ? el('small', {}, hint) : null);
@@ -63,25 +65,41 @@ function build() {
   const s = snap;
   if (!s) return;
   if (mode === 'menu') {
-    const sig = 'menu' + s.wsl_running + s.limit_mem_gb + s.limit_cpus + JSON.stringify(settings?.presets);
+    const shown = ['cpu', 'mem', 'gpu'].filter((k) => !METRICS[k].seen || METRICS[k].seen(s));
+    const sig = 'menu' + menuTab + s.wsl_running + s.limit_mem_gb + s.limit_cpus + shown + JSON.stringify(settings?.presets);
     if (built !== sig) {
       built = sig;
+      const tab = (id, label) => el('button', { type: 'button', role: 'tab', 'aria-selected': String(menuTab === id), tabindex: menuTab === id ? 0 : -1, onclick: () => { menuTab = id; built = ''; build(); $('.pop-tabs [aria-selected=true]', pop)?.focus(); } }, label);
+      const body = menuTab === 'charts'
+        ? el('div', { class: 'pop-charts', role: 'tabpanel' },
+          ...shown.map((k) => el('section', {},
+            el('div', { class: 'chart-head' }, el('span', { class: 'pixel muted' }, METRICS[k].title), el('b', { id: 'pc-big-' + k }), el('small', { class: 'muted', id: 'pc-sub-' + k })),
+            el('canvas', { id: 'pc-' + k, 'aria-label': METRICS[k].title + ' history' }))),
+          el('div', { class: 'legend' }, el('span', {}, el('i', { class: 'w' }), 'WSL'), el('span', {}, el('i', {}), 'Whole PC')))
+        : el('div', { role: 'tabpanel' }, limitsPanel(s));
       pop.replaceChildren(
         el('header', {}, wordmark(), el('span', { class: 'muted', id: 'p-state' })),
+        el('div', { class: 'pop-tabs', role: 'tablist', 'aria-label': 'Tray menu sections' }, tab('limits', 'Limits'), tab('charts', 'Charts')),
+        body,
         el('div', { class: 'menu', role: 'menu' },
+          el('hr'),
           item('Open Ace Rig', () => invoke('show_main', { tab: 'overview' })),
           item('Distros', () => invoke('show_main', { tab: 'distros' }), s.distros.length + ' registered'),
-          el('hr'),
           s.wsl_running
             ? item('Shut down WSL', () => { invoke('hide_popup'); invoke('wsl_shutdown'); })
             : item('Start WSL', () => { invoke('hide_popup'); invoke('wsl_start'); }),
-          el('hr'),
-          limitsPanel(s),
-          el('hr'),
           item('Options', () => invoke('show_main', { tab: 'options' })),
           item('Quit', () => invoke('quit'))));
     }
     $('#p-state').textContent = s.wsl_running ? `Running, ${fmtGb(s.wsl_mem)}` : 'Stopped';
+    if (menuTab === 'charts') {
+      for (const k of shown) {
+        const m = METRICS[k];
+        $('#pc-big-' + k).textContent = m.big(s);
+        $('#pc-sub-' + k).textContent = m.sub(s);
+        drawChart($('#pc-' + k), k);
+      }
+    }
     return;
   }
   if (mode === 'game') {
@@ -139,18 +157,21 @@ function build() {
   settings = await invoke('get_settings');
   applyTheme(settings.theme);
   mode = await invoke('popup_mode');
+  // --popup charts opens the menu on its Charts section.
+  if (mode === 'charts') { menuTab = 'charts'; mode = 'menu'; }
   if (mode === 'game') note = await invoke('get_game_note');
   snap = await invoke('get_snapshot');
   if (snap.cores) pushSnap(snap);
   build();
   listen('snapshot', (e) => { snap = e.payload; pushSnap(snap); build(); });
   listen('settings', (e) => { settings = e.payload; applyTheme(settings.theme); built = ''; build(); });
-  listen('popup-mode', async (e) => { mode = METRICS[e.payload] || e.payload === 'game' ? e.payload : 'menu'; if (mode === 'game') note = await invoke('get_game_note'); built = ''; build(); if (mode === 'game') return; const f = $('.menu button, .btn', pop); if (f) f.focus(); });
+  listen('popup-mode', async (e) => { if (e.payload === 'charts') menuTab = 'charts'; mode = METRICS[e.payload] || e.payload === 'game' ? e.payload : 'menu'; if (mode === 'game') note = await invoke('get_game_note'); built = ''; build(); if (mode === 'game') return; const f = $('.menu button, .btn', pop); if (f) f.focus(); });
   // Test hook: the core only sends this in a dry run started with ACE_RIG_TEST_CHOICE.
   listen('game-test-choice', (e) => invoke('game_choice', { choice: e.payload }));
   addEventListener('keydown', (e) => {
     if (e.key === 'Escape') { if (mode === 'game') invoke('game_choice', { choice: 'leave' }); else invoke('hide_popup'); }
     if (mode === 'game' && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { const items = $$('.menu button', pop); const i = items.indexOf(document.activeElement); items[(i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus(); e.preventDefault(); }
+    if (mode === 'menu' && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && document.activeElement?.getAttribute('role') === 'tab') { menuTab = menuTab === 'limits' ? 'charts' : 'limits'; built = ''; build(); $('.pop-tabs [aria-selected=true]', pop)?.focus(); e.preventDefault(); }
     if (mode === 'menu' && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
       const items = $$('.menu button:not([disabled])', pop);
       const i = items.indexOf(document.activeElement);
