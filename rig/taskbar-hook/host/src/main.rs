@@ -44,6 +44,9 @@ thread_local! {
     static LAST: Cell<Rect> = const { Cell::new(Rect::new(0, 0, 0, 0)) };
     /// It keeps giving its contents their own thickness.
     static INSISTS: Cell<bool> = const { Cell::new(false) };
+    /// It takes its contents away just before the library's message for new findings comes, and
+    /// puts them back after it.
+    static RENEWS: Cell<bool> = const { Cell::new(false) };
 }
 /// How often anything asked for a move of the bar or of what is in it.
 static MOVES: AtomicU32 = AtomicU32::new(0);
@@ -193,8 +196,15 @@ fn pump(until: Option<Duration>) {
             if GetMessageW(&mut m, std::ptr::null_mut(), 0, 0) <= 0 {
                 return;
             }
+            let away = RENEWS.get() && m.message == Messages::register().apply;
+            if away {
+                let _ = island::contents(false);
+            }
             TranslateMessage(&m);
             DispatchMessageW(&m);
+            if away {
+                let _ = island::contents(true);
+            }
         }
     }
 }
@@ -291,7 +301,12 @@ fn obey(w: HWND, line: &str) -> String {
             "turn" => island::turn(NATIVE.get().h() > NATIVE.get().w()).map_or_else(|e| format!("error {e}"), |_| "ok".into()),
             "new-icons" => island::new_icons(NATIVE.get().h() > NATIVE.get().w()).map_or_else(|e| format!("error {e}"), |_| "ok".into()),
             "contents" => island::contents(arg(0) == 1).map_or_else(|e| format!("error {e}"), |_| "ok".into()),
+            "room" => island::room(arg(0)).map_or_else(|e| format!("error {e}"), |_| "ok".into()),
             "fixed" => island::fixed().unwrap_or_else(|e| format!("error {e}")),
+            "renewing" => {
+                RENEWS.set(arg(0) == 1);
+                "ok".into()
+            }
             "insist" => {
                 INSISTS.set(arg(0) == 1);
                 "ok".into()
