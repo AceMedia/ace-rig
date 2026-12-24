@@ -10,8 +10,11 @@ use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::SystemInformation::GetTickCount64;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-/// How often in a row the space is corrected before it is left to whoever keeps changing it.
+/// How often in a row the space is corrected at once. After that, whoever keeps changing it gets
+/// more and more time, but it is not left wrong for good.
 const TRIES: u32 = 10;
+/// The first such pause (ms). It doubles up to sixteen times this.
+const PAUSE: u64 = 4_000;
 /// A correction that held this long (ms) starts the count again.
 const HELD: u64 = 10_000;
 
@@ -29,6 +32,7 @@ pub struct Wanted {
     /// Corrections in a row, and when the last one was.
     tries: AtomicU32,
     tried: AtomicU64,
+    said: AtomicBool,
     /// During this load the taskbar had space of its own, so it is not one that hides itself.
     strip: AtomicBool,
 }
@@ -106,14 +110,16 @@ pub fn settle(c: &Core, leaving: bool) {
         return;
     }
     if !leaving {
-        let n = w.tries.fetch_add(1, SeqCst);
+        let n = w.tries.load(SeqCst);
         if n >= TRIES {
-            w.tries.store(TRIES, SeqCst);
-            if n == TRIES {
-                c.block.remark("Windows keeps taking the space beside the taskbar back, so that is left as it is.");
+            if !w.said.swap(true, SeqCst) {
+                c.block.remark("Something keeps taking the space beside the taskbar back. It is corrected less often now.");
             }
-            return;
+            if tick.wrapping_sub(w.tried.load(SeqCst)) < PAUSE << (n - TRIES).min(4) {
+                return;
+            }
         }
+        w.tries.store((n + 1).min(TRIES + 4), SeqCst);
         w.tried.store(tick, SeqCst);
     }
     // Explorer answers the announcement by taking its own strip back. Then it is corrected

@@ -17,7 +17,7 @@ use taskbar_hook::control::{Options, Session, Target};
 use taskbar_hook::geom::Rect;
 use taskbar_hook::proto::{wide, Config, Messages, STAND_IN_POINTER};
 use windows_sys::Win32::Foundation::*;
-use windows_sys::Win32::Graphics::Gdi::{GetWindowRgnBox, RGN_ERROR};
+use windows_sys::Win32::Graphics::Gdi::{CreateRectRgn, GetWindowRgnBox, SetWindowRgn, HRGN, RGN_ERROR};
 use windows_sys::Win32::System::LibraryLoader::*;
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
@@ -26,6 +26,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 /// The pretend screen, small enough for the 16-bit coordinates in mouse messages.
 const SCREEN: Rect = Rect::new(-12000, -9000, -9440, -7560);
 const COMMAND: u32 = WM_APP + 1;
+/// Sets the shape in `lp`.
+const SHAPE: u32 = WM_APP + 2;
 
 thread_local! {
     static NATIVE: Cell<Rect> = const { Cell::new(Rect::new(0, 0, 0, 0)) };
@@ -35,6 +37,11 @@ thread_local! {
     static CORRECTING: Cell<bool> = const { Cell::new(true) };
     /// Its XAML window does not quite fill it.
     static ODD: Cell<bool> = const { Cell::new(false) };
+    /// It cuts its window to its own thickness, as Explorer was seen to do.
+    static CUTS: Cell<bool> = const { Cell::new(true) };
+    /// It does so a moment late, for the size the window had before.
+    static LATE: Cell<bool> = const { Cell::new(false) };
+    static LAST: Cell<(i32, i32)> = const { Cell::new((0, 0)) };
 }
 /// How often anything asked for a move of the bar or of what is in it.
 static MOVES: AtomicU32 = AtomicU32::new(0);
@@ -56,6 +63,28 @@ fn rect_of(w: HWND) -> Rect {
 
 fn show(r: Rect) -> String {
     format!("{} {} {} {}", r.l - SCREEN.l, r.t - SCREEN.t, r.r - SCREEN.l, r.b - SCREEN.t)
+}
+
+/// The shape Explorer gives a window of this size: its own thickness, on the screen's side.
+fn band(size: (i32, i32)) -> HRGN {
+    let (n, (cx, cy)) = (NATIVE.get(), size);
+    unsafe {
+        if n.h() > n.w() {
+            let from = if n.l == SCREEN.l { 0 } else { cx - n.w() };
+            CreateRectRgn(from, 0, from + n.w(), cy)
+        } else {
+            let from = if n.t == SCREEN.t { 0 } else { cy - n.h() };
+            CreateRectRgn(0, from, cx, from + n.h())
+        }
+    }
+}
+
+fn cut(w: HWND) {
+    let r = rect_of(w);
+    LAST.set((r.w(), r.h()));
+    if CUTS.get() {
+        unsafe { SetWindowRgn(w, band((r.w(), r.h())), 1) };
+    }
 }
 
 fn go_home(w: HWND, more: u32) {
@@ -90,6 +119,17 @@ unsafe extern "system" fn tray_proc(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
             // It lays its XAML out for the size it believes it has.
             let n = NATIVE.get();
             lay(n);
+            let r = rect_of(w);
+            let (size, before) = ((r.w(), r.h()), LAST.get());
+            if CUTS.get() && size != before {
+                LAST.set(size);
+                if LATE.get() {
+                    PostMessageW(w, SHAPE, 0, band(before) as LPARAM);
+                } else if size != (n.w(), n.h()) {
+                    // Seen on the real one: back at its own size it keeps the shape it had.
+                    cut(w);
+                }
+            }
             if STUBBORN.get() && rect_of(w) != n {
                 go_home(w, SWP_NOSENDCHANGING);
             }
@@ -107,6 +147,10 @@ unsafe extern "system" fn tray_proc(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
         }
         WM_LBUTTONDOWN | WM_NCLBUTTONDOWN => {
             BUTTON_DOWNS.fetch_add(1, Relaxed);
+            return 0;
+        }
+        SHAPE => {
+            SetWindowRgn(w, lp as HRGN, 1);
             return 0;
         }
         COMMAND => {
@@ -173,6 +217,15 @@ fn obey(w: HWND, line: &str) -> String {
             "context" => island::context(line.split_whitespace().nth(1).unwrap_or("")).map_or_else(|e| format!("error {e}"), |_| "ok".into()),
             "contexts" => island::CONTEXTS.load(Relaxed).to_string(),
             // Explorer's own moves: whole, and without a size.
+            "cut" => {
+                cut(w);
+                "ok".into()
+            }
+            "late" => {
+                LATE.set(arg(0) == 1);
+                "ok".into()
+            }
+            "gdi" => GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS).to_string(),
             "home" => {
                 go_home(w, 0);
                 "ok".into()
@@ -185,6 +238,7 @@ fn obey(w: HWND, line: &str) -> String {
             "native" => {
                 NATIVE.set(Rect::new(SCREEN.l + arg(0), SCREEN.t + arg(1), SCREEN.l + arg(2), SCREEN.t + arg(3)));
                 go_home(w, 0);
+                cut(w);
                 "ok".into()
             }
             "stubborn" => {
@@ -319,6 +373,8 @@ fn bar(name: &str, edge: &str) {
             DIE_ON.store(Messages::register().attach, Relaxed);
         }
     }
+    CUTS.set(!std::env::args().any(|a| a == "--no-region"));
+    cut(w);
     let to = w as usize;
     std::thread::spawn(move || {
         println!("ready {}", std::process::id());

@@ -8,9 +8,9 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{mpsc, OnceLock};
 use std::time::{Duration, Instant};
-use taskbar_hook::control::{Event, Options, Refusal, Session, Target};
+use taskbar_hook::control::{Event, Follower, Options, Refusal, Session, Target};
 use taskbar_hook::geom::Rect;
-use taskbar_hook::proto::{open_of, stop_event, wide, Block, Config, Messages};
+use taskbar_hook::proto::{held_in, open_of, stop_event, wide, Block, Config, Messages};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::Threading::SetEvent;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -104,6 +104,26 @@ impl Host {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
+    /// The part of the window that can be seen: left, top, right, bottom in the window.
+    fn seen(&mut self) -> Rect {
+        let (r, s) = (self.rect(), self.ask("region"));
+        let v: Vec<i32> = s.split(' ').filter_map(|n| n.parse().ok()).collect();
+        if v.len() == 4 { Rect::new(v[0], v[1], v[2], v[3]) } else { Rect::new(0, 0, r.w(), r.h()) }
+    }
+    fn is_whole(&mut self) -> bool {
+        let (r, s) = (self.rect(), self.seen());
+        s.l <= 0 && s.t <= 0 && s.r >= r.w() && s.b >= r.h()
+    }
+    /// Shorter than the bar, as only a dock is.
+    fn is_dock(&mut self) -> bool {
+        let (r, s) = (self.rect(), self.seen());
+        if r.h() > r.w() { s.h() < r.h() } else { s.w() < r.w() }
+    }
+    /// The elements that stand for all of the bar reach from one of its sides to the other.
+    fn is_filled(&mut self) -> bool {
+        let r = self.rect();
+        ["Taskbar_TaskbarFrame", "RootGrid", "BackgroundFill"].iter().all(|e| self.look(e).0 == [0, 0, r.w(), r.h()])
+    }
     fn has_file(&self, name: &str) -> bool {
         self.dir.join(name).exists()
     }
@@ -191,6 +211,7 @@ fn dying_during_the_load_trips_the_guard() {
 fn a_slow_death_or_a_hang_during_the_load_trips_the_guard() {
     for how in ["--die-slowly", "--hang-on-attach"] {
         let h = Host::new("right", &[how]);
+        dll(); // Building it takes time of its own.
         let begun = Instant::now();
         let Err(Refusal::Tripped(why)) = Session::start(&h.target(), &h.options(), thick(100), |_| {}) else { panic!("{how}") };
         assert!(why.contains("stopped responding") && begun.elapsed() < Duration::from_secs(6), "{how}: {why}");
@@ -222,16 +243,26 @@ fn a_crash_just_after_leaving_trips_the_guard() {
     wait_for(&rx, |e| *e == Event::Healthy);
     assert!(!h.has_file("attempt"));
     s.stop().unwrap();
-    h.say("exit 1");
+    h.say("crash");
     assert!(matches!(wait_for(&rx, |_| true), Event::Tripped(_)));
     assert!(h.has_file("tripped"));
+
+    // Closed the ordinary way in that time, it is no crash.
+    let mut h = Host::new("right", &[]);
+    let (s, rx) = h.load(thick(100));
+    wait_for(&rx, |e| *e == Event::Healthy);
+    s.stop().unwrap();
+    assert!(h.has_file("attempt"));
+    h.say("exit 1");
+    eventually("settled", || !h.has_file("attempt"));
+    assert!(!h.has_file("tripped"));
 
     // And during it: the taskbar goes away while it is asked to put everything back.
     let mut h = Host::new("right", &[]);
     let (s, rx) = h.load(thick(100));
     wait_for(&rx, |e| *e == Event::Healthy);
     h.say("hang 700");
-    h.say("exit 1");
+    h.say("crash");
     let _ = s.stop();
     assert!(matches!(wait_for(&rx, |_| true), Event::Tripped(_)));
     assert!(h.has_file("tripped"));
@@ -326,6 +357,37 @@ fn ace_rig_being_killed_puts_the_bar_back() {
     h.until("out", |h| h.ask("loaded") == "false");
     assert_eq!(h.rect(), NATIVE);
     assert_eq!(rig.view.work(), h.work(48));
+}
+
+#[test]
+fn someone_watches_when_ace_rig_is_killed() {
+    for (last, crash) in [("crash", true), ("exit 1", false), ("rect", false)] {
+        let mut h = Host::new("right", &[]);
+        let mut rig = Rig::new(&h, &[]);
+        eventually("healthy", || !h.has_file("attempt"));
+        h.until("wider", |h| h.rect() == WIDE);
+        let (dir, taskbar, id) = (h.dir.clone(), h.child.id(), rig.child.id());
+        let guard = std::thread::spawn(move || {
+            let f = Follower::follow(&dir, id, || Some(taskbar));
+            f.see_off(Duration::from_millis(1500));
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        if crash {
+            // While it is leaving or just after: both are ours.
+            h.say("hang 500");
+            rig.kill();
+            eventually("on record", || h.has_file("attempt"));
+            h.say(last);
+        } else {
+            rig.kill();
+            h.until("out", |h| h.ask("loaded") == "false");
+            eventually("on record", || h.has_file("attempt"));
+            std::thread::sleep(Duration::from_millis(200));
+            h.say(last);
+        }
+        guard.join().unwrap();
+        assert_eq!((h.has_file("tripped"), h.has_file("attempt")), (crash, false), "{last}");
+    }
 }
 
 #[test]
@@ -639,6 +701,261 @@ fn dragging_the_edge_resizes() {
     assert_eq!(h.rect(), NATIVE);
 }
 
+// ---- What can really be seen: the window's shape, and how far its contents reach
+
+/// A thickness, from an edge's side of the pretend screen.
+fn at_edge(edge: &str, thick: i32) -> Rect {
+    match edge {
+        "left" => Rect::new(0, 0, thick, 1440),
+        "top" => Rect::new(0, 0, 2560, thick),
+        "bottom" => Rect::new(0, 1440 - thick, 2560, 1440),
+        _ => Rect::new(2560 - thick, 0, 2560, 1440),
+    }
+}
+
+/// A place this deep in from the edge, 700 along it.
+fn deep(edge: &str, depth: i32) -> (i32, i32) {
+    match edge {
+        "left" => (depth, 700),
+        "top" => (700, depth),
+        "bottom" => (700, 1440 - depth),
+        _ => (2560 - depth, 700),
+    }
+}
+
+const EDGES: [&str; 4] = ["right", "left", "bottom", "top"];
+
+#[test]
+fn all_of_a_wider_bar_shows_on_every_edge() {
+    for (edge, more) in EDGES.into_iter().flat_map(|e| [(e, vec!["--xaml"]), (e, vec!["--xaml", "--nested"])]) {
+        let mut h = Host::new(edge, &more);
+        let was = h.ask("region");
+        let (s, _rx) = h.load(thick(64));
+        let good = |h: &mut Host, thick: i32| h.rect() == at_edge(edge, thick) && h.is_whole() && h.is_filled();
+        h.until("64, all of it", |h| good(h, 64));
+        for again in ["cut", "home", "home-move", "cut"] {
+            h.ask(again);
+            h.until(again, |h| good(h, 64));
+        }
+        // Dragged to 90.
+        let w = h.window();
+        let (x, y) = deep(edge, 61);
+        let code = match edge {
+            "left" => HTRIGHT,
+            "top" => HTBOTTOM,
+            "bottom" => HTTOP,
+            _ => HTLEFT,
+        };
+        assert_eq!(hit(w, SCREEN.l + x, SCREEN.t + y), code as isize, "{edge}");
+        unsafe { SendMessageW(w, WM_NCLBUTTONDOWN, code as WPARAM, point(SCREEN.l + x, SCREEN.t + y)) };
+        for (m, d) in [(WM_MOUSEMOVE, 70), (WM_MOUSEMOVE, 87), (WM_LBUTTONUP, 87)] {
+            let (x, y) = deep(edge, d);
+            drag(&mut h, m, x, y);
+            assert!(h.is_whole(), "{edge}, while dragging");
+        }
+        h.until("90, all of it", |h| good(h, 90));
+        // Thinner than Windows' own as well.
+        s.apply(thick(36)).unwrap();
+        h.until("36", |h| good(h, 36));
+        s.apply(Config::default()).unwrap();
+        h.until("Windows' own", |h| good(h, 48) && h.ask("region") == was);
+        s.apply(thick(64)).unwrap();
+        h.until("64 again", |h| good(h, 64));
+        s.stop().unwrap();
+        for _ in 0..2 {
+            assert_eq!((h.rect(), h.ask("region")), (at_edge(edge, 48), was.clone()), "{edge} {more:?}, gone");
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        assert!(h.is_filled());
+    }
+}
+
+#[test]
+fn a_dock_shows_on_every_edge_whatever_shape_windows_gives() {
+    for edge in EDGES {
+        let mut h = Host::new(edge, &["--xaml"]);
+        let was = h.ask("region");
+        let (s, _rx) = h.load(Config { dock: true, align: 1, gap: 8, radius: 18, ..thick(64) });
+        known(&s, ALL);
+        let long = if matches!(edge, "left" | "right") { 1440 } else { 2560 };
+        let (a, b) = ((long - 444) / 2, (long + 444) / 2);
+        let want = match edge {
+            "left" => Rect::new(8, a, 72, b),
+            "top" => Rect::new(a, 8, b, 72),
+            "bottom" => Rect::new(a, 0, b, 64),
+            _ => Rect::new(0, a, 64, b),
+        };
+        let good = |h: &mut Host| {
+            let s = h.seen();
+            h.rect() == at_edge(edge, 72) && h.is_filled() && [s.l - want.l, s.t - want.t, s.r - want.r, s.b - want.b].iter().all(|d| d.abs() <= 1)
+        };
+        h.until("a dock 64 thick, 8 clear of the edge", good);
+        for again in ["cut", "home", "cut"] {
+            h.ask(again);
+            h.until(again, good);
+        }
+        s.stop().unwrap();
+        assert_eq!((h.rect(), h.ask("region")), (at_edge(edge, 48), was), "{edge}");
+    }
+}
+
+#[test]
+fn every_way_out_leaves_the_right_shape() {
+    for dock in [false, true] {
+        for way in ["stop", "event", "OFF", "panic", "killed", "late"] {
+            let mut h = Host::new("right", &["--xaml"]);
+            let mut rig = None;
+            let mut session = None;
+            let mut keep = None;
+            if way == "killed" {
+                rig = Some(Rig::new(&h, if dock { &["dock"] } else { &[] }));
+            } else {
+                let (s, rx) = h.load(Config { dock, ..thick(100) });
+                (session, keep) = (Some(s), Some(rx));
+            }
+            h.until("changed", |h| h.rect().w() >= 100 && h.is_dock() == dock && (dock || h.is_whole()));
+            match way {
+                "stop" => session.take().unwrap().stop().unwrap(),
+                "event" => drop(unsafe { SetEvent(stop_event(h.child.id()).unwrap().0) }),
+                "OFF" => std::fs::write(h.dir.join("OFF"), "").unwrap(),
+                "panic" => drop(unsafe { PostMessageW(h.window(), Messages::register().tick, 0xDEAD, 0) }),
+                "killed" => rig.as_mut().unwrap().kill(),
+                // What Explorer does on the way arrives after the bar has gone back.
+                _ => {
+                    h.ask("late 1");
+                    session.take().unwrap().stop().unwrap();
+                }
+            }
+            h.until("unhooked", |h| h.ask("hooked") == "false");
+            for _ in 0..3 {
+                assert_eq!((h.rect(), h.ask("region")), (NATIVE, "0 0 48 1440".into()), "{way}, dock: {dock}");
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            drop((session, keep));
+        }
+    }
+}
+
+#[test]
+fn a_window_without_a_shape_has_none_afterwards_and_a_wrong_one_is_not_put_back() {
+    let mut h = Host::new("right", &["--xaml", "--no-region"]);
+    assert_eq!(h.ask("region"), "none");
+    let (s, _rx) = h.load(Config { dock: true, ..thick(64) });
+    h.until("a dock", |h| h.is_dock());
+    s.apply(thick(64)).unwrap();
+    h.until("a bar", |h| h.is_whole() && h.rect().w() == 64);
+    s.stop().unwrap();
+    assert_eq!(h.ask("region"), "none");
+
+    // What an earlier version left behind: a part of the bar is cut away already.
+    let mut h = Host::new("right", &["--xaml"]);
+    let cut = unsafe { windows_sys::Win32::Graphics::Gdi::CreateRectRgn(16, 0, 64, 1440) };
+    assert!(unsafe { SetWindowRgnOf(h.window(), cut) });
+    assert!(!h.is_whole());
+    let (s, _rx) = h.load(thick(64));
+    h.until("64", |h| h.is_whole() && h.rect().w() == 64);
+    s.stop().unwrap();
+    assert!(h.rect() == NATIVE && h.is_whole());
+}
+
+/// The window belongs to another process, which has to do it.
+#[allow(non_snake_case)]
+unsafe fn SetWindowRgnOf(w: HWND, r: windows_sys::Win32::Graphics::Gdi::HRGN) -> bool {
+    windows_sys::Win32::Graphics::Gdi::SetWindowRgn(w, r, 1) != 0
+}
+
+#[test]
+fn shapes_are_not_leaked() {
+    let mut h = Host::new("right", &["--xaml"]);
+    let (s, _rx) = h.load(thick(64));
+    h.until("64", |h| h.is_whole() && h.rect().w() == 64);
+    let count = |h: &mut Host| h.ask("gdi").parse::<i32>().unwrap();
+    let before = count(&mut h);
+    for i in 0..200 {
+        h.ask(if i % 2 == 0 { "cut" } else { "home" });
+        std::thread::sleep(Duration::from_millis(50));
+        s.apply(thick(64 + i % 3)).unwrap();
+    }
+    let after = count(&mut h);
+    assert!((after - before).abs() <= 8, "{before} became {after}");
+    s.stop().unwrap();
+}
+
+/// As seen on the real taskbar: 7 s after leaving, a third of it was still cut away.
+#[test]
+fn the_shape_of_the_wide_bar_does_not_stay_behind() {
+    let mut h = Host::new("right", &["--xaml"]);
+    let (s, _rx) = h.load(thick(64));
+    h.until("64", |h| h.rect().w() == 64);
+    std::thread::sleep(Duration::from_millis(500));
+    s.stop().unwrap();
+    assert_eq!((h.rect(), h.ask("region")), (NATIVE, "0 0 48 1440".into()));
+}
+
+#[test]
+fn it_does_not_fight_for_the_shape_for_ever() {
+    let mut h = Host::new("right", &["--xaml"]);
+    let (_s, rx) = h.load(thick(64));
+    h.until("64", |h| h.is_whole() && h.rect().w() == 64);
+    for _ in 0..100 {
+        h.ask("cut");
+    }
+    let Event::Tripped(why) = wait_for(&rx, |e| *e != Event::Healthy) else { panic!() };
+    assert!(why.contains("own shape"), "{why}");
+    h.until("unhooked", |h| h.ask("hooked") == "false");
+    h.ask("home");
+    assert_eq!(h.rect(), NATIVE);
+}
+
+#[test]
+fn it_lets_go_before_it_is_out_of_memory() {
+    let mut h = Host::new("right", &["--xaml"]);
+    let mut rig = Rig::new(&h, &["dock"]);
+    h.until("a dock", |h| h.is_dock());
+    let pid = h.child.id();
+    assert!(held_in(pid));
+    let begun = Instant::now();
+    rig.kill();
+    eventually("let go", || !held_in(pid));
+    assert!(begun.elapsed() < Duration::from_secs(1), "{:?}", begun.elapsed());
+    assert_eq!((h.rect(), h.is_whole()), (NATIVE, true), "only once all is put back");
+    std::thread::sleep(Duration::from_secs(2));
+    println!("two seconds later still in memory: {}", h.ask("loaded"));
+
+    // The search for the elements hangs: that keeps it in memory, but nobody has to wait.
+    let mut h = Host::new("right", &["--xaml"]);
+    std::fs::write(h.dir.join("TEST-SLOW-XAML"), "").unwrap();
+    let mut rig = Rig::new(&h, &[]);
+    std::thread::sleep(Duration::from_millis(700));
+    let begun = Instant::now();
+    rig.kill();
+    let pid = h.child.id();
+    eventually("let go", || !held_in(pid));
+    assert!(begun.elapsed() < Duration::from_secs(1), "{:?}", begun.elapsed());
+    assert_eq!(h.ask("loaded"), "true");
+}
+
+#[test]
+fn space_that_was_taken_back_many_times_is_put_right_later() {
+    let mut h = Host::new("right", &[]);
+    let (s, _rx) = h.load(thick(64));
+    eventually("the work area follows", || s.work_area() == h.work(64));
+    // Someone insists for a while, and then stops.
+    let mut taken = 0;
+    while taken < 10 {
+        if s.work_area() == h.work(64) {
+            s.set_work_area(h.work(48));
+            taken += 1;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(h.rect().w(), 64);
+    let begun = Instant::now();
+    eventually("right again", || s.work_area() == h.work(64));
+    println!("after {:?}", begun.elapsed());
+    s.stop().unwrap();
+}
+
 // ---- Together with Ace Rig's hiding, which moves the bar from outside
 
 fn slide(h: &Host, x: i32, flags: u32) {
@@ -857,14 +1174,14 @@ fn one_step_that_fails_does_not_keep_the_others_from_it() {
     let before: Vec<_> = PARTS.iter().map(|p| h.look(p)).collect();
     let (s, rx) = h.load(Config { dock: true, opacity: Some(40), align: 0, ..thick(80) });
     known(&s, ALL);
-    h.until("a dock", |h| h.ask("region") != "none" && h.look("BackgroundFill").1 == 0.4);
+    h.until("a dock", |h| h.is_dock() && h.look("BackgroundFill").1 == 0.4);
     let tick = Messages::register().tick;
     // Dressing fails once: nothing may stay cut away.
     unsafe { SendMessageW(h.window(), tick, 0xDEAB, 0) };
-    h.until("a dock again", |h| h.ask("region") != "none");
+    h.until("a dock again", |h| h.is_dock());
     unsafe { SendMessageW(h.window(), tick, 0xDEAC, 0) };
     s.stop().unwrap();
-    assert_eq!((h.rect(), h.ask("region")), (NATIVE, "none".into()));
+    assert_eq!((h.rect(), h.ask("region")), (NATIVE, "0 0 48 1440".into()));
     let mut wrong = 0;
     std::thread::sleep(Duration::from_millis(300));
     for (p, was) in PARTS.iter().zip(&before) {
@@ -880,13 +1197,13 @@ fn a_failed_dressing_shows_all_of_the_window() {
     let mut h = Host::new("right", &["--xaml"]);
     let (s, _rx) = h.load(Config { dock: true, ..thick(80) });
     known(&s, ALL);
-    h.until("a dock", |h| h.ask("region") != "none");
+    h.until("a dock", |h| h.is_dock());
     let tick = Messages::register().tick;
     let mut open = false;
     for _ in 0..5 {
         unsafe { SendMessageW(h.window(), tick, 0xDEAB, 0) };
-        open |= h.ask("region") == "none";
-        h.until("a dock again", |h| h.ask("region") != "none");
+        open |= h.is_whole();
+        h.until("a dock again", |h| h.is_dock());
     }
     assert!(open);
     s.stop().unwrap();
@@ -897,7 +1214,8 @@ fn a_stuck_search_does_not_hold_up_the_kill_switch() {
     let mut h = Host::new("right", &["--xaml"]);
     std::fs::write(h.dir.join("TEST-SLOW-XAML"), "").unwrap();
     let (s, _rx) = h.load(thick(100));
-    h.until("wider", |h| h.rect() == WIDE);
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!((h.ask("hooked"), h.rect()), ("true".into(), NATIVE), "no other size before what is inside can follow");
     let begun = Instant::now();
     unsafe { SetEvent(stop_event(h.child.id()).unwrap().0) };
     h.until("back", |h| h.rect() == NATIVE && h.ask("hooked") == "false");
@@ -919,11 +1237,11 @@ fn ace_rig_being_killed_undoes_the_xaml_too() {
     let mut h = Host::new("right", &["--xaml"]);
     let before: Vec<_> = PARTS.iter().map(|p| h.look(p)).collect();
     let mut rig = Rig::new(&h, &["dock"]);
-    h.until("a dock", |h| h.ask("region") != "none");
+    h.until("a dock", |h| h.is_dock());
     h.input(WM_POINTERUPDATE, 1, 2530, 720);
     rig.kill();
     h.until("unhooked", |h| h.ask("hooked") == "false");
-    assert_eq!((h.rect(), h.ask("region")), (NATIVE, "none".into()));
+    assert_eq!((h.rect(), h.ask("region")), (NATIVE, "0 0 48 1440".into()));
     h.until("everything as it was", |h| PARTS.iter().map(|p| h.look(p)).collect::<Vec<_>>() == before);
 }
 
@@ -983,11 +1301,11 @@ fn a_dock_floats_is_short_and_goes_away_again() {
     s.apply(Config { align: 2, ..dock }).unwrap();
     h.until("at the end", |h| near(h, 0, 1430 - length, 60, 1430));
     s.apply(quiet()).unwrap();
-    h.until("a bar again", |h| h.rect() == NATIVE && h.ask("region") == "none");
+    h.until("a bar again", |h| h.rect() == NATIVE && h.is_whole());
     s.apply(dock).unwrap();
     h.until("a dock again", |h| near(h, 0, start, 60, start + length));
     s.stop().unwrap();
-    assert_eq!((h.rect(), h.ask("region")), (NATIVE, "none".into()));
+    assert_eq!((h.rect(), h.ask("region")), (NATIVE, "0 0 48 1440".into()));
     h.until("everything as it was", |h| parts.iter().map(|p| h.look(p)).collect::<Vec<_>>() == before);
 }
 
@@ -1032,10 +1350,13 @@ fn new_elements_are_found_again() {
 fn a_file_keeps_it_out_of_the_xaml() {
     let mut h = Host::new("right", &["--xaml"]);
     std::fs::write(h.dir.join("NO-XAML"), "").unwrap();
-    let (s, _rx) = h.load(Config { dock: true, align: 0, ..thick(100) });
-    h.until("size still works", |h| h.rect() == WIDE);
+    let (s, rx) = h.load(Config { dock: true, align: 0, ..thick(100) });
     known(&s, 0);
-    assert_eq!(h.ask("region"), "none");
+    let Event::Unable(why) = wait_for(&rx, |e| *e != Event::Healthy) else { panic!() };
+    assert!(why.contains("NO-XAML"), "{why}");
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!((h.rect(), h.ask("region"), s.work_area()), (NATIVE, "0 0 48 1440".into(), h.work(48)), "all of it or nothing");
+    assert_eq!(hit(h.window(), SCREEN.l + 2514, SCREEN.t + 700), HTCLIENT as isize, "nor can it be dragged");
     s.stop().unwrap();
     h.until("and it unloads", |h| h.ask("loaded") == "false");
 }
@@ -1047,7 +1368,7 @@ fn many_loads_with_xaml_leak_nothing() {
     let cycle = |h: &mut Host| {
         let (s, _rx) = h.load(Config { align: 0, dock: true, ..thick(80) });
         known(&s, ALL);
-        h.until("a dock", |h| h.ask("region") != "none");
+        h.until("a dock", |h| h.is_dock());
         s.stop().unwrap();
         h.until("laid out as before", |h| h.look("TaskbarFrameRepeater") == before);
     };

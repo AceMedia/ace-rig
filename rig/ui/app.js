@@ -546,7 +546,8 @@ function drawTaskbar(s) {
   const pill = el('span', { class: 'pill ' + ({ on: 'on', tripped: 'bad' }[st] || '') }, st.toUpperCase());
   const note = st === 'tripped' ? el('div', { class: 'banner bad', role: 'status' }, el('span', {}, 'The guard turned this off. ' + s.status.reason + ' It stays off until you turn it on again.'), key('Turn it on again', turnOn))
     : st === 'unsupported' ? el('div', { class: 'banner', role: 'status' }, el('span', {}, 'This cannot be used on this PC. ' + s.status.reason + ' Position and hiding still work.'))
-      : st === 'off' && s.error ? el('div', { class: 'banner bad', role: 'status' }, el('span', {}, 'It could not be started. ' + s.error)) : null;
+      : st === 'off' && s.error ? el('div', { class: 'banner bad', role: 'status' }, el('span', {}, 'It could not be started. ' + s.error))
+        : on && s.error ? el('div', { class: 'banner bad', role: 'status' }, el('span', {}, s.error)) : null;
   const master = el('input', { type: 'checkbox', 'data-ace': 'switch', role: 'switch', 'aria-label': 'Change the taskbar from inside Explorer', 'data-k': 'hook', disabled: st === 'unsupported' });
   master.checked = on; master.onchange = () => taskbarSend.send({ hook: master.checked });
   const mini = (cls, style) => el('span', { class: 'swatch bar-swatch ' + cls, style }, el('i'));

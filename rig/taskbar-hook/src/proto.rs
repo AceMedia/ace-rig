@@ -30,7 +30,8 @@ pub const STATE_REFUSED: u32 = 3;
 /// Something went wrong while running. It is taking itself out.
 pub const STATE_FAULT: u32 = 4;
 
-/// What the library can do on this taskbar, found out after loading.
+/// What the library can do on this taskbar, found out after loading. A size of its own needs
+/// the taskbar's XAML: without that, what is inside would keep Windows' size.
 pub const CAP_THICKNESS: u32 = 1;
 pub const CAP_MENU: u32 = 2;
 pub const CAP_ALIGN: u32 = 4;
@@ -50,7 +51,8 @@ const DIR: usize = 400;
 /// Files looked for in the state folder. Either one keeps the library out, and takes it out
 /// within a second. The second name is what Explorer makes when it hides file extensions.
 pub const OFF_FILES: [&str; 2] = ["OFF", "OFF.txt"];
-/// With one of these there, the taskbar's XAML is not touched: only size and dragging work.
+/// With one of these there, the taskbar's XAML is not touched. Then hardly anything works, not
+/// even another size.
 pub const NO_XAML_FILES: [&str; 2] = ["NO-XAML", "NO-XAML.txt"];
 
 #[repr(C)]
@@ -463,10 +465,21 @@ pub fn open_of(me: u32, nonce: u64) -> Result<Block, String> {
 /// much higher. The library only knows them there.
 pub const STAND_IN_POINTER: u32 = 0x8200;
 
-/// Whether anyone still holds the kill switch of process `pid`. The library in it does until it
-/// has put everything back.
-pub fn loaded_in(pid: u32) -> bool {
-    !Handle(unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, 0, wide(&stop_event_name(pid)).as_ptr()) }).0.is_null()
+fn held_name(pid: u32) -> Vec<u16> {
+    wide(&format!("Local\\AceRig.Taskbar.Held.{pid}"))
+}
+
+/// Made by the library in its own process before it changes anything, and closed once it has put
+/// everything back. That it is then still in memory does not matter to anyone.
+pub fn hold() -> Result<Handle, String> {
+    let mine = OnlyMe::new()?;
+    let h = unsafe { CreateEventW(&mine.attributes(), 1, 0, held_name(GetCurrentProcessId()).as_ptr()) };
+    (!h.is_null()).then_some(Handle(h)).ok_or_else(|| last("CreateEvent"))
+}
+
+/// Whether the library in process `pid` still has hold of the taskbar.
+pub fn held_in(pid: u32) -> bool {
+    !Handle(unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, 0, held_name(pid).as_ptr()) }).0.is_null()
 }
 
 /// Creates or opens the kill switch of process `pid`.

@@ -1490,19 +1490,21 @@ fn sampler(app: AppHandle) {
             let _ = app.emit("snapshot", &snap);
 
             let tips = tray_tips(&snap);
-            // Each tray change waits for Explorer, so hidden icons and unchanged tips are skipped.
-            if let Some(t) = app.tray_by_id("cpu").filter(|_| settings.show_cpu_icon) {
+            // Each tray change waits for Explorer, on the thread that runs the windows. So hidden
+            // icons and unchanged tips are skipped, and all of it while the taskbar is busy.
+            let ready = taskbar::answers();
+            if let Some(t) = app.tray_by_id("cpu").filter(|_| ready && settings.show_cpu_icon) {
                 let v: Vec<_> = cpu_hist.iter().copied().collect();
                 let _ = t.set_icon(Some(icon(icons::chart(&v, ACCENT))));
                 let _ = t.set_tooltip(Some(tips.cpu));
             }
-            if let Some(t) = app.tray_by_id("mem").filter(|_| settings.show_mem_icon) {
+            if let Some(t) = app.tray_by_id("mem").filter(|_| ready && settings.show_mem_icon) {
                 let v: Vec<_> = mem_hist.iter().copied().collect();
                 let _ = t.set_icon(Some(icon(icons::chart(&v, ACCENT))));
                 let _ = t.set_tooltip(Some(tips.mem));
             }
             if let Some(t) = app.tray_by_id("rig") {
-                if tips.rig != last_tip {
+                if ready && tips.rig != last_tip {
                     let _ = t.set_tooltip(Some(&tips.rig));
                     last_tip = tips.rig;
                 }
@@ -1521,7 +1523,7 @@ fn sampler(app: AppHandle) {
         // The mark dims while WSL is stopped. Without WSL there is nothing to be stopped.
         let lit = running || !wsl_installed;
         let want = (lit, glitching, if glitching { frame } else { 0 });
-        if want != last_glyph {
+        if want != last_glyph && taskbar::answers() {
             last_glyph = want;
             if let Some(t) = app.tray_by_id("rig") {
                 let _ = t.set_icon(Some(icon(icons::glyph(&glyph_base, frame, glitching, lit))));
