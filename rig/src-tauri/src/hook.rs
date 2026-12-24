@@ -139,6 +139,12 @@ pub fn left_behind() -> Option<(i32, i32)> {
     os::left_behind()
 }
 
+/// The part inside Explorer is on its way out, or gives the taskbar its own size back. Until it
+/// has done so nobody else is to move or hide the taskbar, or to touch its space.
+pub fn settling() -> bool {
+    os::settling()
+}
+
 /// Why it was not loaded when `wait_until_ready` waited in vain.
 pub const TOO_BUSY: &str = "The Windows taskbar was too busy after the start. Turn this off and on again to try once more.";
 
@@ -188,6 +194,9 @@ mod os {
     pub fn left_behind() -> Option<(i32, i32)> {
         None
     }
+    pub fn settling() -> bool {
+        false
+    }
     pub fn follow(_: u32) -> Box<dyn FnOnce()> {
         Box::new(|| {})
     }
@@ -200,6 +209,7 @@ mod os {
 mod os {
     use super::*;
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{mpsc, Mutex, MutexGuard, OnceLock};
     use std::time::{Duration, Instant};
     use taskbar_hook::control::{self, Event, LiveConsent, Options, Refusal, Session, Target, LIVE_FILE};
@@ -371,7 +381,10 @@ mod os {
                     }
                 }
             }
-            Event::Left(_) => tell(HookEvent::Status(HookStatus::Off)),
+            Event::Left(why) => {
+                note(&why);
+                tell(HookEvent::Status(HookStatus::Off))
+            }
             Event::Tripped(reason) => tell(HookEvent::Status(HookStatus::Tripped { reason })),
             Event::Closed => {
                 tell(HookEvent::Status(HookStatus::Off));
@@ -467,14 +480,29 @@ mod os {
         if w.left.is_none() && !std::mem::replace(&mut w.looked, true) {
             w.left = Sizes::read(&state_dir());
         }
-        let left = w.left?;
-        if !left.fits() {
+        let Some(left) = w.left?.now() else {
             w.left = None;
             Sizes::forget(&state_dir());
             return None;
-        }
+        };
+        w.left = Some(left);
         // While a library is in there, perhaps another Ace Rig's, it sees to it itself.
         (!proto::held_in(left.pid)).then_some((left.own, left.ours))
+    }
+
+    /// `disable` is waiting for it, and holds the lock.
+    static LEAVING: AtomicBool = AtomicBool::new(false);
+
+    pub fn settling() -> bool {
+        if LEAVING.load(Ordering::SeqCst) {
+            return true;
+        }
+        let Ok(w) = hub().work.try_lock() else { return false };
+        match &w.session {
+            Some(s) if s.running() => s.settling(),
+            Some(s) => proto::held_in(s.process()),
+            None => w.left.is_some_and(|l| proto::held_in(l.pid)),
+        }
     }
 
     fn load(w: &mut Work, dir: &Path, c: &HookConfig) -> Result<(), String> {
@@ -583,7 +611,10 @@ mod os {
         if s.running() {
             *lock(&hub().status) = Some(HookStatus::Off);
         }
-        s.stop()
+        LEAVING.store(true, Ordering::SeqCst);
+        let done = s.stop();
+        LEAVING.store(false, Ordering::SeqCst);
+        done
     }
 
     pub fn hold_hidden(on: bool) -> Result<(), String> {
