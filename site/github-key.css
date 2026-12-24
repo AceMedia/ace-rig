@@ -1,4 +1,4 @@
-/* GitHub-inspired paint on ARC's existing mechanical key. */
+/* GitHub-inspired paint on the shared mechanical key. */
 .btn.btn-ghost.btn-github {
   color: #f0f6fc;
   --face: #30363d;
@@ -37,10 +37,10 @@
 }
 :root[data-theme="light"] .btn.btn-ghost.btn-github,
 :root:not([data-theme]) .btn.btn-ghost.btn-github {
-  --arc-github-paper-rim: rgb(69 89 113 / 34%);
+  --rig-github-paper-rim: rgb(69 89 113 / 34%);
 }
 @media (prefers-color-scheme:dark) {
-  :root:not([data-theme]) .btn.btn-ghost.btn-github { --arc-github-paper-rim: initial; }
+  :root:not([data-theme]) .btn.btn-ghost.btn-github { --rig-github-paper-rim: initial; }
 }
 :root[data-theme="light"] .btn.btn-ghost.btn-github:has(> .arc-recess-rim),
 :root:not([data-theme]) .btn.btn-ghost.btn-github:has(> .arc-recess-rim) {
@@ -50,7 +50,7 @@
   --arc-radius-color: #9da7b3;
 }
 :root .btn.btn-ghost.btn-github > .arc-recess-rim {
-  --arc-rim-raised-top: var(--arc-github-paper-rim, rgb(193 207 226 / 62%));
+  --arc-rim-raised-top: var(--rig-github-paper-rim, rgb(193 207 226 / 62%));
 }
 @media (forced-colors: active) {
   .btn.btn-ghost.btn-github { color: LinkText; }

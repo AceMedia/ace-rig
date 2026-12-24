@@ -7,7 +7,7 @@
   const current = () => root.dataset.theme || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
   const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
   const label = () => { const next = current() === 'dark' ? 'light' : 'dark'; btn.setAttribute('aria-label', `Switch to the ${next} theme`); btn.title = `Switch to the ${next} theme`; };
-  const apply = t => { root.dataset.theme = t; try { localStorage.setItem('arc-theme', t); } catch (e) {} label(); dispatchEvent(new Event('arc-theme')); };
+  const apply = t => { root.dataset.theme = t; try { localStorage.setItem('rig-theme', t); } catch (e) {} label(); dispatchEvent(new Event('rig-theme')); };
 
   // ---- Icon
   const grid = rows => { const out = []; rows.forEach((r, y) => [...r].forEach((ch, x) => { if (ch === '#') out.push([x, y]); })); return out; };
@@ -20,7 +20,7 @@
   const cv = btn.querySelector('canvas'), cx = cv && cv.getContext('2d');
   const drawIcon = pts => { if (!cx) return; cx.clearRect(0, 0, 12, 12); cx.fillStyle = getComputedStyle(btn).color; pts.forEach(([x, y]) => cx.fillRect(Math.round(x), Math.round(y), 1, 1)); };
   let shown = current();
-  if (cx) { btn.classList.add('live'); drawIcon(SHAPES[shown]); addEventListener('arc-theme', () => requestAnimationFrame(() => { if (!morphing) drawIcon(SHAPES[shown]); })); }
+  if (cx) { btn.classList.add('live'); drawIcon(SHAPES[shown]); addEventListener('rig-theme', () => requestAnimationFrame(() => { if (!morphing) drawIcon(SHAPES[shown]); })); }
   let morphing = false, run = 0;
   const morph = to => {
     const mine = ++run;

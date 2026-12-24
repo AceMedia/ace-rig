@@ -1,19 +1,19 @@
-/* arc.acemedia.ninja. Soft greys, one orange, square pixels. One theme per colour scheme. */
-@font-face { font-family: "Bricolage Grotesque"; src: url(https://media.acemedia.ninja/plugin-sites/arc/7bc4b4fffa02ea161efd5211/fonts/bricolage.woff2) format("woff2"); font-weight: 200 800; font-display: swap; }
-@font-face { font-family: "Press Start 2P"; src: url(https://media.acemedia.ninja/plugin-sites/arc/7bc4b4fffa02ea161efd5211/fonts/press-start-2p.woff2) format("woff2"); font-weight: 400; font-display: swap; }
+/* rig.acemedia.ninja, adapted from the shared AceMedia site styles. Soft greys, one pink, square pixels. One theme per colour scheme. */
+@font-face { font-family: "Bricolage Grotesque"; src: url(https://media.acemedia.ninja/plugin-sites/core/8ebddb66f1ff809f6935d320/fonts/bricolage.woff2) format("woff2"); font-weight: 200 800; font-display: swap; }
+@font-face { font-family: "Press Start 2P"; src: url(https://media.acemedia.ninja/plugin-sites/core/8ebddb66f1ff809f6935d320/fonts/press-start-2p.woff2) format("woff2"); font-weight: 400; font-display: swap; }
 
 :root {
   color-scheme: dark;
   --bg: #1b1d1e; --bg-2: #222526; --ink: #edece8; --muted: #a9afad; --line: rgb(237 236 232 / 11%);
-  --accent: #f39510; --accent-text: #f39510; --on-accent: #1d1608; --surface: #1b1d1e;
+  --accent: #ff4fd8; --accent-text: #ff8de6; --on-accent: #1d0318; --surface: #1b1d1e;
   --sans: "Bricolage Grotesque", system-ui, sans-serif; --display: "Bricolage Grotesque", system-ui, sans-serif; --blue: #336699; --blue-text: #7fa6cc; --mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; --pixel: "Press Start 2P", ui-monospace, monospace;
   --ease: cubic-bezier(.16, 1, .3, 1);
   --pad: clamp(20px, 4vw, 56px);
   /* One pixel step at each corner, as on acemedia.host. */
   --cut: polygon(0 4px, 4px 4px, 4px 0, calc(100% - 4px) 0, calc(100% - 4px) 4px, 100% 4px, 100% calc(100% - 4px), calc(100% - 4px) calc(100% - 4px), calc(100% - 4px) 100%, 4px 100%, 4px calc(100% - 4px), 0 calc(100% - 4px));
 }
-:root[data-theme="light"] { --bg: #eff1f0; --bg-2: #e6e9e8; --ink: #272b2c; --muted: #5b6362; --line: rgb(39 43 44 / 13%); --accent-text: #8f5300; --surface: #eff1f0; --blue-text: #336699; color-scheme: light; }
-@media (prefers-color-scheme: light) { :root:not([data-theme]) { --bg: #eff1f0; --bg-2: #e6e9e8; --ink: #272b2c; --muted: #5b6362; --line: rgb(39 43 44 / 13%); --accent-text: #8f5300; --surface: #eff1f0; --blue-text: #336699; color-scheme: light; } }
+:root[data-theme="light"] { --bg: #eff1f0; --bg-2: #e6e9e8; --ink: #272b2c; --muted: #5b6362; --line: rgb(39 43 44 / 13%); --accent: #d81fb0; --accent-text: #a3107f; --on-accent: #fff; --surface: #eff1f0; --blue-text: #336699; color-scheme: light; }
+@media (prefers-color-scheme: light) { :root:not([data-theme]) { --bg: #eff1f0; --bg-2: #e6e9e8; --ink: #272b2c; --muted: #5b6362; --line: rgb(39 43 44 / 13%); --accent: #d81fb0; --accent-text: #a3107f; --on-accent: #fff; --surface: #eff1f0; --blue-text: #336699; color-scheme: light; } }
 
 *, *::before, *::after { box-sizing: border-box; }
 html { scroll-behavior: smooth; scroll-padding-top: 72px; -webkit-text-size-adjust: 100%; }
@@ -366,10 +366,9 @@ section:not(.hero) { padding-block: clamp(84px, 11vw, 170px); }
   .notes-side { position: static; order: 2; }
 }
 
-/* Wordmark: "Redis Cache" in the same pixel blackletter as the Ace mark, at the same pixel size. */
 .mark { align-items: flex-end; gap: 10px; }
 .mark img { height: 26px; }
-.mark .wordmark { display: block; width: calc(222px * 26 / 37); height: calc(40px * 26 / 37); margin-bottom: -2px; padding: 0; background: var(--ink); -webkit-mask: url(https://media.acemedia.ninja/plugin-sites/arc/7bc4b4fffa02ea161efd5211/img/redis-cache-pixel.svg) center / contain no-repeat; mask: url(https://media.acemedia.ninja/plugin-sites/arc/7bc4b4fffa02ea161efd5211/img/redis-cache-pixel.svg) center / contain no-repeat; }
+.mark .wordmark { display: block; width: calc(222px * 26 / 37); height: calc(40px * 26 / 37); margin-bottom: -2px; padding: 0; background: var(--ink); -webkit-mask: url(img/ace-rig-wordmark.svg) center / contain no-repeat; mask: url(img/ace-rig-wordmark.svg) center / contain no-repeat; }
 @media (max-width: 767px) { .mark span.wordmark { display: block; } .mark img { height: 20px; } .mark .wordmark { width: calc(222px * 20 / 37); height: calc(40px * 20 / 37); } .nav { gap: 12px; } }
 @media (max-width: 420px) { .nav .btn-small { padding: 0 10px; font-size: .74rem; } }
 
@@ -478,12 +477,12 @@ h2, .scale h2, .cell h3, .post-list h2 { font-weight: 250; }
 @media (max-width: 560px) { .nav .btn { display: none; } }
 .get-lead h2 { font-size: clamp(2.6rem, 7vw, 6rem); }
 
-/* Lockup: stamp mark, Ace, then "Redis Cache" at the same pixel scale and on the same baseline. */
+/* Lockup: stamp mark, Ace, then the product name at the same pixel scale and on the same baseline. */
 .mark { gap: 9px; --k: calc(26 / 37); }
-.mark .arc-mark { display: block; width: 32px; height: 32px; color: var(--ink); margin-right: 3px; margin-bottom: -3px; }
+.mark .rig-mark { display: block; width: 32px; height: 32px; color: var(--ink); margin-right: 3px; margin-bottom: -3px; }
 .mark .wordmark { width: calc(247px * var(--k)); height: calc(50px * var(--k)); margin-bottom: calc(-9px * var(--k)); }
-@media (max-width: 767px) { .mark { --k: calc(20 / 37); gap: 7px; } .mark .arc-mark { width: 26px; height: 26px; } .mark .wordmark { width: calc(247px * var(--k)); height: calc(50px * var(--k)); } }
-@media (max-width: 400px) { .mark .arc-mark { display: none; } }
+@media (max-width: 767px) { .mark { --k: calc(20 / 37); gap: 7px; } .mark .rig-mark { width: 26px; height: 26px; } .mark .wordmark { width: calc(247px * var(--k)); height: calc(50px * var(--k)); } }
+@media (max-width: 400px) { .mark .rig-mark { display: none; } }
 
 /* Bigger pixel lettering on the main buttons: 16px on desktop, 12px on small high-density screens, both whole multiples. */
 .btn { font-size: 16px; line-height: 24px; min-height: 60px; padding: 0 28px; }
@@ -495,9 +494,9 @@ h1 { font-weight: 300; } h2, .scale h2, .cell h3, .post-list h2 { font-weight: 3
 /* Button icons (the Ace pixel UI set) and the release line under the download label. */
 .btn { gap: 14px; }
 .ico { flex: none; width: 16px; height: 16px; background: currentColor; -webkit-mask: var(--i) center / contain no-repeat; mask: var(--i) center / contain no-repeat; image-rendering: pixelated; }
-.ico-down { --i: url(https://media.acemedia.ninja/plugin-sites/arc/7bc4b4fffa02ea161efd5211/img/ui-down.svg); }
-.ico-ext { --i: url(https://media.acemedia.ninja/plugin-sites/arc/7bc4b4fffa02ea161efd5211/img/ui-up-right.svg); }
-.ico-right { --i: url(https://media.acemedia.ninja/plugin-sites/arc/7bc4b4fffa02ea161efd5211/img/ui-right.svg); }
+.ico-down { --i: url(https://media.acemedia.ninja/plugin-sites/core/8ebddb66f1ff809f6935d320/img/ui-down.svg); }
+.ico-ext { --i: url(https://media.acemedia.ninja/plugin-sites/core/8ebddb66f1ff809f6935d320/img/ui-up-right.svg); }
+.ico-right { --i: url(https://media.acemedia.ninja/plugin-sites/core/8ebddb66f1ff809f6935d320/img/ui-right.svg); }
 .btn:hover .ico-down { animation: nudge .6s steps(3, end) infinite alternate; }
 @keyframes nudge { to { transform: translateY(3px); } }
 .btn-text { display: grid; gap: 2px; text-align: left; }
@@ -523,7 +522,7 @@ h1 { font-weight: 300; } h2, .scale h2, .cell h3, .post-list h2 { font-weight: 3
 @media (prefers-reduced-motion: reduce) { .horizon .limb { stroke-dashoffset: 0; } .horizon .sky { opacity: 1; } }
 
 /* The stamp mark is parked until the chunkier redraw is ready. */
-.mark .arc-mark { display: none; }
+.mark .rig-mark { display: none; }
 
 /* The four diagrams: one height, one pixel scale, each with its own slow loop. */
 .viz { height: auto; display: grid; gap: 12px; align-content: start; margin-bottom: 30px; }
@@ -571,7 +570,7 @@ h1 { font-weight: 300; } h2, .scale h2, .cell h3, .post-list h2 { font-weight: 3
 .chips a:hover { background: var(--blue); color: #fff; }
 @media (max-width: 900px) { .foot-credit { grid-template-columns: 1fr; } }
 
-/* Map connectors: dashed runs along the floor grid that visibly flow towards Redis. */
+/* Map connectors: dashed runs along the floor grid. */
 .map-art svg { min-width: 760px; max-width: 1060px; margin-inline: auto; }
 .map-art .flow { stroke-dasharray: 5 6; opacity: .55; animation: march 1.2s steps(11, end) infinite; }
 .map-art .flow.rare { stroke: var(--blue-text); opacity: .8; animation-duration: 2.4s; }
@@ -622,13 +621,13 @@ h2, .scale h2 { font-weight: 400; }
 .scale, .get { padding-top: clamp(40px, 5vw, 80px) !important; }
 @media (prefers-reduced-motion: reduce) { .planet .limb { stroke-dashoffset: 0; } .planet .star { opacity: .6; animation: none !important; } .planet .orbit { transform: translateX(62%); } .planet .ship { top: 32%; } }
 
-/* Lockup, round 3 from the Ace font work: galleon mark, Ace, and "Redis Cache" drawn to the logo's own widths. */
+/* Lockup, round 3 from the Ace font work: galleon mark, Ace, and the product name drawn to the logo's own widths. */
 .mark { --k: calc(28 / 37); gap: 10px; align-items: flex-end; }
 .mark img { height: calc(37px * var(--k)); }
-.mark .arc-mark { display: block; width: calc(37px * var(--k)); height: calc(37px * var(--k)); margin: 0 4px 0 0; color: var(--ink); }
+.mark .rig-mark { display: block; width: calc(37px * var(--k)); height: calc(37px * var(--k)); margin: 0 4px 0 0; color: var(--ink); }
 .mark .wordmark { width: calc(190px * var(--k)); height: calc(45px * var(--k)); margin-bottom: calc(-5px * var(--k)); }
-@media (max-width: 767px) { .mark { --k: calc(20 / 37); gap: 7px; } .mark .arc-mark { display: block; width: calc(37px * var(--k)); height: calc(37px * var(--k)); } .mark .wordmark { width: calc(190px * var(--k)); height: calc(45px * var(--k)); } }
-@media (max-width: 400px) { .mark .arc-mark { display: none; } }
+@media (max-width: 767px) { .mark { --k: calc(20 / 37); gap: 7px; } .mark .rig-mark { display: block; width: calc(37px * var(--k)); height: calc(37px * var(--k)); } .mark .wordmark { width: calc(190px * var(--k)); height: calc(45px * var(--k)); } }
+@media (max-width: 400px) { .mark .rig-mark { display: none; } }
 
 /* The northern sky: real stars around Polaris, turning about the pole as the arc scrolls through view. The planet hides whatever is below the horizon. */
 .planet .sky { position: absolute; left: 50%; top: 30%; width: 0; height: 0; transform: rotate(40deg); }
@@ -699,11 +698,11 @@ html, body { overflow-x: clip; }
 .host-cta + .foot { border-top: 1px solid var(--line); }
 
 /* ---- Lockup: variant 8. Stars beside the ark twinkle; the arc under it is a line. */
-.mark .arc-mark { width: calc(41px * var(--k)); height: calc(41px * var(--k)); }
+.mark .rig-mark { width: calc(41px * var(--k)); height: calc(41px * var(--k)); }
 .mark .wordmark { width: calc(189px * var(--k)); height: calc(45px * var(--k)); margin-bottom: calc(-5px * var(--k)); }
-.arc-mark .tw { animation: twinkle 2.4s steps(3, end) infinite alternate; }
-.arc-mark .tw-b { animation-delay: -.9s; } .arc-mark .tw-c { animation-delay: -1.7s; }
-@media (max-width: 767px) { .mark .arc-mark { width: calc(41px * var(--k)); height: calc(41px * var(--k)); } .mark .wordmark { width: calc(189px * var(--k)); height: calc(45px * var(--k)); } }
+.rig-mark .tw { animation: twinkle 2.4s steps(3, end) infinite alternate; }
+.rig-mark .tw-b { animation-delay: -.9s; } .rig-mark .tw-c { animation-delay: -1.7s; }
+@media (max-width: 767px) { .mark .rig-mark { width: calc(41px * var(--k)); height: calc(41px * var(--k)); } .mark .wordmark { width: calc(189px * var(--k)); height: calc(45px * var(--k)); } }
 
 /* ---- Planet arcs: glow and star fields above, darkness below, and a line-work craft with space sails hanging over the limb. */
 :root { --below: color-mix(in srgb, var(--bg) 62%, #000); }
@@ -719,7 +718,7 @@ html, body { overflow-x: clip; }
 @keyframes drift { from { transform: translateY(5px); } to { transform: translateY(-6px); } }
 @keyframes breathe { from { opacity: .55; } to { opacity: 1; } }
 .planet:not(.in) .craft, .planet:not(.in) .craft .sails { animation-play-state: paused; }
-@media (prefers-reduced-motion: reduce) { .planet .craft, .planet .craft .sails, .arc-mark .tw { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .planet .craft, .planet .craft .sails, .rig-mark .tw { animation: none; } }
 
 /* ---- Theme change: a dither ripple that spreads from the click. Solid behind the front, then four thinning dither rings. */
 @property --rr { syntax: "<length>"; inherits: false; initial-value: 0px; }
@@ -772,7 +771,7 @@ html, body { overflow-x: clip; }
 .hero-art .shade { fill-opacity: .5 !important; }
 @media (prefers-reduced-motion: reduce) { .map-art .contour { stroke-dashoffset: 0; } }
 
-/* ---- Arc furniture: monolith spires standing on the limb and a ringed moon above it, inked with hatching. */
+/* ---- Horizon furniture: monolith spires standing on the limb and a ringed moon above it, inked with hatching. */
 .planet .furn { position: absolute; z-index: 1; pointer-events: none; }
 .planet .furn svg { display: block; width: 100%; height: auto; overflow: visible; }
 .planet .furn-spires { left: 13%; top: 66%; width: clamp(120px, 15vw, 250px); transform: translate(-50%, -92%) rotate(-10deg); transform-origin: 50% 100%; }
@@ -1037,7 +1036,7 @@ html, body { overflow-x: clip; }
 
 /* Hue correction for the blend-based ripple (Firefox): over the inverting sheet, a sheet in the accent colour blended by
    hue. Greys have no hue to change; anything coloured comes back to orange. */
-.theme-flip.hue { -webkit-backdrop-filter: none; backdrop-filter: none; background: #f39510; mix-blend-mode: hue; }
+.theme-flip.hue { -webkit-backdrop-filter: none; backdrop-filter: none; background: #ff4fd8; mix-blend-mode: hue; }
 .theme-edge.hue { mix-blend-mode: hue; z-index: 252; }
 
 /* ---- Settling: when the last ripple has covered the screen, the inverted picture cross-fades into the real theme.
@@ -1115,13 +1114,12 @@ html.theme-rippling::view-transition-new(root) { animation: none; opacity: 1; mi
 .hop { display: inline-flex; align-items: center; gap: 9px; flex: none; color: var(--muted); text-decoration: none; margin-bottom: 1px; }
 .hop-track { position: relative; isolation: isolate; display: flex; width: 52px; height: 28px; padding: 2px; background: color-mix(in srgb, var(--ink) 13%, var(--bg)); clip-path: var(--cut); }
 .hop-i { width: 24px; height: 24px; background: currentColor; -webkit-mask: var(--g) center / 12px 12px no-repeat; mask: var(--g) center / 12px 12px no-repeat; image-rendering: pixelated; }
-.hop-arc { --g: url(https://media.acemedia.ninja/plugin-sites/arc/7bc4b4fffa02ea161efd5211/img/hop-arc.svg); color: var(--on-accent); } .hop-crawl { --g: url(https://media.acemedia.ninja/plugin-sites/arc/7bc4b4fffa02ea161efd5211/img/hop-crawl.svg); }
 .hop-knob { position: absolute; z-index: -1; top: 2px; left: 2px; width: 24px; height: 24px; background: var(--accent); clip-path: var(--cut); transition: transform .24s steps(4, end), background-color .24s steps(2, end); }
 .hop-name { color: var(--muted); white-space: nowrap; transition: color .2s; }
 .hop:hover .hop-knob, .hop:focus-visible .hop-knob { transform: translateX(6px); }
 .hop:hover .hop-name, .hop:hover .hop-crawl { color: var(--ink); }
 .hop-out .hop-knob { transform: translateX(24px) !important; background: #b2e33a; }
-.hop-out .hop-arc { color: currentColor; } .hop-out .hop-crawl { color: #141b05; }
+.hop-out .hop-crawl { color: #141b05; }
 .hop-arrive .hop-knob { animation: hop-arrive .48s steps(4, end) .18s both; }
 @keyframes hop-arrive { from { transform: translateX(24px); background: #b2e33a; } to { transform: none; } }
 .hop-cover { position: fixed; inset: 0; z-index: 320; width: 100%; height: 100%; image-rendering: pixelated; pointer-events: none; }
@@ -1129,13 +1127,8 @@ html.hop-in body::after { content: ""; position: fixed; inset: 0; z-index: 320; 
 @media (max-width: 1700px) { .hop-name { display: none; } }
 @media (max-width: 400px) { .hop-track { width: 40px; height: 22px; padding: 1px; } .hop-i { width: 19px; height: 20px; } .hop-knob { top: 1px; left: 1px; width: 19px; height: 20px; } .hop-out .hop-knob { transform: translateX(19px) !important; } }
 @media (prefers-reduced-motion: reduce) { .hop-knob { transition: none; } .hop-arrive .hop-knob { animation: none; } html.hop-in body::after { display: none; } }
-.foot a.hop-link::after { content: ""; display: inline-block; width: 8px; height: 8px; margin-left: 8px; background: var(--accent-text); -webkit-mask: url(https://media.acemedia.ninja/plugin-sites/arc/7bc4b4fffa02ea161efd5211/img/ui-swap.svg) center / contain no-repeat; mask: url(https://media.acemedia.ninja/plugin-sites/arc/7bc4b4fffa02ea161efd5211/img/ui-swap.svg) center / contain no-repeat; image-rendering: pixelated; }
+.foot a.hop-link::after { content: ""; display: inline-block; width: 8px; height: 8px; margin-left: 8px; background: var(--accent-text); -webkit-mask: url(https://media.acemedia.ninja/plugin-sites/core/8ebddb66f1ff809f6935d320/img/ui-swap.svg) center / contain no-repeat; mask: url(https://media.acemedia.ninja/plugin-sites/core/8ebddb66f1ff809f6935d320/img/ui-swap.svg) center / contain no-repeat; image-rendering: pixelated; }
 
-/* ---- Short lockup. The nav logo steps down as the screen narrows so the logo, the switch and the buttons all fit:
-   "Ace Redis Cache", then "Ace Redis" (tools/short_wordmark.py), then on phones the three capitals "ARC" on their own
-   in the site's orange (tools/arc_letters.py). The footer keeps the full name at every size. */
-@media (max-width: 1420px) { .nav .mark .wordmark { width: calc(83px * var(--k)); height: calc(41px * var(--k)); margin-bottom: 0; -webkit-mask-image: url(https://media.acemedia.ninja/plugin-sites/arc/7bc4b4fffa02ea161efd5211/img/redis-pixel.svg); mask-image: url(https://media.acemedia.ninja/plugin-sites/arc/7bc4b4fffa02ea161efd5211/img/redis-pixel.svg); } }
-@media (max-width: 560px) { .nav .mark img { display: none; } .nav .mark .wordmark { width: calc(77px * var(--k)); height: calc(37px * var(--k)); margin-bottom: 0; background: var(--accent); -webkit-mask-image: url(https://media.acemedia.ninja/plugin-sites/arc/7bc4b4fffa02ea161efd5211/img/arc-letters-pixel.svg); mask-image: url(https://media.acemedia.ninja/plugin-sites/arc/7bc4b4fffa02ea161efd5211/img/arc-letters-pixel.svg); } }
 
 /* ---- Response time under the day chart: one column per hour on a 0 to 2 ms scale. Each is a faint stem with a solid
    cap, so it reads as "how long a response took" and the flat row of caps against the swinging bars is the point. */
@@ -1151,12 +1144,12 @@ html.hop-in body::after { content: ""; position: fixed; inset: 0; z-index: 320; 
 .day-ms-head { max-width: none; width: 100%; }
 @media (max-width: 560px) { .nav .mark .wordmark { width: 62px; height: 30px; } }
 /* Between the phone layout and a roomy desktop the centre links are tight: drop the ship and close the gaps. */
-@media (min-width: 1024px) and (max-width: 1220px) { .nav .mark .arc-mark { display: none; } .nav { gap: 14px; } .nav nav { gap: 16px; } .nav-end { gap: 10px; } }
+@media (min-width: 1024px) and (max-width: 1220px) { .nav .mark .rig-mark { display: none; } .nav { gap: 14px; } .nav nav { gap: 16px; } .nav-end { gap: 10px; } }
 @media (min-width: 1024px) and (max-width: 1220px) { .nav { grid-template-columns: auto minmax(0, 1fr) auto; } .nav nav { justify-content: center; font-size: .95rem; } }
 
 /* ---- Buttons as chunky pixel keys: a dark stepped outline, a face with a light strip along the top and a darker one
    along the bottom, and a lip underneath that the face sinks into when pressed. --u is one "pixel" of the button. */
-:root { --btn-line: #0a0b0b; --btn-key-line: #3a2100; }
+:root { --btn-line: #0a0b0b; --btn-key-line: #3a0430; }
 :root[data-theme="light"] { --btn-line: #272b2c; }
 @media (prefers-color-scheme: light) { :root:not([data-theme]) { --btn-line: #272b2c; } }
 .btn { --u: 4px; --d: 8px; --face: var(--accent); --hi: #ffc45c; --lo: #cf7a06; --lip: #9b5800; --line: var(--btn-key-line);
@@ -1273,3 +1266,17 @@ a.suite-tile:hover .suite-g { transform: translateY(-2px); } a.suite-tile:active
 .mark .wordmark { margin-bottom: 0; }
 .brand .hop { margin-bottom: 0; }
 @media (min-width: 561px) and (max-width: 1420px) { .nav .mark .wordmark { transform: translateY(calc(-2.25px * var(--k))); } }
+
+/* ---- Ace Rig ---- */
+.mark { --k: 1; gap: 11px; }
+.mark .rig-mark, .foot .mark .rig-mark { display: block; width: 36px; height: 36px; margin: 0; color: var(--ink); flex: none; }
+.mark .wordmark, .nav .mark .wordmark { display: block; width: 91px; height: 36px; margin: 0; transform: none; background: var(--ink); -webkit-mask-image: url(img/ace-rig-wordmark.svg); mask-image: url(img/ace-rig-wordmark.svg); }
+@media (max-width: 560px) { .mark .rig-mark { width: 30px; height: 30px; } .mark .wordmark, .nav .mark .wordmark { width: 76px; height: 30px; } }
+.status-grid { margin-top: clamp(48px, 7vw, 96px); display: grid; grid-template-columns: repeat(3, 1fr); gap: 40px clamp(28px, 4vw, 64px); }
+.status-grid .px { color: var(--accent-text); margin-bottom: 18px; }
+.status-grid h3 { font-size: clamp(1.4rem, 2vw, 1.9rem); font-weight: 400; letter-spacing: -.03em; }
+.status-grid li { padding-block: 14px; border-top: 1px solid var(--line); color: var(--muted); }
+.status-grid ul { list-style: none; margin: 22px 0 0; padding: 0; }
+.build { margin-top: 26px; padding: 20px 22px; background: var(--bg-2); font: 400 .92rem/1.8 var(--mono); overflow-x: auto; }
+.crew.one { grid-template-columns: minmax(0, 720px); }
+@media (max-width: 1023px) { .status-grid { grid-template-columns: 1fr; } }

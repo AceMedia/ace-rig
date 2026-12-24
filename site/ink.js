@@ -2,7 +2,7 @@
 // Each box is three faces (left, right, top). This adds what a pen would: a heavy outer contour, directional
 // hatching on the face in shadow, stipple gathering towards the ground on the lit side, and a little machinery
 // drawn in the face's own perspective. Everything is deterministic, and each box costs three extra paths.
-window.arcInk = function arcInk(svg, roleOf, float) {
+window.rigInk = function rigInk(svg, roleOf, float) {
   const NS = 'http://www.w3.org/2000/svg';
   const points = d => (d.match(/-?[\d.]+ -?[\d.]+/g) || []).map(s => s.split(' ').map(Number));
   const f = n => n.toFixed(1);
@@ -24,21 +24,16 @@ window.arcInk = function arcInk(svg, roleOf, float) {
     return lo.slice(0, -1).concat(up.slice(0, -1)); };
   // Small pieces of machinery per kind of object, all drawn through `at` so they sit in perspective.
   const detail = {
-    redis: (L, R) => { let d = ''; for (let i = 0; i < 6; i++) d += rect(L, .08 + i * .15, .28, .18 + i * .15, .72); return d + seg(at(R, .1, .5), at(R, .9, .5)); },
-    web: (L, R) => { let d = ''; for (let i = 0; i < 4; i++) d += seg(at(L, .14, .66 + i * .07), at(L, .5, .66 + i * .07)); return d + rect(L, .62, .1, .86, .46) + seg(at(L, .14, .2), at(L, .5, .2)); },
-    wp: (L, R, T) => { let d = rect(L, .08, .08, .92, .44) + seg(at(L, .08, .26), at(L, .92, .26)); for (let i = 0; i < 7; i++) d += seg(at(L, .12 + i * .06, .62), at(L, .12 + i * .06, .86));
-      d += rect(L, .64, .58, .88, .9) + rect(T, .2, .2, .8, .8) + seg(at(T, .5, .2), at(T, .5, .8)); return d; },
-    gate: (L, R, T, flip) => { let d = ''; const big = len(L[0], L[1]) > len(R[0], R[1]) ? L : R; for (let r = 1; r < 6; r++) { d += seg(at(big, .06, r / 6), at(big, .94, r / 6)); for (let c = 1; c < 5; c++) d += seg(at(big, (c + (r % 2) * .5) / 5.5, (r - 1) / 6), at(big, (c + (r % 2) * .5) / 5.5, r / 6)); } // (The cobweb is added separately below so it can be spun after everything else.)
-      return d; },
-    edge: (L, R, T) => rect(T, .14, .14, .86, .86) + rect(T, .3, .3, .7, .7) + seg(at(T, .5, .14), at(T, .5, .3)) + seg(at(T, .5, .7), at(T, .5, .86)),
-    db: (L, R) => { let d = ''; for (let i = 1; i < 4; i++) d += seg(at(L, 0, i / 4), at(L, 1, i / 4)) + seg(at(R, 0, i / 4), at(R, 1, i / 4)); return d; },
+    memory: (L, R) => { let d = ''; for (let i = 0; i < 5; i++) d += rect(L, .07 + i * .18, .3, .2 + i * .18, .78); return d + seg(at(L, .06, .12), at(L, .94, .12)); },
+    chip: (L, R, T) => rect(T, .14, .14, .86, .86),
+    card: (L) => { let d = ''; for (let i = 0; i < 9; i++) d += seg(at(L, .08 + i * .1, .25), at(L, .08 + i * .1, .75)); return d; },
+    drive: (L, R) => seg(at(L, .1, .5), at(L, .62, .5)) + rect(L, .78, .3, .9, .7),
+    tower: (L, R, T) => { let d = seg(at(L, .06, .1), at(L, .94, .1)) + rect(T, .14, .2, .86, .8); for (let i = 0; i < 6; i++) d += seg(at(T, .24 + i * .1, .28), at(T, .24 + i * .1, .72)); return d; },
+    hub: (L, R) => { let d = ''; for (let i = 0; i < 6; i++) d += rect(L, .08 + i * .15, .28, .18 + i * .15, .72); return d + seg(at(R, .1, .5), at(R, .9, .5)); },
+    screen: (L) => rect(L, .05, .08, .95, .92),
+    windows: (L, R, T) => rect(T, .16, .16, .84, .84),
+    linux: (L) => seg(at(L, .22, .66), at(L, .4, .5)) + seg(at(L, .4, .5), at(L, .22, .34)) + seg(at(L, .5, .34), at(L, .76, .34)),
   };
-  // A cobweb for the top corner of a wall: comic-book style, heavy spokes, threads that sag between them, a few broken ends.
-  const cobweb = (big, flip) => { const cu = flip ? 1 : 0, sx = flip ? -1 : 1, spokes = [0, .25, .5, .75, 1].map(q => [Math.cos(q * Math.PI / 2), Math.sin(q * Math.PI / 2)]);
-    const wp = (r, s) => at(big, cu + sx * r * s[0] * .7, 1 - r * s[1] * .56); let d = '';
-    spokes.forEach((s, n) => { d += seg(wp(0, s), wp(n % 2 ? .82 : 1, s)); });
-    [.3, .52, .74, .94].forEach((r, ring) => { for (let n = 0; n < 4; n++) { if (ring === 3 && n === 1) continue; const a = wp(r, spokes[n]), b = wp(r, spokes[n + 1]), m = wp(r * .84, [(spokes[n][0] + spokes[n + 1][0]) / 2, (spokes[n][1] + spokes[n + 1][1]) / 2]); d += seg(a, m) + seg(m, b); } });
-    const tip = wp(.6, spokes[2]), drop = [tip[0], tip[1] + 14]; return d + seg(tip, drop) + `M${f(drop[0] - 2)} ${f(drop[1])}h4v4h-4z`; };
   const add = (parent, after, d, cls, extra = {}) => { if (!d) return after; const p = document.createElementNS(NS, 'path'); p.setAttribute('d', d); p.setAttribute('class', cls); p.setAttribute('pathLength', '1'); for (const k in extra) p.setAttribute(k, extra[k]); after.after(p); return p; };
 
   let seed = 7;
@@ -54,11 +49,10 @@ window.arcInk = function arcInk(svg, roleOf, float) {
       if (!thin) {
         // The right face is away from the light: hatch it. The lowest slab of a stack goes fully dark.
         // In the map the lowest slab of the stack goes fully dark; in the hero every slab is hatched alike.
-        if (role === 'redis' && i === 0 && !asleep && !float) { r.setAttribute('fill', 'currentColor'); r.setAttribute('class', (r.getAttribute('class') || '') + ' shade'); }
+        if (role === 'hub' && i === 0 && !asleep && !float) { r.setAttribute('fill', 'currentColor'); r.setAttribute('class', (r.getAttribute('class') || '') + ' shade'); }
         else tail = add(parent, tail, hatch(R, asleep ? 9 : 5.5), 'hatch');
         tail = add(parent, tail, stipple(L, seed += 13), 'stipple');
-        if (detail[role] && (last || role === 'redis' || role === 'db')) tail = add(parent, tail, detail[role](L, R, T, !float), 'detail');
-        if (role === 'gate') tail = add(parent, tail, cobweb(len(L[0], L[1]) > len(R[0], R[1]) ? L : R, !float), 'web');
+        if (detail[role] && (last || role === 'hub' || role === 'memory' || role === 'card' || role === 'windows')) tail = add(parent, tail, detail[role](L, R, T, !float), 'detail');
       }
       const edge = add(parent, tail, 'M' + hull([...L, ...R, ...T]).map(p => `${f(p[0])} ${f(p[1])}`).join('L') + 'Z', 'contour' + (asleep ? ' asleep' : ''), { pathLength: '1' });
       // Everything belonging to this box goes into its own group, so stacked slabs can drift separately.
