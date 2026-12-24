@@ -1,6 +1,0 @@
-/* One font-relative scale for opt-in standalone Controls groups. */
-.ace-controls{font-size:calc(1em * var(--ace-control-scale,1))}
-:root .ace-controls .btn:has(>.btn-text){font-size:1em;--u:calc(3em / 16);--d:calc(12em / 16);--arc-face-h:calc(52em / 16);--arc-shift:calc(24em / 16);--arc-hover:calc(4em / 16);min-height:max(24px,var(--arc-face-h));padding-inline:calc(25em / 16);gap:calc(10em / 16);margin:var(--u) var(--u) calc(var(--d) + var(--u))}
-:root .ace-controls .btn.btn-small:has(>.btn-text){font-size:.9em;--u:calc(2em / 14.4);--d:calc(8em / 14.4);--arc-face-h:calc(40em / 14.4);--arc-shift:calc(19em / 14.4);--arc-hover:calc(3em / 14.4);padding-inline:calc(18em / 14.4);gap:calc(8em / 14.4)}
-:root .ace-controls .nav .theme-toggle.btn.arc-theme-circle{width:max(24px,var(--arc-face-h));height:max(24px,var(--arc-face-h));min-width:0;min-height:0;padding:0}
-@media(max-width:767px){:root .ace-controls .btn:not(.btn-small):has(>.btn-text){--d:calc(8em / 16);--arc-shift:calc(21em / 16)}}

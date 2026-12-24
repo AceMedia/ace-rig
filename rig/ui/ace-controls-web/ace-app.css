@@ -1,0 +1,110 @@
+/* Ace Controls for Tauri and Electron apps: app chrome that sits on top of vendor/buttons.css.
+   Load it after buttons.css. Everything here is optional. */
+
+/* An app is not a document: no text selection or caret on the chrome. */
+.ace-app,
+.ace-app body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  -webkit-user-select: none;
+  user-select: none;
+  cursor: default;
+}
+.ace-app input,
+.ace-app textarea,
+.ace-app [contenteditable],
+.ace-app .ace-selectable {
+  -webkit-user-select: text;
+  user-select: text;
+  cursor: auto;
+}
+
+/* A title bar for frameless windows. In Electron the bar drags the window as it is.
+   In Tauri also add data-tauri-drag-region to the bar and to its title. */
+.ace-titlebar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 48px;
+  padding: 0 6px 0 14px;
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+.ace-titlebar .btn,
+.ace-titlebar a,
+.ace-titlebar input,
+.ace-titlebar select {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+.ace-titlebar-title {
+  flex: 1;
+  overflow: hidden;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+/* No focus outline on keys: an app's keys are pressed, not tabbed to. Add class="ace-show-focus"
+   to <html> to bring the outlines back for keyboard users. */
+html:not(.ace-show-focus) .btn:focus-visible {
+  outline: none;
+}
+
+/* A tight cassette: neighbouring keys sit one rim width apart, the same as the outer rim.
+   Add class="ace-tight" to an ace-cassette. */
+.ace-cassette.ace-tight > .cassette-aperture {
+  gap: var(--cassette-rim);
+}
+
+/* Window keys (minimise, maximise, close): a tight cassette at reduced depth.
+   <div class="ace-cassette ace-window-keys"><div class="cassette-aperture"> three small keys */
+.ace-cassette.ace-window-keys {
+  --ace-cassette-depth: 0.3;
+  margin: 0;
+  flex: none;
+}
+.ace-cassette.ace-window-keys > .cassette-aperture {
+  gap: var(--cassette-rim);
+}
+.ace-cassette.ace-window-keys > .cassette-aperture > .btn {
+  padding-inline: 12px;
+}
+
+/* Round keys live in an element with class="nav". Their rims overhang, so space them. */
+.nav:has(> .arc-theme-circle) {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px;
+}
+
+/* Pixel glyphs for round keys and window buttons, drawn in the key's own ink.
+   Set by data-glyph on a key: <button data-ace="round" data-glyph="close">. */
+.ace-glyph {
+  display: inline-block;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  background: currentColor;
+  -webkit-mask: var(--ace-glyph) center / contain no-repeat;
+  mask: var(--ace-glyph) center / contain no-repeat;
+  image-rendering: pixelated;
+}
+.ace-glyph[data-glyph="close"] { --ace-glyph: url(glyphs/close.svg); }
+.ace-glyph[data-glyph="minimize"] { --ace-glyph: url(glyphs/minimize.svg); }
+.ace-glyph[data-glyph="maximize"] { --ace-glyph: url(glyphs/maximize.svg); }
+.ace-glyph[data-glyph="restore"] { --ace-glyph: url(glyphs/restore.svg); }
+.ace-glyph[data-glyph="plus"] { --ace-glyph: url(glyphs/plus.svg); }
+.ace-glyph[data-glyph="minus"] { --ace-glyph: url(glyphs/minus.svg); }
+.ace-glyph[data-glyph="help"] { --ace-glyph: url(glyphs/question.svg); }
+.ace-glyph[data-glyph="check"] { --ace-glyph: url(glyphs/check.svg); }
+.ace-glyph[data-glyph="play"] { --ace-glyph: url(glyphs/play.svg); }
+.ace-glyph[data-glyph="pause"] { --ace-glyph: url(glyphs/pause.svg); }
+.ace-glyph[data-glyph="stop"] { --ace-glyph: url(glyphs/stop.svg); }
+.ace-glyph[data-glyph="previous"] { --ace-glyph: url(glyphs/previous.svg); }
+.ace-glyph[data-glyph="next"] { --ace-glyph: url(glyphs/next.svg); }
+.ace-glyph[data-glyph="menu"] { --ace-glyph: url(glyphs/menu.svg); }
+.ace-glyph[data-glyph="refresh"] { --ace-glyph: url(glyphs/refresh.svg); }
+.ace-glyph[data-glyph="power"] { --ace-glyph: url(glyphs/power.svg); }

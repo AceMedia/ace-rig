@@ -46,7 +46,7 @@ To try the game watch without touching WSL, set `ACE_RIG_TEST_GAME` to a harmles
 - `src-tauri/src/win.rs`: hardware details and power plans.
 - `src-tauri/src/perf.rs`: GPU load and memory, and CPU time of the WSL virtual machine, from Windows performance counters (its process is protected, so a process handle cannot read it).
 - `src-tauri/src/icons.rs`: tray glyph frames and chart icons, drawn in code.
-- `ui/`: the window and popup. `ui/vendor/ace-controls` is the published Ace Controls CSS; `ui/vendor/fonts` are Bricolage Grotesque and Press Start 2P from the Kit sites.
+- `ui/`: the window and popup. `ui/ace-controls-web` is the Ace Controls app kit (the site's own controls package, unmodified, plus `ace-app.css` and `ace-app.js`); buttons and form controls are native elements marked `data-ace`; `ui/vendor/fonts` are Bricolage Grotesque and Press Start 2P from the Kit sites.
 - Settings: `%LOCALAPPDATA%\AceRig\settings.json`. Hooks are read from the existing `%LOCALAPPDATA%\AceWSL\config.json`.
 
 ## Artwork

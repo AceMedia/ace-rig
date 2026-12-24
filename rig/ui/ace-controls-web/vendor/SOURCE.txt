@@ -1,0 +1,21 @@
+The files here are unmodified Ace Controls web packages, release
+846c3143be4ec73bd2509f47 (14 December 2026), from
+https://controls.acemedia.ninja/assets/packages/846c3143be4ec73bd2509f47/
+
+Load one feature set per page:
+  buttons.css + buttons.js     keys, round keys and cassettes
+  controls.css + controls.js   the above plus inputs, switches, selects, ranges, progress and meters
+  games.css + games.js         keys plus the on-screen game controller and mechanical keyboard
+Optional with any of them:
+  shapes.css                   the eight key profiles ([data-ace-shapes] .btn.shape-key[data-shape])
+  effects.css + effects.js     [data-ace-depth-effects] and [data-positional-light]
+
+sha256 buttons.css   cbd655c800891d018e5d0fcd9ea2369655aae353cc57ff1838bcb0cdc35f1fbc
+sha256 buttons.js    6b7044d483ca85c9585d1d16565595b4e0f59238b998c09926cbc3e119a43397
+sha256 controls.css  371de1d5db338ca6e1443ad743ad2f06683ab28998d69bc584f25835fc2a311f
+sha256 controls.js   d08c8f16de99f3d13cbbb402ea558a867ca3dae7b240ffb23f19f42a26efaec6
+sha256 games.css     7514a024187747247e446a8065c7649c51df0c604cb4cf429d001d9e940904c3
+sha256 games.js      c91acae7e38880a1d2921401d193b329fc7cf640ba4e42c31dd206ef3be51d28
+sha256 shapes.css    442f367caebf104e0b9c50ee99e919945014b9aefe1ed416d9d4c9798f4e3f63
+sha256 effects.css   99d43127399ff201050b96a1db4e4ce5129060e9ceb1ea2db580130331114eaa
+sha256 effects.js    ec9143409ac6dd648294ab6dcd2e984a5ea2d95f66eb23fd4b78f07471449618

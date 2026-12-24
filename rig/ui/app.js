@@ -107,8 +107,8 @@ const pages = {
     const cores = snap?.cores || 4;
     const mem = Math.round(snap?.limit_mem_gb || Math.max(1, totalGb / 2));
     const cpu = snap?.limit_cpus || cores;
-    const memIn = el('input', { type: 'range', min: 1, max: Math.max(2, totalGb - 2), value: Math.min(mem, totalGb - 2), 'aria-label': 'Memory limit in GB' });
-    const cpuIn = el('input', { type: 'range', min: 1, max: cores, value: Math.min(cpu, cores), 'aria-label': 'Processor limit' });
+    const memIn = el('input', { type: 'range', 'data-ace': true, min: 1, max: Math.max(2, totalGb - 2), value: Math.min(mem, totalGb - 2), 'aria-label': 'Memory limit in GB' });
+    const cpuIn = el('input', { type: 'range', 'data-ace': true, min: 1, max: cores, value: Math.min(cpu, cores), 'aria-label': 'Processor limit' });
     const memOut = el('b'), cpuOut = el('b');
     const show = () => { memOut.textContent = memIn.value + ' GB'; cpuOut.textContent = cpuIn.value + ' threads'; };
     memIn.oninput = cpuIn.oninput = show; show();
@@ -153,11 +153,11 @@ const pages = {
       let input;
       if (it.type === 'bool' || it.type === 'select') {
         const opts = it.type === 'bool' ? ['true', 'false'] : it.options;
-        input = el('select', { 'aria-label': it.label }, el('option', { value: '' }, `Default (${it.def})`), opts.map((o) => el('option', { value: o }, o)));
+        input = el('select', { 'data-ace': true, 'aria-label': it.label }, el('option', { value: '' }, `Default (${it.def})`), opts.map((o) => el('option', { value: o }, o)));
         input.value = opts.find((o) => o.toLowerCase() === was.toLowerCase()) ?? '';
         if (was && input.value === '') { input.append(el('option', { value: was }, was)); input.value = was; }
       } else {
-        input = el('input', { type: 'text', value: was, placeholder: it.def ? 'Default: ' + it.def : 'Not set', 'aria-label': it.label, spellcheck: 'false' });
+        input = el('input', { type: 'text', 'data-ace': true, value: was, placeholder: it.def ? 'Default: ' + it.def : 'Not set', 'aria-label': it.label, spellcheck: 'false' });
       }
       input.oninput = input.onchange = () => {
         const v = input.value.trim();
@@ -182,13 +182,13 @@ const pages = {
     const s = settings;
     const save = () => act(invoke('save_settings', { settings: s }));
     const sw = (prop, label, help) => {
-      const input = el('input', { type: 'checkbox', role: 'switch', 'aria-label': label });
+      const input = el('input', { type: 'checkbox', 'data-ace': 'switch', role: 'switch', 'aria-label': label });
       input.checked = !!s[prop];
       input.onchange = () => { s[prop] = input.checked; save(); };
-      return el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, label), el('div', { class: 'help' }, help)), el('label', { class: 'switch' }, input));
+      return el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, label), el('div', { class: 'help' }, help)), el('label', {}, input));
     };
     const sel = (prop, label, help, opts, num) => {
-      const input = el('select', { 'aria-label': label }, opts.map(([v, t]) => el('option', { value: v }, t)));
+      const input = el('select', { 'data-ace': true, 'aria-label': label }, opts.map(([v, t]) => el('option', { value: v }, t)));
       input.value = String(s[prop]);
       input.onchange = () => { s[prop] = num ? Number(input.value) : input.value; save(); if (prop === 'theme') applyTheme(s.theme); };
       return el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, label), el('div', { class: 'help' }, help)), input);
@@ -313,7 +313,6 @@ async function go(name) {
 }
 
 (async function init() {
-  upgradeKeys();
   $('#brand').append(wordmark());
   $('#win-min').onclick = () => win.minimize();
   $('#win-max').onclick = () => win.toggleMaximize();
