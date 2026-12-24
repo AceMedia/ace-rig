@@ -1,0 +1,511 @@
+//! What Ace Rig and the library say to each other: one block of shared memory per load.
+//!
+//! The block has a name nobody can guess (it holds a random number), only this user may open
+//! it, and each side checks what it reads. Every field is an atomic, so a torn or hostile
+//! value can be wrong but never undefined behaviour.
+
+use crate::geom::{Rect, MAX_THICKNESS, MIN_THICKNESS};
+use std::sync::atomic::{AtomicI32, AtomicU16, AtomicU32, AtomicU64, Ordering::*};
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Security::Authorization::*;
+use windows_sys::Win32::Security::*;
+use windows_sys::Win32::System::Memory::*;
+use windows_sys::Win32::System::Threading::*;
+use windows_sys::Win32::UI::WindowsAndMessaging::RegisterWindowMessageW;
+
+pub const MAGIC: u32 = u32::from_le_bytes(*b"AceT");
+/// Raise this whenever `Shared` or the meaning of a field changes.
+pub const VERSION: u32 = 1;
+
+/// The class of the real taskbar. Anything of this class counts as live.
+pub const LIVE_CLASS: &str = "Shell_TrayWnd";
+/// Set only when the owner agreed to use the real taskbar.
+pub const FLAG_LIVE: u32 = 1;
+
+pub const STATE_NEW: u32 = 0;
+pub const STATE_ON: u32 = 1;
+pub const STATE_OFF: u32 = 2;
+/// Refused before anything was changed.
+pub const STATE_REFUSED: u32 = 3;
+/// Something went wrong while running. It is taking itself out.
+pub const STATE_FAULT: u32 = 4;
+
+/// What the library can do on this taskbar, found out after loading.
+pub const CAP_THICKNESS: u32 = 1;
+pub const CAP_MENU: u32 = 2;
+pub const CAP_ALIGN: u32 = 4;
+pub const CAP_DOCK: u32 = 8;
+/// The search for the taskbar's XAML has ended, so the flags above are final.
+pub const CAP_KNOWN: u32 = 16;
+
+pub const EV_RESIZED: u32 = 1;
+pub const EV_MENU: u32 = 2;
+
+const EVENTS: usize = 64;
+const CONFIG: usize = 9;
+const REASON: usize = 200;
+const CLASS: usize = 64;
+const DIR: usize = 400;
+
+/// Files looked for in the state folder. Either one keeps the library out, and takes it out
+/// within a second. The second name is what Explorer makes when it hides file extensions.
+pub const OFF_FILES: [&str; 2] = ["OFF", "OFF.txt"];
+
+#[repr(C)]
+pub struct Shared {
+    magic: AtomicU32,
+    version: AtomicU32,
+    size: AtomicU32,
+    pub flags: AtomicU32,
+    nonce: AtomicU64,
+    owner_pid: AtomicU32,
+    target_pid: AtomicU32,
+    window: AtomicU32,
+    /// Stand-in only: its pretend screen and work area.
+    screen: [AtomicI32; 4],
+    work: [AtomicI32; 4],
+    class: [AtomicU16; CLASS],
+    dir: [AtomicU16; DIR],
+
+    config_turn: AtomicU32,
+    config: [AtomicU32; CONFIG],
+    /// See `control::Session::hold_hidden`.
+    pub hold: AtomicU32,
+
+    pub state: AtomicU32,
+    /// 1 once everything was put back and no window of the taskbar leads to the library.
+    pub out: AtomicU32,
+    pub caps: AtomicU32,
+    /// Counts up from the taskbar's own thread, so it stops when that thread hangs.
+    pub beat: AtomicU32,
+    pub native: AtomicU32,
+    reason: [AtomicU16; REASON],
+    sent: AtomicU32,
+    events: [[AtomicU32; 4]; EVENTS],
+}
+
+/// The configuration as numbers, in the shape both sides check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Config {
+    /// 0 keeps Windows' own.
+    pub thickness: u32,
+    /// 0 start, 1 centre, 2 end, 3 wherever Windows puts them.
+    pub align: u32,
+    pub dock: bool,
+    pub gap: u32,
+    pub radius: u32,
+    pub magnify: u32,
+    pub opacity: Option<u32>,
+    pub drag: bool,
+    pub menu: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config { thickness: 0, align: 3, dock: false, gap: 8, radius: 16, magnify: 100, opacity: None, drag: true, menu: true }
+    }
+}
+
+impl Config {
+    /// Brings every value into the range the library accepts.
+    pub fn tidy(mut self) -> Self {
+        if self.thickness != 0 {
+            self.thickness = self.thickness.clamp(MIN_THICKNESS, MAX_THICKNESS);
+        }
+        self.align = self.align.min(3);
+        self.gap = self.gap.min(100);
+        self.radius = self.radius.min(200);
+        self.magnify = self.magnify.clamp(100, 200);
+        self.opacity = self.opacity.map(|o| o.min(100));
+        self
+    }
+
+    fn pack(self) -> [u32; CONFIG] {
+        [
+            self.thickness,
+            self.align,
+            self.dock as u32,
+            self.gap,
+            self.radius,
+            self.magnify,
+            self.opacity.unwrap_or(u32::MAX),
+            self.drag as u32,
+            self.menu as u32,
+        ]
+    }
+
+    /// None when any value is out of range: the receiver then keeps what it had.
+    fn unpack(v: [u32; CONFIG]) -> Option<Self> {
+        let flag = |n: u32| (n <= 1).then_some(n == 1);
+        let c = Config {
+            thickness: v[0],
+            align: v[1],
+            dock: flag(v[2])?,
+            gap: v[3],
+            radius: v[4],
+            magnify: v[5],
+            opacity: (v[6] != u32::MAX).then_some(v[6]),
+            drag: flag(v[7])?,
+            menu: flag(v[8])?,
+        };
+        (c == c.tidy()).then_some(c)
+    }
+}
+
+fn put(to: &[AtomicU16], s: &str) {
+    let mut n = 0;
+    for u in s.encode_utf16().take(to.len() - 1) {
+        to[n].store(u, Relaxed);
+        n += 1;
+    }
+    to[n].store(0, Release);
+}
+
+fn get(from: &[AtomicU16]) -> String {
+    let v: Vec<u16> = from.iter().map(|a| a.load(Relaxed)).take_while(|&u| u != 0).collect();
+    String::from_utf16_lossy(&v)
+}
+
+fn put_rect(to: &[AtomicI32; 4], r: Rect) {
+    for (a, v) in to.iter().zip([r.l, r.t, r.r, r.b]) {
+        a.store(v, Relaxed);
+    }
+}
+
+fn get_rect(from: &[AtomicI32; 4]) -> Rect {
+    let v = |i: usize| from[i].load(Relaxed);
+    Rect::new(v(0), v(1), v(2), v(3))
+}
+
+impl Shared {
+    /// Makes the block unusable, for a load that was given up.
+    pub fn cancel(&self) {
+        self.magic.store(0, Release);
+    }
+    pub fn live(&self) -> bool {
+        self.flags.load(Relaxed) & FLAG_LIVE != 0
+    }
+    pub fn owner_pid(&self) -> u32 {
+        self.owner_pid.load(Relaxed)
+    }
+    pub fn class(&self) -> String {
+        get(&self.class)
+    }
+    pub fn dir(&self) -> String {
+        get(&self.dir)
+    }
+    pub fn screen(&self) -> Rect {
+        get_rect(&self.screen)
+    }
+    pub fn work(&self) -> Rect {
+        get_rect(&self.work)
+    }
+    pub fn set_work(&self, r: Rect) {
+        put_rect(&self.work, r);
+    }
+    pub fn reason(&self) -> String {
+        get(&self.reason)
+    }
+
+    pub fn set_state(&self, state: u32, reason: &str) {
+        put(&self.reason, reason);
+        self.state.store(state, Release);
+    }
+
+    pub fn write_config(&self, c: Config) {
+        self.config_turn.fetch_add(1, AcqRel); // odd: being written
+        for (a, v) in self.config.iter().zip(c.tidy().pack()) {
+            a.store(v, SeqCst);
+        }
+        self.config_turn.fetch_add(1, AcqRel);
+    }
+
+    pub fn read_config(&self) -> Option<Config> {
+        for _ in 0..100 {
+            let before = self.config_turn.load(SeqCst);
+            let v = std::array::from_fn(|i| self.config[i].load(SeqCst));
+            if before & 1 == 0 && before == self.config_turn.load(SeqCst) {
+                return Config::unpack(v);
+            }
+            std::hint::spin_loop();
+        }
+        None
+    }
+
+    /// Library side. Only its one window thread sends.
+    pub fn send(&self, kind: u32, a: u32, b: u32) {
+        let n = self.sent.load(Relaxed);
+        let slot = &self.events[n as usize % EVENTS];
+        for (s, v) in slot.iter().zip([kind, a, b, n]) {
+            s.store(v, Relaxed);
+        }
+        self.sent.store(n.wrapping_add(1), Release);
+    }
+
+    /// Ace Rig's side: what was sent since `seen`. The oldest are dropped when it fell behind.
+    pub fn receive(&self, seen: &mut u32) -> Vec<(u32, u32, u32)> {
+        let sent = self.sent.load(Acquire);
+        let waiting = sent.wrapping_sub(*seen).min(EVENTS as u32);
+        let out = (0..waiting)
+            .map(|i| {
+                let slot = &self.events[sent.wrapping_sub(waiting - i) as usize % EVENTS];
+                (slot[0].load(Relaxed), slot[1].load(Relaxed), slot[2].load(Relaxed))
+            })
+            .collect();
+        *seen = sent;
+        out
+    }
+}
+
+pub fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// A closed-on-drop kernel handle.
+pub struct Handle(pub HANDLE);
+unsafe impl Send for Handle {}
+unsafe impl Sync for Handle {}
+impl Drop for Handle {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+}
+
+/// The shared block, mapped into this process.
+pub struct Block {
+    at: *mut Shared,
+    _file: Handle,
+}
+unsafe impl Send for Block {}
+unsafe impl Sync for Block {}
+impl std::ops::Deref for Block {
+    type Target = Shared;
+    fn deref(&self) -> &Shared {
+        unsafe { &*self.at }
+    }
+}
+impl Drop for Block {
+    fn drop(&mut self) {
+        unsafe { UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: self.at.cast() }) };
+    }
+}
+
+fn block_name(pid: u32, nonce: u64) -> Vec<u16> {
+    wide(&format!("Local\\AceRig.Taskbar.{pid}.{nonce:016x}"))
+}
+
+/// The kill switch: setting this event takes the library out of process `pid`, whether or
+/// not Ace Rig is running.
+pub fn stop_event_name(pid: u32) -> String {
+    format!("Local\\AceRig.Taskbar.Stop.{pid}")
+}
+
+/// Gives only this user access. Kept alive while the attributes are used.
+struct OnlyMe {
+    sd: PSECURITY_DESCRIPTOR,
+}
+impl OnlyMe {
+    fn new() -> Result<Self, String> {
+        unsafe {
+            let mut token = std::ptr::null_mut();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+                return Err(last("OpenProcessToken"));
+            }
+            let token = Handle(token);
+            let mut buf = [0u64; 32];
+            let mut n = 0;
+            if GetTokenInformation(token.0, TokenUser, buf.as_mut_ptr().cast(), 256, &mut n) == 0 {
+                return Err(last("GetTokenInformation"));
+            }
+            let user = &*(buf.as_ptr() as *const TOKEN_USER);
+            let mut sid = std::ptr::null_mut();
+            if ConvertSidToStringSidW(user.User.Sid, &mut sid) == 0 {
+                return Err(last("ConvertSidToStringSid"));
+            }
+            let len = (0..).take_while(|&i| *sid.add(i) != 0).count();
+            let text = String::from_utf16_lossy(std::slice::from_raw_parts(sid, len));
+            LocalFree(sid.cast());
+            let mut sd = std::ptr::null_mut();
+            let rule = wide(&format!("D:P(A;;GA;;;{text})"));
+            if ConvertStringSecurityDescriptorToSecurityDescriptorW(rule.as_ptr(), SDDL_REVISION_1, &mut sd, std::ptr::null_mut()) == 0 {
+                return Err(last("security descriptor"));
+            }
+            Ok(OnlyMe { sd })
+        }
+    }
+    fn attributes(&self) -> SECURITY_ATTRIBUTES {
+        SECURITY_ATTRIBUTES { nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: self.sd, bInheritHandle: 0 }
+    }
+}
+impl Drop for OnlyMe {
+    fn drop(&mut self) {
+        unsafe { LocalFree(self.sd) };
+    }
+}
+
+pub fn last(what: &str) -> String {
+    format!("{what} failed (error {})", unsafe { GetLastError() })
+}
+
+/// What a new block starts with.
+pub struct Setup<'a> {
+    pub live: bool,
+    pub target_pid: u32,
+    pub window: u32,
+    pub class: &'a str,
+    pub dir: &'a str,
+    pub screen: Rect,
+    pub work: Rect,
+    pub config: Config,
+}
+
+pub fn create(nonce: u64, s: &Setup) -> Result<Block, String> {
+    if s.dir.encode_utf16().count() >= DIR || s.class.encode_utf16().count() >= CLASS {
+        return Err("The state folder's path is too long.".into());
+    }
+    let mine = OnlyMe::new()?;
+    let sa = mine.attributes();
+    let size = std::mem::size_of::<Shared>();
+    unsafe {
+        let file = CreateFileMappingW(INVALID_HANDLE_VALUE, &sa, PAGE_READWRITE, 0, size as u32, block_name(s.target_pid, nonce).as_ptr());
+        let existed = GetLastError() == ERROR_ALREADY_EXISTS;
+        if file.is_null() {
+            return Err(last("CreateFileMapping"));
+        }
+        let file = Handle(file);
+        if existed {
+            return Err("The shared memory's name was already taken.".into());
+        }
+        let at = MapViewOfFile(file.0, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, size).Value as *mut Shared;
+        if at.is_null() {
+            return Err(last("MapViewOfFile"));
+        }
+        let b = Block { at, _file: file };
+        b.version.store(VERSION, Relaxed);
+        b.size.store(size as u32, Relaxed);
+        b.flags.store(if s.live { FLAG_LIVE } else { 0 }, Relaxed);
+        b.nonce.store(nonce, Relaxed);
+        b.owner_pid.store(GetCurrentProcessId(), Relaxed);
+        b.target_pid.store(s.target_pid, Relaxed);
+        b.window.store(s.window, Relaxed);
+        put(&b.class, s.class);
+        put(&b.dir, s.dir);
+        put_rect(&b.screen, s.screen);
+        put_rect(&b.work, s.work);
+        b.write_config(s.config);
+        b.magic.store(MAGIC, Release);
+        Ok(b)
+    }
+}
+
+/// The library's side: opens the block and checks that it was meant for this process and
+/// this window, by this version.
+pub fn open(nonce: u64, window: u32) -> Result<Block, String> {
+    let me = unsafe { GetCurrentProcessId() };
+    let size = std::mem::size_of::<Shared>();
+    unsafe {
+        let file = OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, 0, block_name(me, nonce).as_ptr());
+        if file.is_null() {
+            return Err(last("OpenFileMapping"));
+        }
+        let file = Handle(file);
+        // Fails when the block is smaller than what is asked for.
+        let at = MapViewOfFile(file.0, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, size).Value as *mut Shared;
+        if at.is_null() {
+            return Err(last("MapViewOfFile"));
+        }
+        let b = Block { at, _file: file };
+        let ok = b.magic.load(Acquire) == MAGIC
+            && b.version.load(Relaxed) == VERSION
+            && b.size.load(Relaxed) as usize == size
+            && b.nonce.load(Relaxed) == nonce
+            && b.target_pid.load(Relaxed) == me
+            && b.window.load(Relaxed) == window
+            && b.owner_pid.load(Relaxed) != 0;
+        if ok {
+            Ok(b)
+        } else {
+            Err("The shared memory does not match this library.".into())
+        }
+    }
+}
+
+/// Creates or opens the kill switch of process `pid`.
+pub fn stop_event(pid: u32) -> Result<Handle, String> {
+    let mine = OnlyMe::new()?;
+    let sa = mine.attributes();
+    let h = unsafe { CreateEventW(&sa, 1, 0, wide(&stop_event_name(pid)).as_ptr()) };
+    if h.is_null() {
+        Err(last("CreateEvent"))
+    } else {
+        Ok(Handle(h))
+    }
+}
+
+/// The messages sent to the taskbar window, as registered with Windows.
+#[derive(Clone, Copy)]
+pub struct Messages {
+    pub attach: u32,
+    pub apply: u32,
+    pub tick: u32,
+    pub detach: u32,
+}
+
+impl Messages {
+    pub fn register() -> Self {
+        let m = |s: &str| unsafe { RegisterWindowMessageW(wide(s).as_ptr()) };
+        Messages { attach: m("AceRig.Taskbar.Attach.1"), apply: m("AceRig.Taskbar.Apply.1"), tick: m("AceRig.Taskbar.Tick.1"), detach: m("AceRig.Taskbar.Detach.1") }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn setup(config: Config) -> Setup<'static> {
+        Setup { live: false, target_pid: std::process::id(), window: 7, class: "Test", dir: "C:\\x", screen: Rect::new(0, 0, 10, 10), work: Rect::new(0, 0, 9, 10), config }
+    }
+
+    #[test]
+    fn both_sides_agree() {
+        let cfg = Config { thickness: 80, opacity: Some(40), dock: true, ..Default::default() };
+        let a = create(0x51, &setup(cfg)).unwrap();
+        let b = open(0x51, 7).unwrap();
+        assert_eq!(b.read_config(), Some(cfg));
+        assert_eq!((b.class(), b.dir(), b.live()), ("Test".into(), "C:\\x".into(), false));
+        let mut seen = 0;
+        b.send(EV_RESIZED, 90, 0);
+        b.send(EV_MENU, -5i32 as u32, 6);
+        assert_eq!(a.receive(&mut seen), vec![(EV_RESIZED, 90, 0), (EV_MENU, -5i32 as u32, 6)]);
+        assert!(a.receive(&mut seen).is_empty());
+        for i in 0..100 {
+            b.send(EV_RESIZED, i, 0);
+        }
+        let late = a.receive(&mut seen);
+        assert_eq!((late.len(), late[0].1, late[63].1), (64, 36, 99));
+    }
+
+    #[test]
+    fn refuses_what_does_not_match() {
+        let a = create(0x52, &setup(Config::default())).unwrap();
+        assert!(create(0x52, &setup(Config::default())).is_err(), "the name is taken");
+        assert!(open(0x52, 8).is_err(), "another window");
+        assert!(open(0x53, 7).is_err(), "another number");
+        a.version.store(VERSION + 1, Relaxed);
+        assert!(open(0x52, 7).is_err(), "another version");
+    }
+
+    #[test]
+    fn bad_settings_are_not_accepted() {
+        let good = Config::default().pack();
+        assert!(Config::unpack(good).is_some());
+        for (i, v) in [(0, 5), (0, 9999), (1, 4), (2, 2), (3, 5000), (5, 50), (5, 900), (6, 101), (7, 9)] {
+            let mut bad = good;
+            bad[i] = v;
+            assert_eq!(Config::unpack(bad), None, "field {i} = {v}");
+        }
+        assert_eq!(Config { thickness: 5, magnify: 0, ..Default::default() }.tidy().thickness, MIN_THICKNESS);
+    }
+}

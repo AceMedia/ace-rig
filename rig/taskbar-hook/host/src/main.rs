@@ -1,0 +1,286 @@
+//! A stand-in for the Windows taskbar: a window that behaves like it in the ways that matter
+//! here, far outside the visible desktop. It reads one command per line and answers each
+//! with one line.
+//!
+//! `taskbar-host bar <class> <edge>` is the taskbar.
+//! `taskbar-host owner <class> <pid> <dir> <dll>` plays Ace Rig, so that a test can kill it.
+
+use std::cell::Cell;
+use std::io::{BufRead, Write};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::*};
+use std::sync::mpsc;
+use std::time::Duration;
+use taskbar_hook::control::{Options, Session, Target};
+use taskbar_hook::geom::Rect;
+use taskbar_hook::proto::{wide, Config, Messages};
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::System::LibraryLoader::*;
+use windows_sys::Win32::System::Threading::*;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+/// The pretend screen, small enough for the 16-bit coordinates in mouse messages.
+const SCREEN: Rect = Rect::new(-12000, -9000, -9440, -7560);
+const COMMAND: u32 = WM_APP + 1;
+
+thread_local! {
+    static NATIVE: Cell<Rect> = const { Cell::new(Rect::new(0, 0, 0, 0)) };
+    /// Undoes sizes behind the back of WM_WINDOWPOSCHANGING.
+    static STUBBORN: Cell<bool> = const { Cell::new(false) };
+    /// Refuses moves from outside, as the real one does.
+    static CORRECTING: Cell<bool> = const { Cell::new(true) };
+}
+static BRIDGE: AtomicUsize = AtomicUsize::new(0);
+static DIE_ON: AtomicU32 = AtomicU32::new(0);
+/// Messages that got through to the taskbar itself.
+static RIGHT_CLICKS: AtomicU32 = AtomicU32::new(0);
+static BUTTON_DOWNS: AtomicU32 = AtomicU32::new(0);
+
+type Order = (String, mpsc::Sender<String>);
+
+fn rect_of(w: HWND) -> Rect {
+    let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    unsafe { GetWindowRect(w, &mut r) };
+    Rect::new(r.left, r.top, r.right, r.bottom)
+}
+
+fn show(r: Rect) -> String {
+    format!("{} {} {} {}", r.l - SCREEN.l, r.t - SCREEN.t, r.r - SCREEN.l, r.b - SCREEN.t)
+}
+
+fn go_home(w: HWND, more: u32) {
+    let n = NATIVE.get();
+    unsafe { SetWindowPos(w, std::ptr::null_mut(), n.l, n.t, n.w(), n.h(), SWP_NOZORDER | SWP_NOACTIVATE | more) };
+}
+
+unsafe extern "system" fn tray_proc(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if m != 0 && m == DIE_ON.load(Relaxed) {
+        TerminateProcess(GetCurrentProcess(), 1);
+    }
+    match m {
+        WM_WINDOWPOSCHANGING => {
+            // Whatever is asked, the taskbar answers with its own rectangle.
+            let p = &mut *(lp as *mut WINDOWPOS);
+            let n = NATIVE.get();
+            if p.flags & (SWP_NOSIZE | SWP_NOMOVE) != SWP_NOSIZE | SWP_NOMOVE {
+                (p.x, p.y, p.cx, p.cy) = (n.l, n.t, n.w(), n.h());
+            }
+            return 0;
+        }
+        WM_WINDOWPOSCHANGED => {
+            // It lays its XAML out for the size it believes it has.
+            let n = NATIVE.get();
+            SetWindowPos(BRIDGE.load(Relaxed) as HWND, std::ptr::null_mut(), 0, 0, n.w(), n.h(), SWP_NOZORDER | SWP_NOACTIVATE);
+            if STUBBORN.get() && rect_of(w) != n {
+                go_home(w, SWP_NOSENDCHANGING);
+            }
+            return 0;
+        }
+        WM_TIMER => {
+            if CORRECTING.get() && rect_of(w) != NATIVE.get() {
+                go_home(w, 0);
+            }
+            return 0;
+        }
+        WM_RBUTTONUP | WM_NCRBUTTONUP | WM_CONTEXTMENU => {
+            RIGHT_CLICKS.fetch_add(1, Relaxed);
+            return 0;
+        }
+        WM_LBUTTONDOWN | WM_NCLBUTTONDOWN => {
+            BUTTON_DOWNS.fetch_add(1, Relaxed);
+            return 0;
+        }
+        COMMAND => {
+            let (line, reply) = *Box::from_raw(lp as *mut Order);
+            let _ = reply.send(obey(w, &line));
+            return 0;
+        }
+        WM_DESTROY => PostQuitMessage(0),
+        _ => {}
+    }
+    DefWindowProcW(w, m, wp, lp)
+}
+
+unsafe extern "system" fn plain(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    DefWindowProcW(w, m, wp, lp)
+}
+
+fn pump(until: Option<Duration>) {
+    let begun = std::time::Instant::now();
+    unsafe {
+        let mut m: MSG = std::mem::zeroed();
+        while until.is_none_or(|d| begun.elapsed() < d) {
+            if GetMessageW(&mut m, std::ptr::null_mut(), 0, 0) <= 0 {
+                return;
+            }
+            TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+    }
+}
+
+fn obey(w: HWND, line: &str) -> String {
+    let mut words = line.split_whitespace();
+    let word = words.next().unwrap_or("");
+    let n: Vec<i32> = words.filter_map(|v| v.parse().ok()).collect();
+    let arg = |i: usize| n.get(i).copied().unwrap_or(0);
+    unsafe {
+        match word {
+            "rect" => show(rect_of(w)),
+            "bridge" => {
+                let r = rect_of(BRIDGE.load(Relaxed) as HWND);
+                format!("{} {}", r.w(), r.h())
+            }
+            // Explorer's own moves: whole, and without a size.
+            "home" => {
+                go_home(w, 0);
+                "ok".into()
+            }
+            "home-move" => {
+                go_home(w, SWP_NOSIZE);
+                "ok".into()
+            }
+            // The user docks the taskbar somewhere else, or Windows changes its size.
+            "native" => {
+                NATIVE.set(Rect::new(SCREEN.l + arg(0), SCREEN.t + arg(1), SCREEN.l + arg(2), SCREEN.t + arg(3)));
+                go_home(w, 0);
+                "ok".into()
+            }
+            "stubborn" => {
+                STUBBORN.set(arg(0) == 1);
+                "ok".into()
+            }
+            "correcting" => {
+                CORRECTING.set(arg(0) == 1);
+                "ok".into()
+            }
+            "show" => {
+                ShowWindow(w, if arg(0) == 1 { SW_SHOWNA } else { SW_HIDE });
+                "ok".into()
+            }
+            "hang" => {
+                std::thread::sleep(Duration::from_millis(arg(0) as u64));
+                "ok".into()
+            }
+            // A menu's own message loop, running underneath whatever is on the stack.
+            "modal" => {
+                pump(Some(Duration::from_millis(arg(0) as u64)));
+                "ok".into()
+            }
+            "shift" => {
+                let mut keys = [0u8; 256];
+                GetKeyboardState(keys.as_mut_ptr());
+                keys[VK_SHIFT as usize] = if arg(0) == 1 { 0x80 } else { 0 };
+                SetKeyboardState(keys.as_ptr());
+                "ok".into()
+            }
+            "clicks" => RIGHT_CLICKS.load(Relaxed).to_string(),
+            "downs" => BUTTON_DOWNS.load(Relaxed).to_string(),
+            "handles" => {
+                let mut n = 0;
+                GetProcessHandleCount(GetCurrentProcess(), &mut n);
+                n.to_string()
+            }
+            "loaded" => (!GetModuleHandleW(wide("ace_taskbar_hook.dll").as_ptr()).is_null()).to_string(),
+            "hooked" => {
+                let own = tray_proc as *const () as isize;
+                (GetWindowLongPtrW(w, GWLP_WNDPROC) != own).to_string()
+            }
+            "crash" => {
+                std::ptr::null_mut::<u8>().write_volatile(1);
+                "alive".into()
+            }
+            "exit" => {
+                TerminateProcess(GetCurrentProcess(), arg(0) as u32);
+                String::new()
+            }
+            "close" => {
+                DestroyWindow(w);
+                "ok".into()
+            }
+            _ => "what?".into(),
+        }
+    }
+}
+
+fn class(name: &str, f: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT) {
+    let name = wide(name);
+    unsafe {
+        let mut c: WNDCLASSW = std::mem::zeroed();
+        c.lpfnWndProc = Some(f);
+        c.hInstance = GetModuleHandleW(std::ptr::null());
+        c.lpszClassName = name.as_ptr();
+        assert!(RegisterClassW(&c) != 0);
+    }
+}
+
+fn window(name: &str, parent: HWND, r: Rect) -> HWND {
+    let style = if parent.is_null() { WS_POPUP } else { WS_CHILD | WS_VISIBLE };
+    let ex = if parent.is_null() { WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE } else { 0 };
+    let w = unsafe { CreateWindowExW(ex, wide(name).as_ptr(), std::ptr::null(), style, r.l, r.t, r.w(), r.h(), parent, std::ptr::null_mut(), GetModuleHandleW(std::ptr::null()), std::ptr::null()) };
+    assert!(!w.is_null(), "no window of class {name}");
+    w
+}
+
+fn bar(name: &str, edge: &str) {
+    let s = SCREEN;
+    let native = match edge {
+        "left" => Rect { r: s.l + 48, ..s },
+        "top" => Rect { b: s.t + 48, ..s },
+        "bottom" => Rect { t: s.b - 48, ..s },
+        _ => Rect { l: s.r - 48, ..s },
+    };
+    NATIVE.set(native);
+    class(name, tray_proc);
+    for c in ["Bridge", "Start", "TrayNotifyWnd", "ReBarWindow32", "MSTaskSwWClass", "MSTaskListWClass"] {
+        class(&format!("AceRigTest.{c}"), plain);
+    }
+    let w = window(name, std::ptr::null_mut(), native);
+    let (cx, cy) = (native.w(), native.h());
+    let at = |t: i32, len: i32| if cx < cy { Rect::new(0, t, cx, t + len) } else { Rect::new(t, 0, t + len, cy) };
+    BRIDGE.store(window("AceRigTest.Bridge", w, Rect::new(0, 0, cx, cy)) as usize, Relaxed);
+    window("AceRigTest.Start", w, at(400, 48));
+    window("AceRigTest.TrayNotifyWnd", w, at(1100, 300));
+    let list = window("AceRigTest.ReBarWindow32", w, at(448, 260));
+    let list = window("AceRigTest.MSTaskSwWClass", list, at(0, 260));
+    window("AceRigTest.MSTaskListWClass", list, at(0, 260));
+    unsafe {
+        ShowWindow(w, SW_SHOWNA);
+        SetTimer(w, 1, 300, None);
+    }
+    if std::env::args().any(|a| a == "--die-on-attach") {
+        DIE_ON.store(Messages::register().attach, Relaxed);
+    }
+    let to = w as usize;
+    std::thread::spawn(move || {
+        println!("ready {}", std::process::id());
+        for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+            let (tx, rx) = mpsc::channel();
+            let order: Box<Order> = Box::new((line, tx));
+            // Posted, so that moves it leads to are the window's own, not another thread's.
+            unsafe { PostMessageW(to as HWND, COMMAND, 0, Box::into_raw(order) as LPARAM) };
+            println!("{}", rx.recv().unwrap_or_default());
+            let _ = std::io::stdout().flush();
+        }
+        // The test has ended, one way or another.
+        std::process::exit(0);
+    });
+    pump(None);
+}
+
+fn owner(args: &[String]) {
+    let target = Target::StandIn { class: args[0].clone(), pid: args[1].parse().unwrap(), screen: SCREEN };
+    let opt = Options { dir: args[2].clone().into(), dll: args[3].clone().into(), healthy: Duration::from_millis(300), hang: Duration::from_secs(5) };
+    let s = Session::start(&target, &opt, Config { thickness: 100, ..Default::default() }, |_| {});
+    println!("{}", if s.is_ok() { "loaded" } else { "failed" });
+    let _ = std::io::stdin().lock().lines().next();
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("bar") => bar(&args[1], &args[2]),
+        Some("owner") => owner(&args[1..]),
+        _ => eprintln!("taskbar-host bar <class> <edge> | owner <class> <pid> <dir> <dll>"),
+    }
+}

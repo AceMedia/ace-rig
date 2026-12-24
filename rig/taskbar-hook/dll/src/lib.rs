@@ -1,0 +1,317 @@
+//! The library that is loaded into the taskbar's process.
+//!
+//! Rules it lives by:
+//! - It changes nothing until every check in `start` has passed.
+//! - Every way in from Windows counts itself in `INSIDE` and catches panics.
+//! - A worker thread waits for the kill switch, for Ace Rig's end and for the OFF file. Any
+//!   of them puts the taskbar back, on the taskbar's own thread, and then unloads.
+//! - It is only unloaded when no window leads to it and the taskbar's thread has provably
+//!   left its code. If that cannot be shown, it stays in memory doing nothing.
+
+mod bar;
+mod work;
+
+use bar::Bar;
+use std::ffi::c_void;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU32, Ordering::*};
+use taskbar_hook::proto::{self, Block, Handle, Messages};
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::System::LibraryLoader::*;
+use windows_sys::Win32::System::Threading::*;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+const IDLE: u32 = 0;
+const BUSY: u32 = 1;
+static PHASE: AtomicU32 = AtomicU32::new(IDLE);
+static CORE: AtomicPtr<Core> = AtomicPtr::new(std::ptr::null_mut());
+static INSIDE: AtomicI32 = AtomicI32::new(0);
+static ATTACH: AtomicU32 = AtomicU32::new(0);
+
+/// Counts a call from Windows into this library for as long as it runs.
+struct Inside;
+impl Inside {
+    fn enter() -> Self {
+        INSIDE.fetch_add(1, SeqCst);
+        Inside
+    }
+}
+impl Drop for Inside {
+    fn drop(&mut self) {
+        INSIDE.fetch_sub(1, SeqCst);
+    }
+}
+
+/// One load. Made on the taskbar's thread, freed by the worker once nothing can reach it.
+struct Core {
+    block: Block,
+    stop: Handle,
+    owner: Handle,
+    thread: Handle,
+    nudge: Handle,
+    messages: Messages,
+    tray: usize,
+    /// The taskbar thread has put everything back.
+    clean: AtomicBool,
+    work: work::Wanted,
+    /// Used on the taskbar's thread only, apart from `screen`.
+    bar: Bar,
+}
+unsafe impl Sync for Core {}
+
+impl Core {
+    /// Gives up: says why, and has the worker take everything out.
+    fn fault(&self, why: &str) {
+        if self.block.state.load(Acquire) == proto::STATE_ON {
+            self.block.set_state(proto::STATE_FAULT, why);
+        }
+        self.leave();
+    }
+    fn leave(&self) {
+        unsafe { SetEvent(self.stop.0) };
+    }
+    fn nudge(&self) {
+        unsafe { SetEvent(self.nudge.0) };
+    }
+}
+
+fn core() -> Option<&'static Core> {
+    unsafe { CORE.load(Acquire).as_ref() }
+}
+
+/// Runs `f`; a panic ends the whole load instead of reaching Explorer.
+fn guarded<R>(f: impl FnOnce() -> R) -> Option<R> {
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(r) => Some(r),
+        Err(_) => {
+            if let Some(c) = core() {
+                c.fault("The taskbar part had an internal error.");
+            }
+            None
+        }
+    }
+}
+
+/// The hook procedure. Installed by Ace Rig on the taskbar's thread just long enough to
+/// deliver one message.
+///
+/// # Safety
+/// Called by Windows as a WH_CALLWNDPROC hook.
+#[no_mangle]
+pub unsafe extern "system" fn ace_taskbar_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    let _inside = Inside::enter();
+    if code >= 0 && l != 0 {
+        guarded(|| {
+            let m = &*(l as *const CWPSTRUCT);
+            if ATTACH.load(Relaxed) == 0 {
+                ATTACH.store(Messages::register().attach, Relaxed);
+            }
+            if m.message == ATTACH.load(Relaxed) && m.message != 0 {
+                attach(m.hwnd, m.wParam as u64);
+            }
+        });
+    }
+    CallNextHookEx(std::ptr::null_mut(), code, w, l)
+}
+
+fn attach(window: HWND, nonce: u64) {
+    let Ok(block) = proto::open(nonce, window as usize as u32) else {
+        return;
+    };
+    if PHASE.compare_exchange(IDLE, BUSY, SeqCst, SeqCst).is_err() {
+        block.set_state(proto::STATE_REFUSED, "An earlier copy of the taskbar part is still in Explorer. Try again in a moment.");
+        return;
+    }
+    if let Err((block, why)) = start(window, block) {
+        block.set_state(proto::STATE_REFUSED, &why);
+        PHASE.store(IDLE, SeqCst);
+    }
+}
+
+fn explorer() -> bool {
+    let mut buf = [0u16; 1024];
+    let n = unsafe { GetModuleFileNameW(std::ptr::null_mut(), buf.as_mut_ptr(), 1024) } as usize;
+    String::from_utf16_lossy(&buf[..n.min(1024)]).to_lowercase().ends_with("\\explorer.exe")
+}
+
+fn off_file(dir: &str) -> bool {
+    proto::OFF_FILES.iter().any(|f| std::path::Path::new(dir).join(f).exists())
+}
+
+/// Every reason not to touch this window. None when all is well.
+fn objection(window: HWND, block: &Block) -> Option<&'static str> {
+    let mut pid = 0;
+    let thread = unsafe { GetWindowThreadProcessId(window, &mut pid) };
+    let class = bar::class_of(window);
+    let real = class == proto::LIVE_CLASS;
+    if unsafe { thread != GetCurrentThreadId() || pid != GetCurrentProcessId() } {
+        Some("The message came to the wrong thread.")
+    } else if class != block.class() {
+        Some("The window is not the one that was asked for.")
+    } else if (real || explorer()) && !block.live() {
+        Some("The real taskbar was not allowed.")
+    } else if block.live() && !(real && explorer()) {
+        Some("This is not the Windows taskbar.")
+    } else if off_file(&block.dir()) {
+        Some("The file OFF keeps it off.")
+    } else {
+        None
+    }
+}
+
+fn start(window: HWND, block: Block) -> Result<(), (Block, String)> {
+    if let Some(why) = objection(window, &block) {
+        return Err((block, why.into()));
+    }
+    unsafe {
+        let made = (|| {
+            let owner = Handle(OpenProcess(PROCESS_SYNCHRONIZE, 0, block.owner_pid()));
+            let thread = Handle(OpenThread(THREAD_SYNCHRONIZE, 0, GetCurrentThreadId()));
+            let nudge = Handle(CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()));
+            if owner.0.is_null() || thread.0.is_null() || nudge.0.is_null() {
+                return Err(proto::last("Watching Ace Rig"));
+            }
+            let stop = proto::stop_event(GetCurrentProcessId())?;
+            ResetEvent(stop.0);
+            let config = block.read_config().ok_or("The settings were not understood.")?;
+            let bar = Bar::new(window, &block, config)?;
+            Ok((owner, thread, nudge, stop, bar))
+        })();
+        let (owner, thread, nudge, stop, bar) = match made {
+            Ok(m) => m,
+            Err(e) => return Err((block, e)),
+        };
+
+        // From here the library holds itself in memory.
+        let mut module = std::ptr::null_mut();
+        let here = ace_taskbar_hook as *const () as *const u16;
+        if GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, here, &mut module) == 0 {
+            return Err((block, proto::last("GetModuleHandleEx")));
+        }
+        let core = Box::into_raw(Box::new(Core {
+            block,
+            stop,
+            owner,
+            thread,
+            nudge,
+            messages: Messages::register(),
+            tray: window as usize,
+            clean: AtomicBool::new(false),
+            work: work::Wanted::default(),
+            bar,
+        }));
+        CORE.store(core, Release);
+        // Suspended until the windows are hooked, so that it cannot leave before that.
+        let thread = CreateThread(std::ptr::null(), 0, Some(worker), module, CREATE_SUSPENDED, std::ptr::null_mut());
+        if thread.is_null() {
+            CORE.store(std::ptr::null_mut(), Release);
+            let core = Box::from_raw(core);
+            FreeLibrary(module); // The hook that called us still holds one.
+            return Err((core.block, "A thread could not be started.".into()));
+        }
+        let thread = Handle(thread);
+        let c = &*core;
+        c.block.set_state(proto::STATE_ON, "");
+        guarded(|| c.bar.begin(c));
+        ResumeThread(thread.0);
+        Ok(())
+    }
+}
+
+/// What the taskbar's windows call instead of their own procedure. It may be unwound through
+/// by Explorer's own exceptions, hence "system-unwind"; our own panics never get this far.
+unsafe extern "system-unwind" fn window_proc(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let _inside = Inside::enter();
+    let Some((c, old)) = core().and_then(|c| Some((c, c.bar.old_proc(w)?))) else {
+        return DefWindowProcW(w, m, wp, lp);
+    };
+    let mut before = bar::Before::default();
+    if let Some(Some(answer)) = guarded(|| c.bar.before(c, w, m, wp, lp, &mut before)) {
+        return answer;
+    }
+    let answer = CallWindowProcW(old, w, m, wp, lp);
+    guarded(|| c.bar.after(c, w, m, lp, &before));
+    answer
+}
+
+#[link(name = "user32")]
+extern "system-unwind" {
+    fn CallWindowProcW(old: isize, w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT;
+}
+
+/// Sends a message to the taskbar and waits up to `ms` for the answer.
+fn ask(c: &Core, m: u32, ms: u32) -> bool {
+    let mut answer = 0;
+    unsafe { SendMessageTimeoutW(c.tray as HWND, m, 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, ms, &mut answer) != 0 }
+}
+
+unsafe extern "system" fn worker(module: *mut c_void) -> u32 {
+    if catch_unwind(run).unwrap_or(false) {
+        FreeLibraryAndExitThread(module, 0);
+    }
+    // Something may still lead here: stay in memory, doing nothing.
+    0
+}
+
+/// Watches until it is time to leave, then takes everything out. True when the library may
+/// be freed.
+fn run() -> bool {
+    let Some(c) = core() else { return false };
+    let dir = c.block.dir();
+    let why = loop {
+        let signals = [c.stop.0, c.owner.0, c.nudge.0];
+        match unsafe { WaitForMultipleObjects(3, signals.as_ptr(), 0, 1000) } {
+            WAIT_OBJECT_0 => break "",
+            1 => break "Ace Rig closed.",
+            2 => work::settle(c, false),
+            WAIT_TIMEOUT => {
+                if off_file(&dir) {
+                    break "The file OFF took it out.";
+                }
+                if unsafe { IsWindow(c.tray as HWND) } == 0 {
+                    break "The taskbar closed.";
+                }
+                ask(c, c.messages.tick, 500);
+                work::settle(c, false);
+            }
+            _ => {
+                c.fault("Waiting failed.");
+                break "";
+            }
+        }
+    };
+
+    let thread_ended = || unsafe { WaitForSingleObject(c.thread.0, 0) == WAIT_OBJECT_0 };
+    let window_there = || unsafe { IsWindow(c.tray as HWND) != 0 };
+    let mut wait = 20;
+    while !c.clean.load(Acquire) && window_there() && !thread_ended() {
+        if !ask(c, c.messages.detach, 2000) || !c.clean.load(Acquire) {
+            // Hung, or someone else has hooked the window over us and must go first.
+            unsafe { Sleep(wait) };
+            wait = (wait * 2).min(1000);
+        }
+    }
+    work::settle(c, true);
+
+    // Out of every call that was already on its way, including ones waiting underneath an
+    // open menu or dialog. Then one more answer from the thread: it handles messages only
+    // outside our code, so the very last instructions have run as well.
+    while INSIDE.load(SeqCst) != 0 && !thread_ended() {
+        unsafe { Sleep(20) };
+    }
+    let left = thread_ended() || (window_there() && (0..30).any(|_| ask(c, WM_NULL, 1000)));
+    if c.block.state.load(Acquire) == proto::STATE_ON {
+        c.block.set_state(proto::STATE_OFF, why);
+    }
+    if left {
+        // Before `out`, so that a new load straight afterwards is not turned away.
+        let old = CORE.swap(std::ptr::null_mut(), SeqCst);
+        let core = unsafe { Box::from_raw(old) };
+        let Core { block, .. } = *core;
+        PHASE.store(IDLE, SeqCst);
+        block.out.store(1, Release);
+    } else {
+        c.block.out.store(1, Release);
+    }
+    left
+}
