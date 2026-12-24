@@ -509,6 +509,8 @@ pub fn ran_as_guard() -> bool {
         // Time for the requests this posted, and the thread that tells Explorer.
         std::thread::sleep(Duration::from_millis(1500));
         see_off();
+        // Explorer had some seconds to undo that, and the library may have been late.
+        recover();
     }
     true
 }
@@ -635,14 +637,6 @@ mod os {
             });
             answer.recv_timeout(Duration::from_millis(300)).unwrap_or(false)
         }
-        /// See `hook::left_behind`.
-        fn left_behind(&self) -> Option<(i32, i32)> {
-            crate::hook::left_behind()
-        }
-        /// See `hook::settling`.
-        fn settling(&self) -> bool {
-            crate::hook::settling()
-        }
         /// Asks Explorer to lay its taskbar out again.
         fn nudge(&self) {
             nudge()
@@ -765,41 +759,11 @@ mod os {
         }
     }
 
-    /// Shows a taskbar as it is. With ShowWindow Explorer is asked first, and may answer with a
-    /// size it remembers from before the part inside it left.
+    /// Shows a taskbar as it is. With ShowWindow Explorer is asked first, and may answer with
+    /// another size.
     fn show(w: HWND) {
         let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSENDCHANGING | SWP_ASYNCWINDOWPOS | SWP_SHOWWINDOW;
         unsafe { SetWindowPos(w, null_mut(), 0, 0, 0, 0, flags) };
-    }
-
-    /// Where the main taskbar belongs when it has the size that the part inside Explorer gave
-    /// it, although that part has left, or the place that went with that size.
-    fn mended(bar: &Bar, left: Option<(i32, i32)>) -> Option<Rect> {
-        let (own, ours) = left.filter(|_| bar.main && bar.place != Place::Tucked)?;
-        let (h, s) = (bar.home, bar.monitor.rect);
-        let upright = matches!(bar.edge, Edge::Left | Edge::Right);
-        let thick = if upright { size(h).0 } else { size(h).1 };
-        let gap = match bar.edge {
-            Edge::Left => h.0 - s.0,
-            Edge::Right => s.2 - h.2,
-            Edge::Top => h.1 - s.1,
-            Edge::Bottom => s.3 - h.3,
-        };
-        if thick != ours && !(thick == own && gap != 0 && gap == ours - own) {
-            return None;
-        }
-        Some(match bar.edge {
-            Edge::Left => (s.0, h.1, s.0 + own, h.3),
-            Edge::Right => (s.2 - own, h.1, s.2, h.3),
-            Edge::Top => (h.0, s.1, h.2, s.1 + own),
-            Edge::Bottom => (h.0, s.3 - own, h.2, s.3),
-        })
-    }
-
-    /// Gives a taskbar that size and place, without asking Explorer.
-    fn resize_to(w: HWND, r: Rect) {
-        let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSENDCHANGING | SWP_ASYNCWINDOWPOS;
-        unsafe { SetWindowPos(w, null_mut(), r.0, r.1, r.2 - r.0, r.3 - r.1, flags) };
     }
 
     /// Explorer drops its taskbar behind windows that cover the whole monitor, and maximised
@@ -873,7 +837,7 @@ mod os {
         leaving: bool,
     }
 
-    /// Something Explorer keeps undoing. It gets its way for longer and longer.
+    /// Explorer keeps taking its strip back. It gets its way for longer and longer.
     #[derive(Default)]
     struct Patience {
         tries: u32,
@@ -912,7 +876,7 @@ mod os {
             }
             (self.tries, self.at) = (self.tries + 1, now);
             if self.tries == Self::FREE {
-                note("Explorer keeps undoing the hiding or its strip, so Ace Rig waits longer between tries.");
+                note("Explorer keeps taking the taskbar's strip back, so Ace Rig waits longer between tries.");
             }
             true
         }
@@ -920,8 +884,6 @@ mod os {
 
     #[derive(Default)]
     struct Track {
-        /// Hiding it, and claiming its strip.
-        hiding: Patience,
         claiming: Patience,
         reveal: Reveal,
         /// The share of the slide done: 0 away, 1 in view.
@@ -931,10 +893,6 @@ mod os {
         /// Slides in a row that Explorer spoiled, and until when not to try another.
         spoiled: u32,
         plain_until: u64,
-        /// How often its size was put right, when last, and when it was last seen to be wrong.
-        mended: u32,
-        mended_at: u64,
-        wrong_at: u64,
     }
 
     impl Track {
@@ -959,9 +917,8 @@ mod os {
                     return;
                 }
                 if want {
-                    self.hiding = Patience::default();
-                } else if !self.hiding.again(now) {
-                    return;
+                    // Explorer may well want its strip as its bar comes and goes.
+                    self.claiming = Patience::default();
                 }
                 if slide_ms == 0 {
                     if want {
@@ -1042,10 +999,6 @@ mod os {
         }
     }
 
-    /// How often a size that comes back is put right. Explorer has had its chance to forget it
-    /// by then. If it insists, its bar stays as it is, and is hidden at that size.
-    const MENDS: u32 = 3;
-
     /// Keeps the taskbars hidden, one step at a time.
     #[derive(Default)]
     pub struct Watcher {
@@ -1071,10 +1024,6 @@ mod os {
             const LOOK_MS: u64 = 200;
             const FIT_MS: u64 = 1000;
             const NEAR: i32 = 150;
-            if desk.settling() {
-                self.resting = false;
-                return Pace::Quick;
-            }
             let _px = RealPixels::new();
             let at = desk.pointer();
             if desk.win_key_down() {
@@ -1132,33 +1081,12 @@ mod os {
                     })
             };
 
-            let left = desk.left_behind();
             let mut areas = Vec::new();
             let mut claimed = false;
             self.strips.clear();
             for found in &bars {
                 let id = found.window as isize;
                 let track = self.tracks.entry(id).or_default();
-                let mut found = *found;
-                match mended(&found, left) {
-                    None if now < track.wrong_at + 5000 => {}
-                    None => track.mended = 0,
-                    // Not for ever, should something insist.
-                    Some(to) if track.mended < MENDS => {
-                        track.wrong_at = now;
-                        if now >= track.mended_at + 300 {
-                            (track.mended, track.mended_at) = (track.mended + 1, now);
-                            note(&format!("the size of the part that has left came back; put right ({} of {MENDS})", track.mended));
-                            if track.slide.is_some() {
-                                track.finish(found.window);
-                            }
-                            resize_to(found.window, to);
-                        }
-                        (found.home, found.place) = (to, Place::Docked);
-                    }
-                    Some(_) => track.wrong_at = now,
-                }
-                let found = &found;
                 // Midway, its position does not say where it belongs.
                 let bar = &Bar { visible: found.visible, ..track.slide.as_ref().map_or(*found, |s| s.bar) };
                 let screen = bar.monitor.rect;
@@ -1261,13 +1189,7 @@ mod os {
         let mut areas = Vec::new();
         let auto_hide = desk.auto_hide();
         let (mut changed, mut lost) = (false, false);
-        let left = desk.left_behind();
         for mut bar in find_bars(desk) {
-            if let Some(to) = mended(&bar, left) {
-                sliding().retain(|s| s.0 != bar.window as isize);
-                resize_to(bar.window, to);
-                (bar.home, bar.place) = (to, Place::Docked);
-            }
             let mut midway = sliding();
             if let Some(i) = midway.iter().position(|s| s.0 == bar.window as isize) {
                 // Not lost, only caught sliding. Its size may be another by now.
@@ -1804,6 +1726,37 @@ mod os {
             });
         }
 
+        /// Explorer takes its strip back whenever its bar comes and goes. That is no quarrel, but
+        /// doing so all the time is.
+        #[test]
+        fn the_strip_is_claimed_at_once_however_often_the_bar_comes_and_goes() {
+            on_private_desktop("claims", |all| {
+                let s = real_screen();
+                let less = (s.0, s.1, s.2 - 48, s.3);
+                let desk = FakeDesk::new(vec![Monitor { rect: s, work: less, primary: true }]);
+                desk.pointer.set((s.0 + 300, s.1 + 300));
+                let bar = all.bar(BAR, (s.2 - 48, s.1, s.2, s.3));
+                let (mut w, mut now) = (Watcher::default(), 1000);
+                let o = HideOptions { reveal_ms: 0, linger_ms: 0, slide_ms: 0 };
+                pass(&mut w, &desk, &mut now, 300, o);
+                assert!(!visible(bar));
+                for i in 0..12 {
+                    desk.pointer.set(if i % 2 == 0 { (s.2 - 1, s.1 + 300) } else { (s.0 + 300, s.1 + 300) });
+                    pass(&mut w, &desk, &mut now, 100, o);
+                    desk.set_work(less);
+                    pass(&mut w, &desk, &mut now, 300, o);
+                    assert_eq!((visible(bar), desk.work(0)), (i % 2 == 0, s), "visit {i}");
+                }
+                let mut taken = 0;
+                for _ in 0..60 {
+                    taken += (desk.work(0) == s) as u32;
+                    desk.set_work(less);
+                    pass(&mut w, &desk, &mut now, 300, o);
+                }
+                assert!((5..=12).contains(&taken), "claimed {taken} times in 18 s");
+            });
+        }
+
         #[test]
         fn being_in_front_does_not_keep_it() {
             on_private_desktop("front", |all| {
@@ -1848,12 +1801,11 @@ mod os {
         const EDGE: (i32, i32) = (-9441, -8300);
         const AWAY: (i32, i32) = (-11000, -8300);
 
-        /// The fake desk with the other stand-in's taskbar on it.
+        /// The fake desk with the other stand-in's taskbar on it. The stand-in, the library and
+        /// Ace Rig share one work area, as on a real desktop.
         struct Both {
             desk: FakeDesk,
             class: &'static str,
-            /// One work area for the stand-in, the library and Ace Rig, as on a real desktop.
-            shared: Cell<bool>,
             window: HWND,
         }
         impl Both {
@@ -1861,23 +1813,17 @@ mod os {
                 let r = taskbar_hook::proto::stand_in_work(self.window as usize).unwrap();
                 (r.l, r.t, r.r, r.b)
             }
-        }
-        impl Desk for Both {
+        }        impl Desk for Both {
             fn classes(&self) -> [&'static str; 2] {
                 [self.class, "AceRigTest.None"]
             }
             fn monitors(&self) -> Vec<Monitor> {
                 let mut all = self.desk.monitors();
-                if self.shared.get() {
-                    all[0].work = self.work();
-                }
+                all[0].work = self.work();
                 all
             }
             fn set_work(&self, r: Rect) {
-                self.desk.set_work(r);
-                if self.shared.get() {
-                    taskbar_hook::proto::set_stand_in_work(self.window as usize, taskbar_hook::geom::Rect::new(r.0, r.1, r.2, r.3), true);
-                }
+                taskbar_hook::proto::set_stand_in_work(self.window as usize, taskbar_hook::geom::Rect::new(r.0, r.1, r.2, r.3), true);
             }
             fn announce(&self) {}
             fn pointer(&self) -> (i32, i32) {
@@ -1904,55 +1850,62 @@ mod os {
             fn nudge(&self) {}
         }
 
+        use crate::bar::Bar as Choice;
+        use crate::hook::{self, Align, Look, Shape};
+
+        /// Ace Rig with these settings, and an Explorer that never forgets a size.
         struct Pair {
-            host: crate::hook::Host,
+            host: hook::Host,
             both: Both,
-            watcher: Watcher,
-            now: u64,
+            watcher: Option<Watcher>,
+            begun: Instant,
             window: HWND,
+            choice: Choice,
         }
 
+        const OWN_WORK: Rect = (FAR.0, FAR.1, FAR.2 - 48, FAR.3);
+
         impl Pair {
-            fn new(name: &str, thickness: u32) -> Pair {
-                let mut host = crate::hook::Host::new(name, &[]);
+            fn new(name: &str, choice: Choice) -> Pair {
+                let mut p = Pair::beside(hook::Host::new(name, &[]), choice);
+                p.choose(p.choice.clone());
+                p
+            }
+            fn beside(mut host: hook::Host, choice: Choice) -> Pair {
                 // It does not put itself right, so that every wrong place shows.
                 host.ask("correcting 0");
                 let class: &'static str = Box::leak(host.class().into_boxed_str());
-                let work = (FAR.0, FAR.1, FAR.2 - 48, FAR.3);
-                let desk = FakeDesk::new(vec![Monitor { rect: FAR, work, primary: true }]);
+                let desk = FakeDesk::new(vec![Monitor { rect: FAR, work: OWN_WORK, primary: true }]);
                 desk.pointer.set(AWAY);
                 let window = unsafe { FindWindowW(wide(class).as_ptr(), null()) };
-                let mut p = Pair { host, both: Both { desk, class, shared: Cell::new(false), window }, watcher: Watcher::default(), now: 1000, window };
-                p.wear(thickness);
-                p
+                let both = Both { desk, class, window };
+                both.set_work(OWN_WORK);
+                Pair { host, both, watcher: None, begun: Instant::now(), window, choice }
             }
-            fn wear(&mut self, thickness: u32) {
-                crate::hook::enable(&crate::hook::HookConfig { thickness, ..Default::default() }).unwrap();
-                self.host.ask("rect");
-            }
-            fn pass(&mut self, ms: u64) {
-                let o = HideOptions { reveal_ms: 0, linger_ms: 0, slide_ms: 200 };
-                for _ in 0..ms / 10 {
-                    self.now += 10;
-                    self.watcher.step(&self.both, self.now, false, 0, o);
-                    std::thread::sleep(Duration::from_millis(3));
+            /// As Ace Rig's own commands do it.
+            fn choose(&mut self, c: Choice) {
+                self.choice = c;
+                if self.choice.hook {
+                    hook::enable(&self.choice.config(Edge::Right)).unwrap();
+                    // A new load starts with the whole screen.
+                    if self.both.work() == FAR && self.watcher.is_none() {
+                        self.both.set_work(OWN_WORK);
+                    }
+                } else {
+                    hook::disable().unwrap();
                 }
-            }
-            /// From here on the stand-in is as the real one: see `believes` there.
-            fn believes(&mut self, learns: u32) {
-                assert_eq!(self.host.ask(&format!("believes {learns}")), "64");
-                self.both.shared.set(true);
-                self.both.set_work((FAR.0, FAR.1, FAR.2 - 64, FAR.3));
-            }
-            fn strips(&mut self) -> u32 {
-                self.host.ask("strips").parse().unwrap()
+                self.host.ask("rect");
             }
             /// In real time, as the stand-in's clock is.
             fn live(&mut self, ms: u64) {
-                let (begun, from) = (Instant::now(), self.now);
+                let begun = Instant::now();
                 while begun.elapsed() < Duration::from_millis(ms) {
-                    self.now = from + begun.elapsed().as_millis() as u64;
-                    self.watcher.step(&self.both, self.now, false, 0, HideOptions { reveal_ms: 0, linger_ms: 0, slide_ms: 160 });
+                    if crate::bar::hides(&self.choice) {
+                        let now = 1000 + self.begun.elapsed().as_millis() as u64;
+                        self.watcher.get_or_insert_default().step(&self.both, now, false, 0, HideOptions { reveal_ms: 0, linger_ms: 0, slide_ms: 160 });
+                    } else if self.watcher.take().is_some() {
+                        restore(&self.both);
+                    }
                     std::thread::sleep(Duration::from_millis(5));
                 }
             }
@@ -1961,91 +1914,170 @@ mod os {
                 let r = rect_of(self.window).unwrap();
                 (FAR.2 - r.0, r.2 - r.0)
             }
-            fn come(&mut self, thick: i32) {
+            fn come(&mut self) {
                 self.both.desk.pointer.set(EDGE);
-                self.pass(600);
-                assert_eq!((self.at(), visible(self.window)), ((thick, thick), true), "in view");
+                self.live(500);
+                assert_eq!((self.at(), visible(self.window)), ((48, 48), true), "in view");
             }
             fn go(&mut self) {
                 self.both.desk.pointer.set(AWAY);
-                self.pass(900);
+                self.live(700);
                 assert!(!visible(self.window), "out of view");
             }
+            /// What Ace Rig does on its way out, also for an update.
             fn quit(&mut self) {
-                crate::hook::disable().unwrap();
-                restore(&self.both);
-                let w = self.window;
-                let ok = || visible(w) && rect_of(w) == Some((FAR.2 - 48, FAR.1, FAR.2, FAR.3));
-                soon("the taskbar as Windows has it", ok);
-                std::thread::sleep(Duration::from_millis(700));
-                assert!(ok(), "and it stays: {:?}", self.at());
-                assert_eq!(self.both.desk.work(0), (FAR.0, FAR.1, FAR.2 - 48, FAR.3));
-                assert_eq!(self.host.ask("hooked"), "false");
+                hook::disable().unwrap();
+                if self.watcher.take().is_some() {
+                    restore(&self.both);
+                }
             }
+            /// The library notices the end by itself, and the guard process helps.
+            fn killed(&mut self) {
+                use taskbar_hook::proto::stop_event;
+                self.watcher = None;
+                assert!(unsafe { windows_sys::Win32::System::Threading::SetEvent(stop_event(pid_of(self.window)).unwrap().0) } != 0);
+                hook::wait_until_out();
+                for _ in 0..2 {
+                    restore(&self.both);
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+            }
+            /// A visible bar at its own width, with its own strip, and it stays like that.
+            fn is_windows_own(&mut self, what: &str) {
+                let begun = Instant::now();
+                let mut good: Option<Instant> = None;
+                while good.is_none_or(|t| t.elapsed() < Duration::from_millis(1500)) {
+                    let now = (self.at(), visible(self.window), self.both.work());
+                    if now == ((48, 48), true, OWN_WORK) {
+                        good.get_or_insert_with(Instant::now);
+                    } else {
+                        assert!(good.is_none() && begun.elapsed() < Duration::from_secs(5), "{what}: {now:?}, had been right: {}", good.is_some());
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        }
+
+        fn sized() -> Choice {
+            Choice { hook: true, size_side: 64, ..Default::default() }
+        }
+        fn hiding() -> Choice {
+            Choice { hide: true, ..Default::default() }
+        }
+
+        /// Both switched on, as a settings file may still have it.
+        #[test]
+        fn hiding_with_the_part_inside_never_gets_a_size() {
+            let _alone = hook::ALONE.lock().unwrap_or_else(|e| e.into_inner());
+            let _px = RealPixels::new();
+            let look = Look { shape: Shape::Dock, magnify: 150, opacity: Some(60), ..Look::default() };
+            let mut p = Pair::new("both", Choice { hide: true, align: Align::Center, look, ..sized() });
+            p.live(1500);
+            for _ in 0..3 {
+                p.go();
+                assert_eq!(p.both.work(), FAR, "windows have the whole screen");
+                p.come();
+                assert_eq!(p.both.work(), FAR);
+            }
+            p.go();
+            p.live(2500);
+            assert_eq!((visible(p.window), p.both.work(), p.host.ask("belief"), hook::used()), (false, FAR, "0".into(), false));
+            // The kill switch shows it in case nobody is there. Ace Rig is, and hides it again.
+            hook::off_file(true);
+            let start = Instant::now();
+            while p.host.ask("hooked") == "true" {
+                assert!(start.elapsed() < Duration::from_secs(8));
+                p.live(50);
+            }
+            hook::off_file(false);
+            p.live(1200);
+            assert_eq!((visible(p.window), p.both.work()), (false, FAR));
+            p.quit();
+            p.is_windows_own("quit");
+            assert_eq!(p.host.ask("loaded"), "false");
+        }
+
+        /// Then hiding waits for the next Explorer, and leaves this one alone.
+        #[test]
+        fn hiding_waits_for_a_new_explorer_after_a_size() {
+            let _alone = hook::ALONE.lock().unwrap_or_else(|e| e.into_inner());
+            let _px = RealPixels::new();
+            let mut p = Pair::new("waits", sized());
+            p.live(1500);
+            assert_eq!((p.at(), p.both.work()), ((64, 64), (FAR.0, FAR.1, FAR.2 - 64, FAR.3)));
+            assert!(hook::used() && !hook::stays());
+            let before: u32 = p.host.ask("strips").parse().unwrap();
+            p.choose(Choice { hide: true, ..sized() });
+            p.live(300);
+            p.is_windows_own("hide on");
+            assert_eq!(p.host.ask("strips").parse::<u32>().unwrap(), before, "nobody makes Explorer lay itself out");
+            // Ace Rig starts anew, and the library from before is still in there.
+            p.quit();
+            p.is_windows_own("quit");
+            assert!(hook::used() && hook::stays());
+            assert!(hook::enable(&p.choice.config(Edge::Right)).unwrap_err().contains("has restarted"));
+            assert_eq!(hook::status(), hook::HookStatus::Off, "no trip");
+            p.live(500);
+            p.is_windows_own("the next Ace Rig");
+            // The user restarts Explorer with the button.
+            hook::restart_explorer().unwrap();
+            assert!(unsafe { IsWindow(p.window) } == 0);
+            drop(p);
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(hook::status(), hook::HookStatus::Off, "an ordinary restart");
+            let mut p = Pair::new("after", Choice { hide: true, ..sized() });
+            p.live(1200);
+            assert_eq!((visible(p.window), p.both.work()), (false, FAR));
+            p.quit();
+            p.is_windows_own("in the end");
         }
 
         #[test]
-        fn hiding_and_resizing_work_together() {
-            let _alone = crate::hook::ALONE.lock().unwrap_or_else(|e| e.into_inner());
+        fn every_end_leaves_the_taskbar_as_windows_has_it() {
+            let _alone = hook::ALONE.lock().unwrap_or_else(|e| e.into_inner());
             let _px = RealPixels::new();
-            let mut p = Pair::new("together", 100);
-            assert_eq!(p.at(), (100, 100));
-            p.go();
-            assert_eq!(p.both.desk.work(0), FAR);
-            p.come(100);
-            p.go();
-            // Another size while it is hidden.
-            p.wear(140);
-            assert!(!visible(p.window), "it stays hidden");
-            p.come(140);
-            // And while it slides: it goes on to the right place.
-            p.both.desk.pointer.set(AWAY);
-            p.pass(100);
-            assert!(p.at().0 < 140 && visible(p.window));
-            p.wear(80);
-            p.pass(900);
-            assert!(!visible(p.window));
-            p.come(80);
-            p.both.desk.pointer.set(AWAY);
-            p.pass(100);
-            p.wear(120);
-            p.come(120);
-
-            // The edge is dragged, then it hides, and comes back at its new size.
-            let point = |x: i32, y: i32| ((y as u16 as u32) << 16 | x as u16 as u32) as isize;
-            let (x, y) = (FAR.2 - 118, FAR.1 + 700);
-            unsafe { SendMessageW(p.window, WM_NCLBUTTONDOWN, HTLEFT as usize, point(x, y)) };
-            p.both.desk.down.set(true);
-            p.both.desk.pointer.set((x, y));
-            p.pass(50);
-            let mut at = 120;
-            for to in [130, 150, 170] {
-                unsafe { SendMessageW(p.window, WM_MOUSEMOVE, 1, point(at - to + 2, 700)) };
-                at = p.at().1;
-                p.both.desk.pointer.set((FAR.2 - to + 2, y));
-                p.pass(50);
-                assert_eq!((p.at(), at), ((to, to), to));
+            let dock = Choice { look: Look { shape: Shape::Dock, ..Look::default() }, ..sized() };
+            let both = Choice { hide: true, ..sized() };
+            let cases: [(&str, Vec<Choice>); 9] = [
+                ("hide", vec![hiding()]),
+                ("hide-part", vec![Choice { hook: true, ..hiding() }]),
+                ("both", vec![both.clone()]),
+                ("size", vec![sized()]),
+                ("dock", vec![dock]),
+                ("size-hide", vec![sized(), both.clone()]),
+                ("size-none", vec![sized(), Choice { size_side: 0, ..sized() }]),
+                ("size-off-hide", vec![sized(), hiding()]),
+                ("hide-size", vec![both, sized()]),
+            ];
+            for (name, choices) in &cases {
+                for killed in [false, true] {
+                    let what = format!("{name}, killed: {killed}");
+                    let mut p = Pair::new(&what.replace([',', ':', ' '], "-"), choices[0].clone());
+                    p.live(1300);
+                    for c in &choices[1..] {
+                        p.choose(c.clone());
+                        p.live(1300);
+                    }
+                    if killed { p.killed() } else { p.quit() }
+                    p.is_windows_own(&what);
+                    hook::disable().unwrap();
+                }
             }
-            unsafe { SendMessageW(p.window, WM_LBUTTONUP, 0, point(2, 700)) };
-            p.both.desk.down.set(false);
-            p.go();
-            p.come(170);
-            p.quit();
         }
-
         /// Ace Rig's own repair, coming late, must not put back the strip of a narrower bar.
         #[test]
         fn a_late_repair_leaves_the_space_of_a_wider_bar() {
             let _alone = crate::hook::ALONE.lock().unwrap_or_else(|e| e.into_inner());
             let _px = RealPixels::new();
-            let p = Pair::new("late", 64);
+            let mut p = Pair::new("late", sized());
+            p.live(1300);
             assert!(answers(&p.both));
             let wide = (FAR.0, FAR.1, FAR.2 - 64, FAR.3);
             for work in [wide, FAR] {
-                p.both.desk.set_work(work);
+                p.both.set_work(work);
                 restore(&p.both);
                 std::thread::sleep(Duration::from_millis(300));
-                assert_eq!((p.both.desk.work(0), p.at()), (wide, (64, 64)));
+                assert_eq!((p.both.work(), p.at()), (wide, (64, 64)));
             }
             crate::hook::disable().unwrap();
         }
@@ -2053,7 +2085,7 @@ mod os {
         #[test]
         fn a_busy_taskbar_does_not_answer() {
             let _alone = crate::hook::ALONE.lock().unwrap_or_else(|e| e.into_inner());
-            let mut p = Pair::new("busy", 0);
+            let mut p = Pair::new("busy", Choice { hook: true, ..Default::default() });
             p.host.say("hang 1500");
             std::thread::sleep(Duration::from_millis(100));
             let begun = Instant::now();
@@ -2067,249 +2099,18 @@ mod os {
             let _px = RealPixels::new();
             for ms in [30, 80, 130, 180, 230] {
                 // On its way out, on its way in, and hidden.
-                let mut p = Pair::new(&format!("out{ms}"), 100);
-                p.pass(ms);
+                let both = Choice { hook: true, ..hiding() };
+                let mut p = Pair::new(&format!("out{ms}"), both.clone());
+                p.live(ms);
                 p.quit();
-                p.wear(100);
-                p.watcher = Watcher::default();
+                p.is_windows_own("on its way out");
+                p.choose(both);
                 p.go();
                 p.both.desk.pointer.set(EDGE);
-                p.pass(ms);
+                p.live(ms);
                 p.quit();
+                p.is_windows_own("on its way in");
             }
-            let mut p = Pair::new("hidden", 100);
-            p.go();
-            p.quit();
-        }
-
-        #[test]
-        fn the_off_file_works_while_it_is_hidden() {
-            let _alone = crate::hook::ALONE.lock().unwrap_or_else(|e| e.into_inner());
-            let _px = RealPixels::new();
-            let mut p = Pair::new("off", 100);
-            p.go();
-            crate::hook::off_file(true);
-            let start = Instant::now();
-            while p.host.ask("hooked") == "true" {
-                assert!(start.elapsed() < Duration::from_secs(8));
-                p.pass(50);
-            }
-            crate::hook::off_file(false);
-            // It is shown in case nobody is there. Ace Rig is, and hides it again.
-            p.pass(900);
-            assert!(!visible(p.window));
-            p.come(48);
-            p.quit();
-        }
-
-        /// Explorer shows a hidden bar at the size it had when it was last in view, which was
-        /// ours. The pointer brings the bar out while the library leaves, and again later.
-        #[test]
-        fn brought_out_after_the_library_left_it_has_windows_size() {
-            use taskbar_hook::proto::{stop_event, Messages};
-            use windows_sys::Win32::System::Threading::SetEvent;
-            let _alone = crate::hook::ALONE.lock().unwrap_or_else(|e| e.into_inner());
-            let _px = RealPixels::new();
-            for way in ["OFF", "event", "trip", "disable", "withdrawn"] {
-                for at_once in [true, false] {
-                    let what = format!("{way}, at once: {at_once}");
-                    let mut p = Pair::new(&format!("out-{way}-{at_once}"), 100);
-                    assert_eq!(p.host.ask("remembers 1"), "ok");
-                    p.go();
-                    if at_once {
-                        p.both.desk.pointer.set(EDGE);
-                    }
-                    match way {
-                        "OFF" => crate::hook::off_file(true),
-                        "event" => assert!(unsafe { SetEvent(stop_event(pid_of(p.window)).unwrap().0) } != 0),
-                        "trip" => assert!(unsafe { PostMessageW(p.window, Messages::register().tick, 0xDEAD, 0) } != 0),
-                        "disable" => crate::hook::disable().unwrap(),
-                        _ => p.wear(0),
-                    }
-                    let start = Instant::now();
-                    while way != "withdrawn" && p.host.ask("hooked") == "true" {
-                        assert!(start.elapsed() < Duration::from_secs(8), "{what}");
-                        p.pass(10);
-                    }
-                    p.both.desk.pointer.set(EDGE);
-                    for _ in 0..90 {
-                        p.pass(10);
-                        assert!(!visible(p.window) || p.at().1 == 48, "{what}: {:?}", p.at());
-                    }
-                    assert_eq!((p.at(), visible(p.window)), ((48, 48), true), "{what}");
-                    p.go();
-                    p.come(48);
-                    crate::hook::off_file(false);
-                    if way == "trip" {
-                        restore(&p.both);
-                        crate::hook::forget_trip();
-                    } else {
-                        p.quit();
-                    }
-                }
-            }
-        }
-
-        /// Even if Explorer uses our size again without asking anyone, and long afterwards.
-        #[test]
-        fn a_size_that_comes_back_later_is_put_right() {
-            let _alone = crate::hook::ALONE.lock().unwrap_or_else(|e| e.into_inner());
-            let _px = RealPixels::new();
-            let mut p = Pair::new("later", 100);
-            p.go();
-            crate::hook::disable().unwrap();
-            p.come(48);
-            for (x, thick) in [(FAR.2 - 100, 100), (FAR.2 - 100, 48)] {
-                resize_to(p.window, (x, FAR.1, x + thick, FAR.3));
-                std::thread::sleep(Duration::from_millis(50));
-                assert_eq!(p.at(), (100, thick));
-                p.pass(300);
-                assert_eq!((p.at(), visible(p.window)), ((48, 48), true));
-            }
-            // Nobody hides it any more: the last repair sees to it too.
-            resize_to(p.window, (FAR.2 - 100, FAR.1, FAR.2, FAR.3));
-            soon("wide again", || p.at() == (100, 100));
-            p.quit();
-        }
-
-        /// Something puts our size back a moment after every correction.
-        #[test]
-        fn putting_the_size_right_ends_some_time() {
-            let _alone = crate::hook::ALONE.lock().unwrap_or_else(|e| e.into_inner());
-            let _px = RealPixels::new();
-            let mut p = Pair::new("insists", 100);
-            crate::hook::disable().unwrap();
-            p.come(48);
-            let wide = (FAR.2 - 100, FAR.1, FAR.2, FAR.3);
-            let mut put_back = 0;
-            for _ in 0..500 {
-                p.pass(20);
-                if p.at().1 == 48 {
-                    resize_to(p.window, wide);
-                    soon("wide again", || p.at().1 == 100);
-                    put_back += 1;
-                }
-            }
-            assert!((3..=4).contains(&put_back), "corrected {put_back} times");
-            // Once it has been right for a while, it is worth another try.
-            resize_to(p.window, (FAR.2 - 48, FAR.1, FAR.2, FAR.3));
-            soon("right", || p.at().1 == 48);
-            p.pass(6000);
-            resize_to(p.window, wide);
-            soon("wide", || p.at().1 == 100);
-            p.come(48);
-            p.quit();
-        }
-
-        /// 100 px were ours. Then the scaling changes, and they are Windows' own.
-        #[test]
-        fn what_was_ours_at_another_scaling_is_left_alone() {
-            let _alone = crate::hook::ALONE.lock().unwrap_or_else(|e| e.into_inner());
-            let _px = RealPixels::new();
-            let mut p = Pair::new("scaled", 100);
-            crate::hook::disable().unwrap();
-            p.come(48);
-            p.host.ask("dpi 200");
-            resize_to(p.window, (FAR.2 - 100, FAR.1, FAR.2, FAR.3));
-            soon("wide", || p.at().1 == 100);
-            p.come(100);
-            restore(&p.both);
-            std::thread::sleep(Duration::from_millis(300));
-            assert_eq!(p.at(), (100, 100));
-        }
-
-        /// Ace Rig was killed. The guard process and the next one read what it wrote down.
-        #[test]
-        fn a_new_ace_rig_knows_the_size_that_was_ours() {
-            let _alone = crate::hook::ALONE.lock().unwrap_or_else(|e| e.into_inner());
-            let _px = RealPixels::new();
-            for changed in [false, true] {
-                let mut p = Pair::new(&format!("next-{changed}"), 100);
-                let file = crate::hook::start_over().join("sizes");
-                assert!(file.is_file());
-                if changed {
-                    p.host.ask("dpi 200");
-                }
-                resize_to(p.window, (FAR.2 - 100, FAR.1, FAR.2, FAR.3));
-                soon("wide", || p.at().1 == 100);
-                restore(&p.both);
-                std::thread::sleep(Duration::from_millis(300));
-                let width = if changed { 100 } else { 48 };
-                assert_eq!((p.at(), file.exists()), ((width, width), true));
-            }
-        }
-
-        /// The trace of 24 December: Explorer goes back to 64 and its strip whenever Ace Rig
-        /// claims the space, and lets nobody hide the bar.
-        #[test]
-        fn the_off_file_with_an_explorer_that_keeps_the_size() {
-            let _alone = crate::hook::ALONE.lock().unwrap_or_else(|e| e.into_inner());
-            let _px = RealPixels::new();
-            for learns in 1..=3 {
-                let mut p = Pair::new(&format!("keeps-{learns}"), 64);
-                p.believes(learns);
-                p.live(1500);
-                assert!(!visible(p.window));
-                crate::hook::off_file(true);
-                let begun = Instant::now();
-                while p.host.ask("hooked") == "true" {
-                    assert!(begun.elapsed() < Duration::from_secs(12));
-                    p.live(20);
-                }
-                p.live(1500);
-                let before = p.strips();
-                p.live(3000);
-                // It still takes its own strip back, but Ace Rig claims that less and less.
-                let more = p.strips() - before;
-                assert!((p.at().1, visible(p.window)) == (48, false) && more <= 2, "lesson {learns}: {:?}, visible {}, {more} strips", p.at(), visible(p.window));
-                crate::hook::off_file(false);
-                p.both.desk.pointer.set(EDGE);
-                p.live(800);
-                assert_eq!((p.at(), visible(p.window)), ((48, 48), true));
-                crate::hook::disable().unwrap();
-            }
-        }
-
-        /// It never forgets. Then the bar stays in view at its own size, and nobody disturbs it.
-        #[test]
-        fn hiding_waits_while_explorer_does_not_come_round() {
-            let _alone = crate::hook::ALONE.lock().unwrap_or_else(|e| e.into_inner());
-            let _px = RealPixels::new();
-            let mut p = Pair::new("never", 64);
-            p.believes(0);
-            p.live(1500);
-            crate::hook::off_file(true);
-            p.live(5000);
-            let before = p.strips();
-            for _ in 0..20 {
-                p.live(200);
-                assert_eq!((p.at(), visible(p.window)), ((48, 48), true));
-            }
-            assert!(p.strips() - before < 10);
-            p.host.ask("comes-round");
-            let begun = Instant::now();
-            while p.host.ask("hooked") == "true" {
-                assert!(begun.elapsed() < Duration::from_secs(20));
-                p.live(50);
-            }
-            p.live(1500);
-            assert_eq!((p.at().1, visible(p.window), p.both.work()), (48, false, (FAR.0, FAR.1, FAR.2 - 48, FAR.3)), "hidden again");
-            crate::hook::off_file(false);
-        }
-
-        /// With the part inside Explorer on, the two do not go on for ever about the strip.
-        #[test]
-        fn ace_rig_yields_the_strip() {
-            let _alone = crate::hook::ALONE.lock().unwrap_or_else(|e| e.into_inner());
-            let _px = RealPixels::new();
-            let mut p = Pair::new("strip", 64);
-            p.believes(0);
-            p.live(8000);
-            let n = p.strips();
-            assert!((3..=10).contains(&n), "taken back {n} times");
-            assert!(!visible(p.window));
-            p.host.ask("comes-round");
-            crate::hook::disable().unwrap();
         }
 
         /// The real loop in real time, watched from outside. `snap` puts the bar back that often.

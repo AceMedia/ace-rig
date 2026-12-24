@@ -547,8 +547,12 @@ fn taskbar_accent(abgr: u32) -> String {
 // ---------- quick switches ----------
 
 #[tauri::command(async)]
-fn get_switches() -> switches::Board {
-    switches::board()
+fn get_switches(app: AppHandle) -> switches::Board {
+    board(&app)
+}
+
+fn board(app: &AppHandle) -> switches::Board {
+    switches::board(bar::hide_wanted(app))
 }
 
 /// Flips one switch and returns the board as Windows now reports it.
@@ -557,10 +561,10 @@ async fn set_switch(app: AppHandle, id: String, on: bool) -> Result<switches::Bo
     tauri::async_runtime::spawn_blocking(move || {
         if id == "taskbar_hide" {
             bar::set_hide(&app, on)?;
-            return Ok(switches::board());
+            return Ok(board(&app));
         }
         switches::set(&id, on)?;
-        Ok(switches::board())
+        Ok(board(&app))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1600,6 +1604,7 @@ pub fn run() {
             bar::taskbar_state,
             bar::taskbar_change,
             bar::taskbar_reset,
+            bar::taskbar_restart_explorer,
             bar::open_task_manager,
             gpu::gpu_state,
             gpu::gpu_set,

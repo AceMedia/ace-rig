@@ -9,9 +9,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{mpsc, OnceLock};
 use std::time::{Duration, Instant};
 use taskbar_hook::control::{Event, Follower, Options, Refusal, Session, Target};
-use taskbar_hook::geom::Rect;
-use taskbar_hook::proto::{held_in, open_of, stop_event, wide, Block, Config, Messages};
-use taskbar_hook::sizes::Sizes;
+use taskbar_hook::geom::{self, Rect};
+use taskbar_hook::proto::{held_in, open_of, set_stand_in_work, settled_in, stand_in_work, stop_event, used_in, wide, Block, Config, Messages};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::Threading::SetEvent;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -125,6 +124,11 @@ impl Host {
         let r = self.rect();
         ["Taskbar_TaskbarFrame", "RootGrid", "BackgroundFill"].iter().all(|e| self.look(e).0 == [0, 0, r.w(), r.h()])
     }
+    /// The library has done all it is going to: it is gone, or it has to stay and hold the size.
+    fn is_out(&mut self) -> bool {
+        let pid = self.child.id();
+        settled_in(pid) && if used_in(pid) { held_in(pid) && self.ask("hooked") == "true" } else { self.ask("loaded") == "false" }
+    }
     fn has_file(&self, name: &str) -> bool {
         self.dir.join(name).exists()
     }
@@ -181,13 +185,73 @@ fn loads_changes_and_puts_everything_back() {
     s.stop().unwrap();
     assert!(h.has_file("attempt"), "watched a little longer");
     assert_eq!(h.rect(), NATIVE);
-    h.until("out", |h| (h.ask("hooked"), h.ask("loaded")) == ("false".into(), "false".into()));
+    h.until("out", |h| h.is_out());
     h.until("the watch ends", |h| !h.has_file("attempt"));
     assert!(!h.has_file("tripped"));
-    let (s, _rx) = h.load(thick(100));
-    h.until("wider again", |h| h.rect() == WIDE);
-    s.stop().unwrap();
-    assert_eq!(h.rect(), NATIVE);
+    // Explorer has seen a size of ours, so what is in there has to stay, and is all there may be.
+    let Err(Refusal::Failed(why)) = Session::start(&h.target(), &h.options(), thick(100), |_| {}) else { panic!() };
+    assert!(why.contains("has restarted") && !h.has_file("attempt"), "{why}");
+}
+
+/// Without a size of ours it leaves Explorer for good, and can come back.
+#[test]
+fn it_unloads_when_the_size_was_never_ours() {
+    let mut h = Host::new("right", &[]);
+    for _ in 0..2 {
+        let (s, _rx) = h.load(Config { align: 1, ..thick(0) });
+        assert_eq!((h.rect(), h.ask("hooked")), (NATIVE, "true".into()));
+        s.stop().unwrap();
+        h.until("out", |h| h.ask("loaded") == "false");
+        assert!(!held_in(h.child.id()) && !used_in(h.child.id()));
+    }
+}
+
+/// Explorer never forgets a size of ours. The library keeps the bar and its strip at Windows'
+/// own, however it was told to go, for as long as Explorer runs.
+#[test]
+fn it_holds_the_taskbars_own_size_until_explorer_closes() {
+    for edge in ["left", "top", "right", "bottom"] {
+        for way in ["stop", "event", "OFF", "panic", "killed", "withdrawn"] {
+            let what = format!("{edge}, {way}");
+            let mut h = Host::new(edge, &[]);
+            let own = h.rect();
+            let e = geom::edge_of(own, Rect::new(0, 0, 2560, 1440)).unwrap();
+            let strip = |h: &Host| geom::inset(stand_in_work(h.window() as usize).unwrap(), SCREEN, e);
+            let mut rig = (way == "killed").then(|| Rig::new(&h, &[]));
+            let mut s = rig.is_none().then(|| Session::start(&h.target(), &h.options(), thick(100), |_| {}).unwrap());
+            h.until("wider", |h| h.rect() != own);
+            set_stand_in_work(h.window() as usize, geom::with_inset(SCREEN, SCREEN, e, 48), false);
+            eventually("its strip", || strip(&h) == 100);
+            match way {
+                "stop" => s.take().unwrap().stop().unwrap(),
+                "event" => drop(unsafe { SetEvent(stop_event(h.child.id()).unwrap().0) }),
+                "OFF" => std::fs::write(h.dir.join("OFF"), "").unwrap(),
+                "panic" => drop(unsafe { PostMessageW(h.window(), Messages::register().tick, 0xDEAD, 0) }),
+                "killed" => rig.as_mut().unwrap().kill(),
+                _ => s.as_ref().unwrap().apply(thick(0)).unwrap(),
+            }
+            h.until("its own size", |h| h.rect() == own);
+            if way != "withdrawn" {
+                h.until("out", |h| h.is_out());
+            }
+            assert_eq!(h.ask("belief"), "100", "{what}");
+            // Whatever makes Explorer lay its taskbar out again.
+            for again in ["home", "claim", "home-move", "show 0", "show 1", "claim"] {
+                if again == "claim" {
+                    set_stand_in_work(h.window() as usize, SCREEN, true);
+                } else {
+                    h.ask(again);
+                }
+                for _ in 0..10 {
+                    assert!(h.rect() == own, "{what}, {again}: {:?}", h.rect());
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+            eventually("its own strip", || strip(&h) == 48);
+            std::thread::sleep(Duration::from_millis(500));
+            assert_eq!((h.rect(), strip(&h), h.is_whole(), h.ask("visible")), (own, 48, true, "true".into()), "{what}");
+        }
+    }
 }
 
 #[test]
@@ -233,7 +297,7 @@ fn a_load_that_was_given_up_does_not_start_later() {
     assert!(matches!(Session::start(&h.target(), &h.options(), thick(100), |_| {}), Err(Refusal::Tripped(_))));
     // The answer comes once the library has got to its check.
     assert_eq!((h.ask("hooked"), h.rect()), ("false".into(), NATIVE));
-    h.until("out", |h| h.ask("loaded") == "false");
+    h.until("out", |h| h.is_out());
     std::thread::sleep(Duration::from_millis(1500));
     assert_eq!((h.ask("hooked"), h.rect()), ("false".into(), NATIVE));
 }
@@ -300,15 +364,16 @@ fn kill_switches_work() {
     let stop = stop_event(h.child.id()).unwrap();
     unsafe { SetEvent(stop.0) };
     assert!(matches!(wait_for(&rx, |e| *e != Event::Healthy), Event::Left(_)));
-    h.until("out", |h| h.ask("loaded") == "false");
+    h.until("out", |h| h.is_out());
     assert_eq!(h.rect(), NATIVE);
     drop(stop);
 
+    let mut h = Host::new("right", &[]);
     let (_s, rx) = h.load(thick(100));
     h.until("wider", |h| h.rect() == WIDE);
     std::fs::write(h.dir.join("OFF.txt"), "").unwrap();
     assert!(matches!(wait_for(&rx, |e| *e != Event::Healthy), Event::Left(_)));
-    h.until("out", |h| h.ask("loaded") == "false");
+    h.until("out", |h| h.is_out());
     assert_eq!(h.rect(), NATIVE);
     assert!(matches!(Session::start(&h.target(), &h.options(), thick(100), |_| {}), Err(Refusal::Tripped(_))));
 }
@@ -356,7 +421,7 @@ fn ace_rig_being_killed_puts_the_bar_back() {
     h.until("wider", |h| h.rect() == WIDE);
     eventually("the work area follows", || rig.view.work() == h.work(100));
     rig.kill();
-    h.until("out", |h| h.ask("loaded") == "false");
+    h.until("out", |h| h.is_out());
     assert_eq!(h.rect(), NATIVE);
     assert_eq!(rig.view.work(), h.work(48));
 }
@@ -382,7 +447,7 @@ fn someone_watches_when_ace_rig_is_killed() {
             h.say(last);
         } else {
             rig.kill();
-            h.until("out", |h| h.ask("loaded") == "false");
+            h.until("out", |h| h.is_out());
             eventually("on record", || h.has_file("attempt"));
             std::thread::sleep(Duration::from_millis(200));
             h.say(last);
@@ -397,8 +462,9 @@ fn a_taskbar_that_a_dead_ace_rig_had_hidden_comes_back() {
     // At rest it is a hidden window in its place; caught sliding, it is off its place.
     for slid in [None, Some(2520), Some(2560)] {
         let mut h = Host::new("right", &[]);
-        let mut rig = Rig::new(&h, &[]);
-        eventually("the work area follows", || rig.view.work() == h.work(100));
+        // While Ace Rig hides it, it never has a size of ours.
+        let mut rig = Rig::new(&h, &["plain"]);
+        std::thread::sleep(Duration::from_millis(1200));
         h.ask("correcting 0");
         match slid {
             Some(x) => slide(&h, x, SWP_NOSENDCHANGING),
@@ -408,13 +474,13 @@ fn a_taskbar_that_a_dead_ace_rig_had_hidden_comes_back() {
         std::thread::sleep(Duration::from_millis(1200));
         assert_eq!(rig.view.work(), SCREEN);
         rig.kill();
-        h.until("out", |h| h.ask("loaded") == "false");
+        h.until("out", |h| h.is_out());
         assert_eq!((h.rect(), h.ask("visible")), (NATIVE, "true".into()), "{slid:?}");
         assert_eq!(rig.view.work(), h.work(48), "{slid:?}");
     }
     // Asked to leave by an Ace Rig that is there, it stays as Ace Rig has it.
     let mut h = Host::new("right", &[]);
-    let (s, _rx) = h.load(thick(100));
+    let (s, _rx) = h.load(thick(0));
     h.ask("show 0");
     s.stop().unwrap();
     assert_eq!(h.ask("visible"), "false");
@@ -436,7 +502,7 @@ fn it_agrees_with_the_guard_that_was_quicker() {
     unsafe { ShowWindowAsync(h.window(), SW_SHOWNA) };
     rig.view.set_work(h.work(100));
     assert_eq!(h.read(), "ok");
-    h.until("out", |h| h.ask("loaded") == "false");
+    h.until("out", |h| h.is_out());
     assert_eq!((h.rect(), h.ask("visible"), rig.view.work()), (NATIVE, "true".into(), h.work(48)));
 }
 
@@ -455,7 +521,7 @@ fn the_kill_switches_need_no_ace_rig() {
         } else {
             unsafe { SetEvent(stop.0) };
         }
-        h.until("out", |h| h.ask("loaded") == "false");
+        h.until("out", |h| h.is_out());
         assert_eq!((h.rect(), h.ask("visible")), (NATIVE, "true".into()), "file: {file}");
 
         // Gone, while the taskbar was busy; then both say the same.
@@ -471,7 +537,7 @@ fn the_kill_switches_need_no_ace_rig() {
             unsafe { SetEvent(stop.0) };
         }
         assert_eq!(h.read(), "ok");
-        h.until("out", |h| h.ask("loaded") == "false");
+        h.until("out", |h| h.is_out());
         assert_eq!(h.rect(), NATIVE);
         if file {
             assert!(matches!(Session::start(&h.target(), &h.options(), thick(100), |_| {}), Err(Refusal::Tripped(_))));
@@ -519,7 +585,7 @@ fn a_panic_inside_ends_the_load_and_nothing_else() {
     h.until("wider", |h| h.rect() == WIDE);
     unsafe { PostMessageW(h.window(), Messages::register().tick, 0xDEAD, 0) };
     assert!(matches!(wait_for(&rx, |e| *e != Event::Healthy), Event::Tripped(_)));
-    h.until("out", |h| h.ask("loaded") == "false");
+    h.until("out", |h| h.is_out());
     assert_eq!(h.rect(), NATIVE);
 }
 
@@ -533,15 +599,14 @@ fn a_hanging_taskbar_trips_the_guard_and_is_put_back_later() {
     h.say("hang 6000");
     assert!(matches!(wait_for(&rx, |e| *e != Event::Healthy), Event::Tripped(_)));
     assert_eq!(h.read(), "ok");
-    h.until("out", |h| h.ask("loaded") == "false");
+    h.until("out", |h| h.is_out());
     assert_eq!(h.rect(), NATIVE);
 }
 
 #[test]
 fn it_waits_for_an_open_menu_before_it_unloads() {
     let mut h = Host::new("right", &[]);
-    let (s, _rx) = h.load(thick(100));
-    h.until("wider", |h| h.rect() == WIDE);
+    let (s, _rx) = h.load(thick(0));
     // The menu's message loop runs inside a message that came through the library.
     h.say("modal 2500");
     std::thread::sleep(Duration::from_millis(300));
@@ -549,7 +614,7 @@ fn it_waits_for_an_open_menu_before_it_unloads() {
     s.stop().unwrap();
     assert!(begun.elapsed() > Duration::from_millis(1200), "it left under the menu: {:?}", begun.elapsed());
     assert_eq!(h.read(), "ok");
-    h.until("out", |h| h.ask("loaded") == "false");
+    h.until("out", |h| h.is_out());
     assert_eq!(h.rect(), NATIVE);
 }
 
@@ -567,11 +632,10 @@ fn closing_the_taskbar_window_is_survived() {
 fn fifty_loads_leak_nothing() {
     let mut h = Host::new("right", &[]);
     let cycle = |h: &mut Host| {
-        let (s, _rx) = h.load(thick(100));
-        assert_eq!(h.rect(), WIDE);
+        let (s, _rx) = h.load(thick(0));
+        assert_eq!(h.ask("hooked"), "true");
         s.stop().unwrap();
-        assert_eq!(h.rect(), NATIVE);
-        h.until("out", |h| h.ask("loaded") == "false");
+        h.until("out", |h| h.is_out());
     };
     for _ in 0..5 {
         cycle(&mut h);
@@ -598,7 +662,7 @@ fn what_it_does_not_know_is_refused() {
     odd.ask("native 0 0 300 1440");
     assert!(matches!(Session::start(&odd.target(), &odd.options(), thick(100), |_| {}), Err(Refusal::Unsupported(_))));
     assert_eq!(odd.ask("hooked"), "false");
-    odd.until("out", |h| h.ask("loaded") == "false");
+    odd.until("out", |h| h.is_out());
     assert!(!odd.has_file("attempt"));
 }
 
@@ -636,11 +700,12 @@ fn it_holds_its_size_against_the_taskbars_own_moves() {
 #[test]
 fn it_gives_up_when_the_taskbar_insists() {
     let mut h = Host::new("right", &[]);
+    h.ask("learns 0");
     h.ask("stubborn 1");
     let (_s, rx) = h.load(thick(100));
     let Event::Tripped(why) = wait_for(&rx, |e| *e != Event::Healthy) else { panic!() };
     assert!(why.contains("own size"), "{why}");
-    h.until("out", |h| h.ask("loaded") == "false");
+    h.until("out", |h| h.is_out());
     assert_eq!(h.rect(), NATIVE);
 }
 
@@ -828,7 +893,7 @@ fn every_way_out_leaves_the_right_shape() {
                     session.take().unwrap().stop().unwrap();
                 }
             }
-            h.until("unhooked", |h| h.ask("hooked") == "false");
+            h.until("unhooked", |h| h.is_out());
             for _ in 0..3 {
                 assert_eq!((h.rect(), h.ask("region")), (NATIVE, "0 0 48 1440".into()), "{way}, dock: {dock}");
                 std::thread::sleep(Duration::from_millis(250));
@@ -904,7 +969,7 @@ fn it_does_not_fight_for_the_shape_for_ever() {
     }
     let Event::Tripped(why) = wait_for(&rx, |e| *e != Event::Healthy) else { panic!() };
     assert!(why.contains("own shape"), "{why}");
-    h.until("unhooked", |h| h.ask("hooked") == "false");
+    h.until("unhooked", |h| h.is_out());
     h.ask("home");
     assert_eq!(h.rect(), NATIVE);
 }
@@ -918,7 +983,7 @@ fn it_lets_go_before_it_is_out_of_memory() {
     assert!(held_in(pid));
     let begun = Instant::now();
     rig.kill();
-    eventually("let go", || !held_in(pid));
+    eventually("let go", || settled_in(pid));
     assert!(begun.elapsed() < Duration::from_secs(1), "{:?}", begun.elapsed());
     assert_eq!((h.rect(), h.is_whole()), (NATIVE, true), "only once all is put back");
     std::thread::sleep(Duration::from_secs(2));
@@ -932,7 +997,7 @@ fn it_lets_go_before_it_is_out_of_memory() {
     let begun = Instant::now();
     rig.kill();
     let pid = h.child.id();
-    eventually("let go", || !held_in(pid));
+    eventually("let go", || settled_in(pid));
     assert!(begun.elapsed() < Duration::from_secs(1), "{:?}", begun.elapsed());
     assert_eq!(h.ask("loaded"), "true");
 }
@@ -1003,6 +1068,7 @@ fn slide(h: &Host, x: i32, flags: u32) {
 #[test]
 fn sliding_off_the_edge_goes_through() {
     let mut h = Host::new("right", &[]);
+    h.ask("learns 0");
     let (s, _rx) = h.load(thick(100));
     eventually("the work area follows", || s.work_area() == h.work(100));
     h.ask("correcting 0");
@@ -1055,15 +1121,12 @@ fn hold_keeps_it_hidden_and_is_off_unless_asked_for() {
 #[test]
 fn a_hidden_window_keeps_the_whole_screen_free() {
     let mut h = Host::new("right", &[]);
-    let (s, _rx) = h.load(thick(100));
-    eventually("the work area follows", || s.work_area() == h.work(100));
+    let (s, _rx) = h.load(thick(0));
+    std::thread::sleep(Duration::from_millis(1200));
     h.ask("show 0");
     s.set_work_area(SCREEN);
     std::thread::sleep(Duration::from_millis(1500));
     assert_eq!(s.work_area(), SCREEN);
-    s.set_work_area(h.work(48));
-    h.ask("show 1");
-    eventually("back to its own space", || s.work_area() == h.work(100));
     s.stop().unwrap();
 }
 
@@ -1091,7 +1154,7 @@ fn shown_while_it_leaves_the_bar_does_not_get_our_size_again() {
                 h.ask("show 1");
             }
             if way != "withdrawn" {
-                h.until("unhooked", |h| h.ask("hooked") == "false");
+                h.until("unhooked", |h| h.is_out());
             }
             h.until("its own size", |h| h.rect() == own);
             std::thread::sleep(Duration::from_millis(300));
@@ -1106,12 +1169,9 @@ fn a_size_of_ours_is_forgotten_when_the_scaling_changes() {
     let mut h = Host::new("right", &[]);
     let (s, _rx) = h.load(thick(72));
     h.until("72", |h| h.rect().w() == 72);
-    eventually("known", || s.sizes().is_some_and(|s| (s.own, s.ours, s.dpi) == (48, 72, 96)));
     h.ask("dpi 144");
-    assert!(s.sizes().is_some_and(|s| (s.own, s.ours, s.dpi) == (72, 108, 144)), "as much larger");
     h.ask("native 2488 0 2560 1440");
     h.until("scaled", |h| h.rect().w() == 108);
-    eventually("known again", || s.sizes().is_some_and(|s| (s.own, s.ours, s.dpi) == (72, 108, 144)));
     s.stop().unwrap();
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(h.rect(), Rect::new(2488, 0, 2560, 1440));
@@ -1121,12 +1181,10 @@ fn a_size_of_ours_is_forgotten_when_the_scaling_changes() {
 #[test]
 fn it_waits_quietly_when_it_cannot_leave() {
     let mut h = Host::new("right", &[]);
-    let (s, _rx) = h.load(thick(100));
-    h.until("wider", |h| h.rect() == WIDE);
+    let (s, _rx) = h.load(thick(0));
     let view = open_of(h.child.id(), s.number()).unwrap();
     h.ask("over 1");
     std::fs::write(h.dir.join("OFF"), "").unwrap();
-    h.until("its own size", |h| h.rect() == NATIVE);
     std::thread::sleep(Duration::from_millis(4500));
     // Whoever changes the space now is not corrected.
     view.set_work(h.work(100));
@@ -1136,117 +1194,7 @@ fn it_waits_quietly_when_it_cannot_leave() {
     assert!((2..=4).contains(&asked), "asked {asked} times in 3 s");
     assert_eq!((view.work(), h.rect()), (h.work(100), NATIVE));
     h.ask("over 0");
-    h.until("out", |h| h.ask("loaded") == "false");
-    assert_eq!((view.work(), h.rect()), (h.work(48), NATIVE));
-}
-
-#[test]
-fn a_killed_ace_rig_leaves_the_sizes_behind() {
-    let mut h = Host::new("right", &[]);
-    let mut rig = Rig::new(&h, &[]);
-    eventually("written", || h.has_file("sizes"));
-    rig.kill();
-    h.until("out", |h| h.ask("loaded") == "false");
-    let sizes = Sizes::read(&h.dir).unwrap();
-    assert_eq!((sizes.own, sizes.ours, sizes.pid), (48, 100, h.child.id()));
-    // Another process with the same number.
-    Sizes { started: sizes.started + 1, ..sizes }.write(&h.dir).unwrap();
-    assert_eq!((Sizes::read(&h.dir), h.has_file("sizes")), (None, false));
-    // Another scaling.
-    sizes.write(&h.dir).unwrap();
-    assert_eq!(Sizes::read(&h.dir), Some(sizes));
-    h.ask("dpi 144");
-    assert_eq!(Sizes::read(&h.dir), Some(Sizes { own: 72, ours: 150, dpi: 144, ..sizes }));
-    let rest = format!("{} {} {}", sizes.window, sizes.pid, sizes.started);
-    for bad in ["48 100".into(), format!("48 48 96 {rest}"), format!("48 9000 96 {rest}"), format!("0 100 96 {rest}"), format!("48 100 0 {rest}")] {
-        std::fs::write(h.dir.join("sizes"), &bad).unwrap();
-        assert_eq!((Sizes::read(&h.dir), h.has_file("sizes")), (None, false), "{bad}");
-    }
-}
-
-// ---- Explorer has a thickness of its own in mind, and goes back to it
-
-/// Whatever it takes to change its mind, it has been seen to before the library lets go.
-#[test]
-fn it_lets_go_when_explorer_uses_its_own_size_again() {
-    for edge in ["right", "bottom"] {
-        for learns in 1..=3 {
-            for (way, hidden) in [("OFF", true), ("OFF", false), ("stop", true), ("event", true)] {
-                let what = format!("{edge}, lesson {learns}, {way}, hidden: {hidden}");
-                let mut h = Host::new(edge, &[]);
-                let own = h.rect();
-                let (s, rx) = h.load(thick(64));
-                h.until("wider", |h| h.rect() != own);
-                h.ask("correcting 0");
-                assert_eq!(h.ask(&format!("believes {learns}")), "64");
-                if hidden {
-                    h.ask("show 0");
-                    s.set_work_area(SCREEN);
-                }
-                let mut s = Some(s);
-                match way {
-                    "stop" => s.take().unwrap().stop().unwrap(),
-                    "event" => drop(unsafe { SetEvent(stop_event(h.child.id()).unwrap().0) }),
-                    _ => std::fs::write(h.dir.join("OFF"), "").unwrap(),
-                }
-                let begun = Instant::now();
-                while h.ask("hooked") == "true" {
-                    assert!(begun.elapsed() < Duration::from_secs(12), "{what}");
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-                assert_eq!(h.ask("belief"), "48", "{what}");
-                // Now the space is claimed, and nobody is there to correct what it makes of it.
-                taskbar_hook::proto::set_stand_in_work(h.window() as usize, SCREEN, true);
-                std::thread::sleep(Duration::from_millis(700));
-                assert_eq!((h.rect(), h.ask("visible")), (own, (way != "stop").to_string()), "{what}");
-                if way != "stop" {
-                    let Event::Left(why) = wait_for(&rx, |e| *e != Event::Healthy) else { panic!("{what}") };
-                    assert!(why.contains(&format!("lesson {learns}")) || !hidden, "{why}");
-                }
-            }
-        }
-    }
-}
-
-/// Nothing helps. Then the library stays and holds the size, until Explorer comes round.
-#[test]
-fn it_stays_while_explorer_uses_our_size() {
-    let mut h = Host::new("right", &[]);
-    let (s, rx) = h.load(thick(64));
-    h.until("wider", |h| h.rect().w() == 64);
-    h.ask("correcting 0");
-    h.ask("believes 0");
-    std::fs::write(h.dir.join("OFF"), "").unwrap();
-    let Event::Left(why) = wait_for(&rx, |e| *e != Event::Healthy) else { panic!() };
-    assert!(why.contains("Explorer still uses"), "{why}");
-    let strips = |h: &mut Host| h.ask("strips").parse::<u32>().unwrap();
-    let before = strips(&mut h);
-    for _ in 0..200 {
-        assert_eq!((h.rect(), h.ask("hooked")), (NATIVE, "true".into()));
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert!(strips(&mut h) - before < 10, "looked now and then only");
-    h.ask("comes-round");
-    h.until("out", |h| h.ask("loaded") == "false");
-    s.set_work_area(SCREEN);
-    std::thread::sleep(Duration::from_millis(500));
-    assert_eq!((h.rect(), s.work_area()), (NATIVE, h.work(48)));
-    assert!(!h.has_file("tripped"));
-}
-
-/// The size is withdrawn, and the library stays loaded.
-#[test]
-fn explorer_forgets_a_size_that_is_withdrawn() {
-    let mut h = Host::new("right", &[]);
-    let (s, _rx) = h.load(thick(64));
-    h.until("wider", |h| h.rect().w() == 64);
-    h.ask("correcting 0");
-    h.ask("believes 2");
-    s.apply(thick(0)).unwrap();
-    h.until("learned", |h| h.ask("belief") == "48");
-    eventually("done", || !s.settling());
-    assert_eq!((h.rect(), s.work_area()), (NATIVE, h.work(48)));
-    s.stop().unwrap();
+    h.until("out", |h| h.is_out());
 }
 
 // ---- 4 to 6. What is inside the bar, on a real XAML island
@@ -1460,7 +1408,7 @@ fn ace_rig_being_killed_undoes_the_xaml_too() {
     h.until("a dock", |h| h.is_dock());
     h.input(WM_POINTERUPDATE, 1, 2530, 720);
     rig.kill();
-    h.until("unhooked", |h| h.ask("hooked") == "false");
+    h.until("unhooked", |h| h.is_out());
     assert_eq!((h.rect(), h.ask("region")), (NATIVE, "0 0 48 1440".into()));
     h.until("everything as it was", |h| PARTS.iter().map(|p| h.look(p)).collect::<Vec<_>>() == before);
 }
@@ -1881,7 +1829,7 @@ fn a_file_keeps_it_out_of_the_xaml() {
     assert_eq!((h.rect(), h.ask("region"), s.work_area()), (NATIVE, "0 0 48 1440".into(), h.work(48)), "all of it or nothing");
     assert_eq!(hit(h.window(), SCREEN.l + 2514, SCREEN.t + 700), HTCLIENT as isize, "nor can it be dragged");
     s.stop().unwrap();
-    h.until("and it unloads", |h| h.ask("loaded") == "false");
+    h.until("and it unloads", |h| h.is_out());
 }
 
 /// They were there once, so they are looked for again, whatever the last search ended with.
@@ -1908,9 +1856,9 @@ fn many_loads_with_xaml_leak_nothing() {
     let mut h = Host::new("right", &["--xaml"]);
     let before = h.look("TaskbarFrameRepeater");
     let cycle = |h: &mut Host| {
-        let (s, _rx) = h.load(Config { align: 0, dock: true, ..thick(80) });
+        let (s, _rx) = h.load(Config { align: 0, ..thick(0) });
         known(&s, ALL);
-        h.until("a dock", |h| h.is_dock());
+        h.until("moved up", |h| h.look("TaskbarFrameRepeater") != before);
         s.stop().unwrap();
         h.until("laid out as before", |h| h.look("TaskbarFrameRepeater") == before);
     };

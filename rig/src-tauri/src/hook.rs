@@ -133,16 +133,23 @@ pub fn shortfall() -> Option<String> {
     os::shortfall()
 }
 
-/// Once the library has left: Windows' own thickness of the main taskbar, and the last one the
-/// library gave it, in real pixels. Explorer may use the latter again. None while it is loaded.
-pub fn left_behind() -> Option<(i32, i32)> {
-    os::left_behind()
+/// Whether this Explorer has had a taskbar size of ours, or has a library that may have given it
+/// one. It was seen to bring that size and its strip back whenever the taskbar is hidden, and to
+/// forget it only by restarting.
+pub fn used() -> bool {
+    os::used()
 }
 
-/// The part inside Explorer is on its way out, or gives the taskbar its own size back. Until it
-/// has done so nobody else is to move or hide the taskbar, or to touch its space.
-pub fn settling() -> bool {
-    os::settling()
+/// Whether a library that is not at work for this Ace Rig is in Explorer. Once Explorer has had a
+/// size of ours the library stays until Explorer closes, and holds Windows' own.
+pub fn stays() -> bool {
+    os::stays()
+}
+
+/// Closes Explorer the way installers do and starts it again. Its folder windows close. Only for
+/// the user's own click, after they were told that.
+pub fn restart_explorer() -> Result<(), String> {
+    os::restart_explorer()
 }
 
 /// Why it was not loaded when `wait_until_ready` waited in vain.
@@ -191,11 +198,14 @@ mod os {
     pub fn shortfall() -> Option<String> {
         None
     }
-    pub fn left_behind() -> Option<(i32, i32)> {
-        None
-    }
-    pub fn settling() -> bool {
+    pub fn used() -> bool {
         false
+    }
+    pub fn stays() -> bool {
+        false
+    }
+    pub fn restart_explorer() -> Result<(), String> {
+        Err("This needs Windows.".into())
     }
     pub fn follow(_: u32) -> Box<dyn FnOnce()> {
         Box::new(|| {})
@@ -209,13 +219,11 @@ mod os {
 mod os {
     use super::*;
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{mpsc, Mutex, MutexGuard, OnceLock};
     use std::time::{Duration, Instant};
     use taskbar_hook::control::{self, Event, LiveConsent, Options, Refusal, Session, Target, LIVE_FILE};
     use taskbar_hook::guard::Guard;
     use taskbar_hook::proto::{self, Config};
-    use taskbar_hook::sizes::Sizes;
 
     const LIBRARY: &str = "ace_taskbar_hook.dll";
     /// With this file in the state folder, Windows' own menu stays closed after a right-click on
@@ -306,10 +314,6 @@ mod os {
         unable: Option<String>,
         /// Explorer was restarted, and its taskbar did not get ready in time.
         too_busy: bool,
-        /// See `left_behind`.
-        left: Option<Sizes>,
-        /// What an earlier Ace Rig wrote down about it has been looked for.
-        looked: bool,
     }
 
     struct Hub {
@@ -468,45 +472,71 @@ mod os {
         }
     }
 
-    pub fn left_behind() -> Option<(i32, i32)> {
-        // Busy: it is being loaded or taken out, and sees to it itself.
-        let mut w = hub().work.try_lock().ok()?;
-        if let Some(s) = &w.session {
-            if s.running() {
-                return None;
-            }
-            w.left = s.sizes().or(w.left);
-        }
-        if w.left.is_none() && !std::mem::replace(&mut w.looked, true) {
-            w.left = Sizes::read(&state_dir());
-        }
-        let Some(left) = w.left?.now() else {
-            w.left = None;
-            Sizes::forget(&state_dir());
-            return None;
+    /// The process that shows the taskbar. Looks only.
+    fn explorer() -> Option<u32> {
+        #[cfg(test)]
+        return match &*lock(&STAND_IN) {
+            Some((Target::StandIn { pid, .. }, _)) => Some(*pid),
+            _ => None,
         };
-        w.left = Some(left);
-        // While a library is in there, perhaps another Ace Rig's, it sees to it itself.
-        (!proto::held_in(left.pid)).then_some((left.own, left.ours))
+        #[cfg(not(test))]
+        control::taskbar_process()
     }
 
-    /// `disable` is waiting for it, and holds the lock.
-    static LEAVING: AtomicBool = AtomicBool::new(false);
-
-    pub fn settling() -> bool {
-        if LEAVING.load(Ordering::SeqCst) {
-            return true;
-        }
-        let Ok(w) = hub().work.try_lock() else { return false };
-        match &w.session {
-            Some(s) if s.running() => s.settling(),
-            Some(s) => proto::held_in(s.process()),
-            None => w.left.is_some_and(|l| proto::held_in(l.pid)),
-        }
+    pub fn used() -> bool {
+        explorer().is_some_and(proto::used_in) || stays()
     }
 
+    pub fn stays() -> bool {
+        // Busy: it is being loaded or taken out just now.
+        let at_work = hub().work.try_lock().map_or(true, |w| w.session.as_ref().is_some_and(Session::running));
+        !at_work && explorer().is_some_and(proto::held_in)
+    }
+
+    pub fn restart_explorer() -> Result<(), String> {
+        let pid = explorer().ok_or("Windows Explorer shows no taskbar just now.")?;
+        restart::close_and_start(pid).map_err(|e| format!("Windows Explorer did not restart (error {e}). You can do it in Task Manager: choose Windows Explorer, then Restart."))?;
+        // Windows starts it again itself. Should that fail, there must still be a taskbar.
+        let begun = Instant::now();
+        while !cfg!(test) && explorer().is_none_or(|now| now == pid) {
+            if begun.elapsed() > Duration::from_secs(5) {
+                let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+                return std::process::Command::new(PathBuf::from(windows).join("explorer.exe")).spawn().map(drop).map_err(|e| format!("Windows Explorer could not be started: {e}"));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Ok(())
+    }
+
+    /// Windows' Restart Manager, which knows how to close Explorer and bring it back.
+    mod restart {
+        use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
+        use windows_sys::Win32::System::RestartManager::*;
+        use windows_sys::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+
+        pub fn close_and_start(pid: u32) -> Result<(), u32> {
+            let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+            let (mut started, mut a, mut b, mut c) = (zero, zero, zero, zero);
+            unsafe {
+                let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+                let known = !h.is_null() && GetProcessTimes(h, &mut started, &mut a, &mut b, &mut c) != 0;
+                CloseHandle(h);
+                if !known {
+                    return Err(windows_sys::Win32::Foundation::GetLastError());
+                }
+                let ok = |e: u32| if e == 0 { Ok(()) } else { Err(e) };
+                let (mut session, mut key) = (0, [0u16; 33]);
+                ok(RmStartSession(&mut session, 0, key.as_mut_ptr()))?;
+                let one = RM_UNIQUE_PROCESS { dwProcessId: pid, ProcessStartTime: started };
+                let done = ok(RmRegisterResources(session, 0, std::ptr::null(), 1, &one, 0, std::ptr::null())).and_then(|_| ok(RmShutdown(session, 0, None)));
+                // Even after a failure: it starts whatever was closed.
+                RmRestart(session, 0, None);
+                RmEndSession(session);
+                done
+            }
+        }
+    }
     fn load(w: &mut Work, dir: &Path, c: &HookConfig) -> Result<(), String> {
-        w.left = w.session.as_ref().and_then(Session::sizes).or(w.left);
         w.session = None;
         w.unable = None;
         w.too_busy = false;
@@ -591,13 +621,13 @@ mod os {
     }
 
     pub fn follow(rig: u32) -> Box<dyn FnOnce()> {
-        let f = control::Follower::follow(&state_dir(), rig, control::taskbar_process);
+        let f = control::Follower::follow(&state_dir(), rig, explorer);
         Box::new(move || f.see_off(Duration::from_secs(5)))
     }
 
     pub fn wait_until_out() {
         let begun = Instant::now();
-        while control::taskbar_process().is_some_and(proto::held_in) && begun.elapsed() < Duration::from_secs(4) {
+        while explorer().is_some_and(|pid| !proto::settled_in(pid)) && begun.elapsed() < Duration::from_secs(4) {
             std::thread::sleep(Duration::from_millis(30));
         }
     }
@@ -607,14 +637,10 @@ mod os {
         w.turn += 1;
         w.too_busy = false;
         let Some(s) = w.session.take() else { return Ok(()) };
-        w.left = s.sizes().or(w.left);
         if s.running() {
             *lock(&hub().status) = Some(HookStatus::Off);
         }
-        LEAVING.store(true, Ordering::SeqCst);
-        let done = s.stop();
-        LEAVING.store(false, Ordering::SeqCst);
-        done
+        s.stop()
     }
 
     pub fn hold_hidden(on: bool) -> Result<(), String> {
@@ -629,22 +655,6 @@ mod os {
         } else {
             let _ = std::fs::remove_file(file);
         }
-    }
-
-    /// As a new Ace Rig, or the guard process: only the files know anything.
-    #[cfg(test)]
-    pub fn start_over() -> PathBuf {
-        let mut w = lock(&hub().work);
-        (w.session, w.left, w.looked) = (None, None, false);
-        state_dir()
-    }
-
-    /// After a trip that was meant.
-    #[cfg(test)]
-    pub fn forget_trip() {
-        lock(&hub().work).session = None;
-        *lock(&hub().status) = None;
-        let _ = std::fs::remove_dir_all(state_dir());
     }
 
     #[cfg(test)]
@@ -914,7 +924,7 @@ mod os {
 }
 
 #[cfg(all(test, windows))]
-pub use os::{forget_trip, off_file, start_over, tests::Host};
+pub use os::{off_file, tests::Host};
 
 /// Tests that use the one hub or the stand-in taskbar take turns, and so does one that takes
 /// the time: the stand-in is built by its test, which keeps the PC busy.
