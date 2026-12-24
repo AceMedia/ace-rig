@@ -415,7 +415,11 @@ fn run(module: *mut c_void) -> bool {
         if !ask(c, c.messages.detach, 2000) || !c.clean.load(Acquire) {
             // Hung, or someone else has hooked the window over us and must go first.
             unsafe { Sleep(wait) };
-            wait = (wait * 2).min(1000);
+            // It may only be staying a little, to see what Explorer does.
+            wait = (wait * 2).min(if c.bar.leaving() { 60 } else { 1000 });
+        }
+        if c.bar.leaving() {
+            work::settle(c, true);
         }
     }
     work::settle(c, true);

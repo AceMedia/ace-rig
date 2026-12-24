@@ -386,6 +386,14 @@ impl Session {
         self.loaded.block.caps.load(Acquire)
     }
 
+    /// Windows' own thickness of the taskbar and the last one the library gave it, in real
+    /// pixels. None when it never had one of ours.
+    pub fn thicknesses(&self) -> Option<(i32, i32)> {
+        let b = &self.loaded.block;
+        let (own, ours) = (b.own_px.load(Acquire), b.our_px.load(Acquire));
+        (own > 0 && ours > 0 && ours != own).then_some((own, ours))
+    }
+
     /// The library's last remark, for a log.
     pub fn remark(&self) -> String {
         self.loaded.block.reason()
