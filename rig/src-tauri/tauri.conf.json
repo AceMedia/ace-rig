@@ -1,0 +1,47 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Ace Rig",
+  "version": "0.2.0-alpha.1",
+  "identifier": "ninja.acemedia.rig",
+  "build": {
+    "frontendDist": "../ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "Ace Rig",
+        "width": 1060,
+        "height": 720,
+        "minWidth": 840,
+        "minHeight": 560,
+        "decorations": false,
+        "shadow": true,
+        "visible": false,
+        "center": true
+      },
+      {
+        "label": "popup",
+        "title": "Ace Rig",
+        "url": "popup.html",
+        "width": 340,
+        "height": 430,
+        "decorations": false,
+        "shadow": true,
+        "visible": false,
+        "resizable": false,
+        "skipTaskbar": true,
+        "alwaysOnTop": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.ico"]
+  }
+}

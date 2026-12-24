@@ -1,0 +1,289 @@
+// Ace Rig main window.
+const win = T.window.getCurrentWindow();
+const page = $('#page');
+let snap = null;
+let settings = null;
+let tab = 'overview';
+const open = new Set(); // metric cards showing their detail
+
+function confirmBox(title, body, okLabel = 'OK', danger = false) {
+  return new Promise((resolve) => {
+    const done = (v) => { scrim.remove(); resolve(v); };
+    const ok = key(okLabel, () => done(true), danger ? 'close' : '');
+    const cancel = key('Cancel', () => done(false), 'btn-ghost');
+    const scrim = el('div', { class: 'scrim', onkeydown: (e) => e.key === 'Escape' && done(false) },
+      el('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
+        el('h3', {}, title), el('p', {}, body), el('div', { class: 'actions' }, cassette(cancel, ok))));
+    document.body.append(scrim);
+    cancel.focus();
+  });
+}
+
+function runningList() {
+  const r = (snap?.distros || []).filter((d) => d.state === 'Running').map((d) => d.name);
+  return r.length ? 'Running now: ' + r.join(', ') + '.' : 'No distro is running.';
+}
+async function shutdown() {
+  if (settings.confirm_shutdown && !(await confirmBox('Shut down WSL?', 'Everything running inside WSL will be stopped.\n' + runningList(), 'Shut down', true))) return;
+  act(invoke('wsl_shutdown'), 'WSL shut down');
+}
+async function restart() {
+  if (!(await confirmBox('Restart WSL?', 'Everything running inside WSL will be stopped, then WSL starts again with the saved settings.\n' + runningList(), 'Restart', true))) return;
+  act(invoke('wsl_restart'), 'WSL restarting');
+}
+
+// ---------- pages ----------
+const pages = {
+  overview() {
+    const head = el('header', {},
+      el('div', {}, el('h1', {}, 'Overview'), el('p', { id: 'ov-line' }, '')),
+      el('div', { class: 'actions', id: 'ov-actions' }));
+    const pending = el('div', { class: 'banner hidden', id: 'ov-pending' },
+      el('span', {}, 'WSL settings have changed since it started. They apply after a restart.'),
+      key('Restart WSL', restart));
+    const cards = Object.entries(METRICS).map(([id, m]) => el('section', {
+      class: 'card metric', tabindex: '0', role: 'button', 'aria-expanded': String(open.has(id)), 'data-metric': id,
+      onclick: (e) => { if (!e.target.closest('.detail')) toggleMetric(id); },
+      onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleMetric(id); } },
+    },
+      el('div', {},
+        el('div', { class: 'pixel label' }, m.title),
+        el('div', { class: 'big' }, el('span', { 'data-big': '' }, '--'), ' ', el('small', { 'data-unit': '' })),
+        el('div', { class: 'sub', 'data-sub': '' }),
+        el('div', { class: 'legend' }, el('span', {}, el('i', { class: 'w' }), 'WSL'), el('span', {}, el('i', {}), 'Whole PC'))),
+      el('canvas', { 'aria-label': m.title + ' history' }),
+      el('div', { class: 'detail' + (open.has(id) ? '' : ' hidden'), 'data-detail': '' })));
+    page.replaceChildren(head, pending, ...cards);
+  },
+
+  distros() {
+    page.replaceChildren(
+      el('header', {}, el('div', {}, el('h1', {}, 'Distros'), el('p', {}, 'Every Linux distribution registered with WSL on this PC.'))),
+      el('div', { class: 'card' }, el('table', {},
+        el('thead', {}, el('tr', {}, el('th', {}, 'Name'), el('th', {}, 'State'), el('th', {}, 'WSL'), el('th', { class: 'r' }, 'Disk'), el('th', {}, ''))),
+        el('tbody', { id: 'distro-rows' }))),
+      el('p', { class: 'muted', style: 'margin-top:12px' }, 'Export, import, clone, move and resize arrive in a later build.'));
+  },
+
+  limits() {
+    const totalGb = Math.round((snap?.host_mem_total || 16 * GB) / GB);
+    const cores = snap?.cores || 4;
+    const mem = Math.round(snap?.limit_mem_gb || Math.max(1, totalGb / 2));
+    const cpu = snap?.limit_cpus || cores;
+    const memIn = el('input', { type: 'range', min: 1, max: Math.max(2, totalGb - 2), value: Math.min(mem, totalGb - 2), 'aria-label': 'Memory limit in GB' });
+    const cpuIn = el('input', { type: 'range', min: 1, max: cores, value: Math.min(cpu, cores), 'aria-label': 'Processor limit' });
+    const memOut = el('b'), cpuOut = el('b');
+    const show = () => { memOut.textContent = memIn.value + ' GB'; cpuOut.textContent = cpuIn.value + ' threads'; };
+    memIn.oninput = cpuIn.oninput = show; show();
+    const apply = async (m, c) => {
+      if (!(await act(invoke('set_limits', { memoryGb: Number(m), processors: Number(c) })))) return;
+      memIn.value = m; cpuIn.value = c; show();
+      if (snap?.wsl_running) {
+        if (await confirmBox('Limit saved', `WSL is limited to ${m} GB and ${c} threads from its next start.\nRestart WSL now to apply it? ` + runningList(), 'Restart now', true)) act(invoke('wsl_restart'), 'WSL restarting');
+      } else toast(`Limit set to ${m} GB and ${c} threads`);
+    };
+    page.replaceChildren(
+      el('header', {}, el('div', {}, el('h1', {}, 'Limits'), el('p', {}, 'How much of this PC WSL may use. A new limit applies when WSL next starts.'))),
+      el('div', { class: 'card' },
+        el('div', { class: 'slider-head' }, el('span', { class: 'pixel muted' }, 'Memory'), memOut), memIn,
+        el('p', { class: 'muted' }, `This PC has ${totalGb} GB. Leave some for Windows and whatever else you run.`),
+        el('div', { style: 'height:14px' }),
+        el('div', { class: 'slider-head' }, el('span', { class: 'pixel muted' }, 'Processors'), cpuOut), cpuIn,
+        el('div', { class: 'actions', style: 'margin-top:14px' }, key('Apply', () => apply(memIn.value, cpuIn.value)))),
+      el('h2', { class: 'group' }, 'Presets'),
+      el('div', { class: 'card' }, el('div', { class: 'actions' }, cassette(
+        (settings.presets || []).map((p) => key(`${p.name}  ${p.memory_gb} GB / ${p.processors}`, () => apply(p.memory_gb, p.processors), 'btn-ghost'))))));
+  },
+
+  async wslconfig() {
+    const entries = await invoke('read_wslconfig');
+    const current = (s, k) => entries.find((e) => e.section.toLowerCase() === s.toLowerCase() && e.key.toLowerCase() === k.toLowerCase())?.value ?? '';
+    const changes = new Map();
+    const saveBtn = key('Save changes', save); saveBtn.disabled = true;
+    const note = (s, k, v, was, tag) => {
+      if (v === was) changes.delete(s + '.' + k); else changes.set(s + '.' + k, { section: s, key: k, value: v === '' ? null : v });
+      tag.textContent = changes.has(s + '.' + k) ? 'Changed, not saved' : '';
+      saveBtn.disabled = !changes.size;
+    };
+    async function save() {
+      if (!(await act(invoke('write_wslconfig', { changes: [...changes.values()] }), 'Saved to .wslconfig'))) return;
+      if (snap?.wsl_running && (await confirmBox('Saved', 'These settings apply when WSL next starts.\nRestart WSL now? ' + runningList(), 'Restart now', true))) act(invoke('wsl_restart'), 'WSL restarting');
+      go('wslconfig');
+    }
+    const groups = WSLCONFIG.flatMap((g) => [el('h2', { class: 'group' }, g.group), el('div', { class: 'card' }, g.items.map((it) => {
+      const was = current(it.s, it.k);
+      const tag = el('div', { class: 'changed' });
+      let input;
+      if (it.type === 'bool' || it.type === 'select') {
+        const opts = it.type === 'bool' ? ['true', 'false'] : it.options;
+        input = el('select', { 'aria-label': it.label }, el('option', { value: '' }, `Default (${it.def})`), opts.map((o) => el('option', { value: o }, o)));
+        input.value = opts.find((o) => o.toLowerCase() === was.toLowerCase()) ?? '';
+        if (was && input.value === '') { input.append(el('option', { value: was }, was)); input.value = was; }
+      } else {
+        input = el('input', { type: 'text', value: was, placeholder: it.def ? 'Default: ' + it.def : 'Not set', 'aria-label': it.label, spellcheck: 'false' });
+      }
+      input.oninput = input.onchange = () => {
+        const v = input.value.trim();
+        const bad = (it.type === 'number' && v && !/^-?\d+$/.test(v)) || (it.type === 'size' && v && !/^\d+(\.\d+)?\s*(GB|MB|KB|TB)?$/i.test(v));
+        input.style.borderColor = bad ? 'var(--bad)' : '';
+        if (bad) { tag.textContent = it.type === 'number' ? 'Needs a whole number' : 'Needs a size such as 8GB'; changes.delete(it.s + '.' + it.k); saveBtn.disabled = !changes.size; }
+        else note(it.s, it.k, v, was, tag);
+      };
+      return el('div', { class: 'field' },
+        el('div', {}, el('div', { class: 'name' }, it.label, el('code', {}, `[${it.s}] ${it.k}`)), el('div', { class: 'help' }, it.help), tag),
+        input);
+    }))]);
+    const known = new Set(WSLCONFIG.flatMap((g) => g.items.map((i) => (i.s + '.' + i.k).toLowerCase())));
+    const other = entries.filter((e) => !known.has((e.section + '.' + e.key).toLowerCase()));
+    page.replaceChildren(
+      el('header', {}, el('div', {}, el('h1', {}, 'WSL settings'), el('p', {}, 'Global settings in .wslconfig. Only the lines you change are rewritten; comments and other keys stay.')), el('div', { class: 'actions' }, saveBtn)),
+      ...groups,
+      ...(other.length ? [el('h2', { class: 'group' }, 'Other keys in the file'), el('div', { class: 'card' }, other.map((e) => el('div', { class: 'field' }, el('div', { class: 'name' }, e.key, el('code', {}, `[${e.section}]`)), el('div', { class: 'mono' }, e.value))))] : []));
+  },
+
+  options() {
+    const s = settings;
+    const save = () => act(invoke('save_settings', { settings: s }));
+    const sw = (prop, label, help) => {
+      const input = el('input', { type: 'checkbox', role: 'switch', 'aria-label': label });
+      input.checked = !!s[prop];
+      input.onchange = () => { s[prop] = input.checked; save(); };
+      return el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, label), el('div', { class: 'help' }, help)), el('label', { class: 'switch' }, input));
+    };
+    const sel = (prop, label, help, opts, num) => {
+      const input = el('select', { 'aria-label': label }, opts.map(([v, t]) => el('option', { value: v }, t)));
+      input.value = String(s[prop]);
+      input.onchange = () => { s[prop] = num ? Number(input.value) : input.value; save(); if (prop === 'theme') applyTheme(s.theme); };
+      return el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, label), el('div', { class: 'help' }, help)), input);
+    };
+    page.replaceChildren(
+      el('header', {}, el('div', {}, el('h1', {}, 'Options'), el('p', {}, 'How Ace Rig itself looks and behaves.'))),
+      el('h2', { class: 'group' }, 'Appearance'),
+      el('div', { class: 'card' },
+        sel('theme', 'Theme', 'Follow Windows, or always dark or light.', [['system', 'Follow Windows'], ['dark', 'Dark'], ['light', 'Light']])),
+      el('h2', { class: 'group' }, 'Tray'),
+      el('div', { class: 'card' },
+        sw('show_cpu_icon', 'CPU chart icon', 'A tray icon charting WSL\'s share of the PC\'s processor. Click it for detail.'),
+        sw('show_mem_icon', 'Memory chart icon', 'A tray icon charting WSL\'s share of the PC\'s memory. Click it for detail.'),
+        sw('glitch', 'Glitch when WSL is busy', 'The tray glyph glitches while WSL starts, stops or works hard.'),
+        sel('glitch_cpu_percent', 'Busy means', 'WSL processor use, as a share of the whole PC, that counts as busy.', [['2', '2% or more'], ['5', '5% or more'], ['10', '10% or more'], ['25', '25% or more']], true),
+        sel('sample_ms', 'Refresh every', 'How often usage is measured. Faster uses slightly more processor.', [['500', 'Half a second'], ['1000', '1 second'], ['2000', '2 seconds'], ['5000', '5 seconds']], true)),
+      el('h2', { class: 'group' }, 'Behaviour'),
+      el('div', { class: 'card' },
+        sw('close_to_tray', 'Close button keeps Ace Rig in the tray', 'Off: the close button quits Ace Rig.'),
+        sw('confirm_shutdown', 'Ask before shutting WSL down', 'Shows what is running first.'),
+        sw('run_hooks', 'Run Ace WSL hooks', 'Stop the keep-alive programs and run the after-restore commands set up for the original Ace WSL script.')));
+  },
+
+  about() {
+    page.replaceChildren(
+      el('header', {}, el('div', {}, el('h1', {}, 'About'), el('p', {}, 'Ace Rig 0.2.0 alpha 1'))),
+      el('div', { class: 'card' },
+        el('p', {}, 'A tray power tool for the Windows Subsystem for Linux, by Ace Media. Free software under the GNU General Public License, version 3 or later.'),
+        el('p', { class: 'muted', style: 'margin-top:10px' }, 'This is an early build. Profiles and rules, port forwarding, snapshots, USB devices and boot media are planned and not in this build. The tray glyph is a stand-in until the real artwork is added as glyph.png.')),
+      el('div', { class: 'card' }, el('div', { class: 'actions' }, key('Quit Ace Rig', () => invoke('quit'), 'btn-ghost'))));
+  },
+};
+
+function toggleMetric(id) {
+  open.has(id) ? open.delete(id) : open.add(id);
+  const card = $(`[data-metric="${id}"]`);
+  if (!card) return;
+  card.setAttribute('aria-expanded', String(open.has(id)));
+  $('[data-detail]', card).classList.toggle('hidden', !open.has(id));
+  render();
+}
+
+const kv = (v, k) => el('div', { class: 'kv' }, el('b', {}, v), el('span', {}, k));
+function detail(id, s) {
+  const peak = (get) => Math.max(...history.map(get));
+  if (id === 'cpu') return [
+    kv(fmtPct(s.wsl_cpu), 'WSL now'), kv(fmtPct(peak((h) => h.wsl_cpu)), 'WSL peak, last ' + history.length + ' samples'),
+    kv(fmtPct(s.host_cpu), 'Whole PC now'), kv(s.limit_cpus ? s.limit_cpus + ' of ' + s.cores : 'All ' + s.cores, 'Threads WSL may use')];
+  if (id === 'mem') return [
+    kv(fmtGb(s.wsl_mem), 'WSL now'), kv(fmtGb(peak((h) => h.wsl_mem)), 'WSL peak'),
+    kv(s.limit_mem_gb ? s.limit_mem_gb + ' GB' : 'Half of RAM (default)', 'Limit'),
+    kv(fmtGb(s.host_mem_total - s.host_mem_used), 'Free on the PC')];
+  if (id === 'disk') return s.distros.length ? s.distros.map((d) => el('div', { class: 'kv' },
+    el('b', {}, fmtGb(d.disk_bytes)), el('span', {}, d.name),
+    el('div', { class: 'bar' }, el('i', { style: `width:${s.wsl_disk ? (d.disk_bytes / s.wsl_disk) * 100 : 0}%` })))) : [kv('None', 'No distros found')];
+  return [
+    kv(fmtRate(s.wsl_net_rx), 'WSL download'), kv(fmtRate(s.wsl_net_tx), 'WSL upload'),
+    kv(fmtRate(s.host_net_rx), 'PC download'), kv(fmtRate(s.host_net_tx), 'PC upload')];
+}
+
+function render() {
+  if (!snap) return;
+  const s = snap;
+  const st = $('#tb-state');
+  st.firstElementChild.className = 'dot' + (s.active ? ' busy' : s.wsl_running ? ' on' : '');
+  document.body.classList.toggle('glitching', !!s.active && settings.glitch);
+  st.lastElementChild.textContent = s.wsl_running ? `WSL running, ${fmtGb(s.wsl_mem)}` : 'WSL stopped';
+
+  if (tab === 'overview') {
+    $('#ov-line').textContent = s.wsl_running
+      ? `WSL is running ${s.distros.filter((d) => d.state === 'Running').length} of ${s.distros.length} distros.`
+      : `WSL is stopped. ${s.distros.length} distros registered.`;
+    const a = $('#ov-actions');
+    const want = s.wsl_running ? 'run' : 'stop';
+    if (a.dataset.mode !== want) {
+      a.dataset.mode = want;
+      a.replaceChildren(cassette(s.wsl_running ? [key('Restart', restart, 'btn-ghost'), key('Shut down WSL', shutdown, 'close')] : [key('Start WSL', () => act(invoke('wsl_start'), 'Starting WSL'))]));
+    }
+    $('#ov-pending').classList.toggle('hidden', !s.config_pending);
+    for (const [id, m] of Object.entries(METRICS)) {
+      const card = $(`[data-metric="${id}"]`);
+      $('[data-big]', card).textContent = m.big(s);
+      $('[data-unit]', card).textContent = typeof m.unit === 'function' ? m.unit(s) : m.unit;
+      $('[data-sub]', card).textContent = m.sub(s);
+      drawChart($('canvas', card), id);
+      if (open.has(id)) $('[data-detail]', card).replaceChildren(...detail(id, s));
+    }
+  } else if (tab === 'distros') {
+    const rows = $('#distro-rows');
+    const sig = JSON.stringify(s.distros);
+    if (rows.dataset.sig !== sig) {
+      rows.dataset.sig = sig;
+      rows.replaceChildren(...(s.distros.length ? s.distros.map((d) => {
+        const on = d.state === 'Running';
+        return el('tr', {},
+          el('td', {}, el('b', {}, d.name), d.is_default ? [' ', el('span', { class: 'pill def' }, 'DEFAULT')] : null),
+          el('td', {}, el('span', { class: 'pill' + (on ? ' on' : '') }, d.state.toUpperCase())),
+          el('td', {}, d.version),
+          el('td', { class: 'r' }, d.disk_bytes ? fmtGb(d.disk_bytes) : 'unknown'),
+          el('td', {}, el('div', { class: 'actions' }, cassette(
+            key('Shell', () => act(invoke('distro_shell', { name: d.name })), 'btn-ghost'),
+            on ? key('Stop', async () => { if (await confirmBox(`Stop ${d.name}?`, 'Everything running in this distro will be stopped.', 'Stop', true)) act(invoke('distro_terminate', { name: d.name }), d.name + ' stopped'); }, 'btn-ghost')
+               : key('Start', () => act(invoke('distro_start', { name: d.name }), 'Starting ' + d.name), 'btn-ghost'),
+            d.is_default ? null : key('Make default', () => act(invoke('distro_set_default', { name: d.name }), d.name + ' is now the default'), 'btn-ghost')))));
+      }) : [el('tr', {}, el('td', { colspan: 5, class: 'muted' }, 'No distros are registered with WSL.'))]));
+    }
+  }
+}
+
+async function go(name) {
+  tab = pages[name] ? name : 'overview';
+  $$('.nav button').forEach((b) => (b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current')));
+  await pages[tab]();
+  page.scrollTop = 0;
+  render();
+}
+
+(async function init() {
+  upgradeKeys();
+  $('#brand').append(wordmark());
+  $('#win-min').onclick = () => win.minimize();
+  $('#win-max').onclick = () => win.toggleMaximize();
+  $('#win-close').onclick = () => invoke('close_main');
+  $$('.nav button').forEach((b) => (b.onclick = () => go(b.dataset.tab)));
+  settings = await invoke('get_settings');
+  applyTheme(settings.theme);
+  matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => applyTheme(settings.theme));
+  snap = await invoke('get_snapshot');
+  if (snap.cores) pushSnap(snap);
+  await go('overview');
+  listen('snapshot', (e) => { snap = e.payload; pushSnap(snap); render(); });
+  listen('settings', (e) => { settings = e.payload; applyTheme(settings.theme); });
+  listen('goto', (e) => go(e.payload));
+  addEventListener('resize', render);
+})();

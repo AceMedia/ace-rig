@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <title>Ace Rig</title>
+  <link rel="stylesheet" href="vendor/ace-controls/standalone-foundation.css">
+  <link rel="stylesheet" href="vendor/ace-controls/button.min.css">
+  <link rel="stylesheet" href="vendor/ace-controls/geometry.min.css">
+  <link rel="stylesheet" href="vendor/ace-controls/cassette.css">
+  <link rel="stylesheet" href="vendor/ace-controls/control-scale.css">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <div class="frame">
+    <div class="titlebar" data-tauri-drag-region>
+      <span id="brand" class="brand"></span>
+      <span class="state" id="tb-state"><i class="dot"></i><span>Starting</span></span>
+      <div class="grow" data-tauri-drag-region></div>
+      <div class="winbtns ace-controls ace-cassette" style="--ace-cassette-depth:.3;--ace-control-scale:.7" role="group" aria-label="Window controls">
+        <div class="cassette-aperture">
+          <button class="btn btn-small btn-ghost" id="win-min" aria-label="Minimise">_</button>
+          <button class="btn btn-small btn-ghost" id="win-max" aria-label="Maximise or restore">[]</button>
+          <button class="btn btn-small close" id="win-close" aria-label="Close to tray">X</button>
+        </div>
+      </div>
+    </div>
+    <div class="shell">
+      <nav class="nav" aria-label="Sections">
+        <button data-tab="overview" aria-current="page">Overview</button>
+        <button data-tab="distros">Distros</button>
+        <button data-tab="limits">Limits</button>
+        <button data-tab="wslconfig">WSL settings</button>
+        <button data-tab="options">Options</button>
+        <button data-tab="about">About</button>
+        <div class="soon">
+          <span class="pixel">Later</span>
+          <span>Profiles and rules</span><span>Network</span><span>Snapshots</span><span>Devices</span><span>Boot media</span>
+        </div>
+        <div class="foot">0.2.0 alpha 1</div>
+      </nav>
+      <main class="page" id="page" tabindex="-1"></main>
+    </div>
+  </div>
+  <script src="vendor/ace-controls/interaction.min.js" defer></script>
+  <script src="wordmark.js"></script>
+  <script src="shared.js"></script>
+  <script src="schema.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
