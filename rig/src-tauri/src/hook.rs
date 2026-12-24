@@ -112,10 +112,11 @@ pub fn resume(config: &HookConfig) -> Result<(), String> {
     os::resume(config)
 }
 
-/// Waits up to a minute until Explorer has finished building its taskbar, as after signing in.
-/// Returns at once when it has, or when the real taskbar may not be touched anyway.
-pub fn wait_until_ready() {
-    os::wait_until_ready();
+/// Waits up to a minute until Explorer has finished building its taskbar, as after signing in,
+/// and answers promptly. False when it still does not: loading now would look like a hang. When
+/// the real taskbar may not be touched anyway it is true at once, and loading says why.
+pub fn wait_until_ready() -> bool {
+    os::wait_until_ready()
 }
 
 /// For the guard process: waits until the Ace Rig with this process id has ended. What it
@@ -168,7 +169,9 @@ mod os {
         Err("This needs Windows.".into())
     }
     pub fn wait_until_out() {}
-    pub fn wait_until_ready() {}
+    pub fn wait_until_ready() -> bool {
+        true
+    }
     pub fn shortfall() -> Option<String> {
         None
     }
@@ -296,6 +299,12 @@ mod os {
         let _ = LISTENER.set(f);
     }
 
+    /// Into Ace Rig's log. A test has one of its own.
+    fn note(what: &str) {
+        let dir = if cfg!(test) { state_dir() } else { crate::data_dir() };
+        crate::game::log(&dir, &format!("taskbar: inside Explorer: {what}"));
+    }
+
     fn tell(e: HookEvent) {
         if let HookEvent::Status(s) = &e {
             *lock(&hub().status) = Some(s.clone());
@@ -327,6 +336,7 @@ mod os {
             }
             Event::Menu { x, y } => tell(HookEvent::ContextMenu { x, y }),
             Event::Healthy => {}
+            Event::Remark(what) => note(&what),
             Event::Unable(_) | Event::Able => {
                 let mut w = lock(&hub().work);
                 if w.turn != turn {
@@ -359,12 +369,11 @@ mod os {
         while begun.elapsed() < Duration::from_secs(60) {
             let Ok(t) = target(&state_dir()) else { return false };
             if let Ok(pid) = control::process(&t) {
-                if taskbar_hook::guard::age(pid).is_some_and(|a| a > OLD) {
-                    return true;
+                if taskbar_hook::guard::age(pid).is_none_or(|a| a <= OLD) {
+                    // Its window comes first, the rest a little later.
+                    std::thread::sleep(Duration::from_secs(4));
                 }
-                // Its window comes first, the rest a little later.
-                std::thread::sleep(Duration::from_secs(4));
-                if control::process(&t) == Ok(pid) {
+                if at_ease(&t) && control::process(&t) == Ok(pid) {
                     return true;
                 }
             }
@@ -373,8 +382,24 @@ mod os {
         false
     }
 
-    pub fn wait_until_ready() {
-        ready();
+    /// Whether the taskbar answers promptly several times in a row. Explorer is busy after
+    /// signing in, and a load that waits for it for too long counts as a hang.
+    fn at_ease(t: &Target) -> bool {
+        const IN_A_ROW: u32 = 5;
+        let class = match t {
+            Target::StandIn { class, .. } => class.as_str(),
+            Target::Live(_) => proto::LIVE_CLASS,
+        };
+        (0..IN_A_ROW).all(|i| {
+            if i > 0 {
+                std::thread::sleep(Duration::from_millis(400));
+            }
+            crate::taskbar::answers_as(class)
+        })
+    }
+
+    pub fn wait_until_ready() -> bool {
+        target(&state_dir()).is_err() || ready()
     }
 
     /// Explorer was restarted the ordinary way: load again once its taskbar is back.
@@ -581,7 +606,7 @@ mod os {
         fn waits_for_a_taskbar_that_is_still_being_built() {
             let _alone = lock(&super::super::ALONE);
             let begun = Instant::now();
-            wait_until_ready();
+            assert!(wait_until_ready());
             assert!(begun.elapsed() < Duration::from_secs(1), "nothing may be touched, so nothing to wait for");
             let nowhere = Target::StandIn { class: "AceRigTest.Not.There".into(), pid: std::process::id(), screen: Rect::default() };
             *lock(&STAND_IN) = Some((nowhere, PathBuf::new()));
@@ -593,6 +618,41 @@ mod os {
             assert!(waiting.join().unwrap());
             assert!(there.elapsed() > Duration::from_secs(3), "and a little longer: {:?}", there.elapsed());
             drop(h);
+        }
+
+        #[test]
+        fn a_busy_taskbar_is_not_ready_yet() {
+            let _alone = lock(&super::super::ALONE);
+            let mut h = Host::new("busy", &[]);
+            let t = target(&state_dir()).unwrap();
+            assert!(at_ease(&t));
+            // Busy now and then, as while signing in: one prompt answer says little.
+            let begun = Instant::now();
+            let waiting = std::thread::spawn(ready);
+            std::thread::sleep(Duration::from_millis(3500));
+            for _ in 0..3 {
+                h.ask("hang 900");
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            let calm = begun.elapsed();
+            assert!(!waiting.is_finished());
+            assert!(waiting.join().unwrap());
+            assert!(begun.elapsed() > calm + Duration::from_secs(1), "{:?} after {calm:?}", begun.elapsed());
+        }
+
+        #[test]
+        fn contents_that_do_not_follow_are_reported_and_logged() {
+            let _alone = lock(&super::super::ALONE);
+            let dir = state_dir();
+            let mut h = Host::new("bound", &["--xaml", "--bound"]);
+            assert_eq!(enable(&HookConfig { thickness: 64, ..HookConfig::default() }), Ok(()));
+            until("reported", || shortfall().is_some_and(|s| s.contains("do not fill it")));
+            until("Windows' own size", || h.ask("bridge") == "48 1440");
+            assert_eq!(status(), HookStatus::On);
+            until("logged", || std::fs::read_to_string(dir.join("rig.log")).is_ok_and(|s| s.contains("inside Explorer: The taskbar's contents do not fill it")));
+            disable().unwrap();
+            drop(h);
+            let _ = std::fs::remove_dir_all(dir);
         }
 
         #[test]

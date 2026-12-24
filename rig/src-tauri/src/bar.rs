@@ -410,12 +410,16 @@ fn moved(seen: &mut Option<Edge>, now: Option<Edge>) -> bool {
 fn load_at_start(app: &AppHandle) {
     const TRIES: u32 = 3;
     for n in 1..=TRIES {
-        hook::wait_until_ready();
+        let ready = hook::wait_until_ready();
         // Meanwhile the user may have changed it, or it was loaded by a click.
         if QUITTING.load(Ordering::SeqCst) || !saved(app).hook || APPLIED.lock().unwrap().is_some() {
             return;
         }
-        if apply_hook(app, false, None).is_ok() || matches!(hook::status(), HookStatus::Tripped { .. }) {
+        if !ready {
+            // Loading it into an Explorer this busy would count as a hang and turn it off.
+            log("the Explorer part was not loaded: the taskbar does not answer promptly yet");
+            *ERROR.lock().unwrap() = Some("The Windows taskbar was too busy after the start. Turn this off and on again to try once more.".into());
+        } else if apply_hook(app, false, None).is_ok() || matches!(hook::status(), HookStatus::Tripped { .. }) {
             break;
         }
         if n < TRIES {

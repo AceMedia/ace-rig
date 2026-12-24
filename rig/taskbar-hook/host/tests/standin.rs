@@ -152,11 +152,12 @@ fn eventually(what: &str, f: impl Fn() -> bool) {
     }
 }
 
+/// Remarks only when they are what is asked for.
 fn wait_for(rx: &mpsc::Receiver<Event>, f: impl Fn(&Event) -> bool) -> Event {
     let end = Instant::now() + Duration::from_secs(15);
     loop {
         let e = rx.recv_timeout(end.saturating_duration_since(Instant::now())).expect("the event did not come");
-        if f(&e) {
+        if !matches!(e, Event::Remark(_)) && f(&e) {
             return e;
         }
     }
@@ -956,6 +957,42 @@ fn space_that_was_taken_back_many_times_is_put_right_later() {
     s.stop().unwrap();
 }
 
+/// Slides the bar to a place in so many milliseconds, in steps as Ace Rig makes them.
+fn glide(h: &Host, from: i32, to: i32, ms: u64) {
+    let begun = Instant::now();
+    loop {
+        let part = (begun.elapsed().as_millis() as f64 / ms as f64).min(1.0);
+        slide(h, from + ((to - from) as f64 * part) as i32, SWP_NOSENDCHANGING);
+        if part >= 1.0 {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(8));
+    }
+}
+
+#[test]
+fn sliding_again_and_again_is_no_fight_for_the_shape() {
+    for (dock, late, ms) in [(false, "late 0", 200), (false, "late 0", 600), (true, "late 0", 600), (false, "late 1", 600)] {
+        let mut h = Host::new("right", &["--xaml"]);
+        let (s, rx) = h.load(Config { dock, ..thick(100) });
+        h.until("changed", |h| h.rect().w() >= 100 && h.is_dock() == dock);
+        h.ask("correcting 0");
+        h.ask(late);
+        let l = h.rect().l;
+        for _ in 0..10 {
+            glide(&h, l, 2560, ms);
+            glide(&h, 2560, l, ms);
+        }
+        let tripped: Vec<Event> = rx.try_iter().filter(|e| matches!(e, Event::Tripped(_))).collect();
+        assert_eq!(tripped, [], "dock: {dock}, {late}, {ms} ms");
+        assert_eq!(h.rect().l, l);
+        h.until("the right shape at rest", |h| h.is_dock() == dock && (dock || h.is_whole()));
+        h.ask("late 0");
+        s.stop().unwrap();
+        assert_eq!((h.rect(), h.ask("region")), (NATIVE, "0 0 48 1440".into()));
+    }
+}
+
 // ---- Together with Ace Rig's hiding, which moves the bar from outside
 
 fn slide(h: &Host, x: i32, flags: u32) {
@@ -1344,6 +1381,155 @@ fn new_elements_are_found_again() {
     h.until("start, on the new ones", |h| h.look("TaskbarFrameRepeater").0[1] <= 1);
     s.stop().unwrap();
     assert!(h.look("TaskbarFrameRepeater").2);
+}
+
+/// Explorer may replace a part of its elements, or take them away for a moment. What was done to
+/// those that stay must not pass for their own afterwards.
+#[test]
+fn what_stays_of_the_elements_goes_back_in_the_end() {
+    for more in [vec!["--xaml"], vec!["--xaml", "--nested"]] {
+        for how in ["icons", "away", "both"] {
+            for dock in [false, true] {
+                let mut h = Host::new("right", &more);
+                let (fixed, parts) = (h.ask("fixed"), PARTS.map(|p| h.look(p)));
+                let (s, _rx) = h.load(Config { dock, opacity: Some(50), ..thick(80) });
+                let good = move |h: &mut Host| h.rect().w() >= 80 && h.is_filled() && h.is_dock() == dock && h.look("BackgroundFill").1 == 0.5;
+                h.until("changed", good);
+                let was = h.look("TaskbarFrameRepeater").2;
+                if how != "icons" {
+                    assert_eq!(h.ask("contents 0"), "ok");
+                    std::thread::sleep(Duration::from_millis(600));
+                    assert!(!h.is_dock(), "nothing is cut away without knowing where the icons are");
+                    assert_eq!(h.ask("contents 1"), "ok");
+                }
+                if how != "away" {
+                    assert_eq!(h.ask("new-icons"), "ok");
+                }
+                h.until("changed again", move |h| good(h) && h.look("TaskbarFrameRepeater").2 == was);
+                s.stop().unwrap();
+                std::thread::sleep(Duration::from_millis(300));
+                assert_eq!((h.rect(), h.ask("fixed")), (NATIVE, fixed), "{more:?}, {how}, dock: {dock}");
+                assert_eq!(PARTS.map(|p| h.look(p)), parts, "{more:?}, {how}, dock: {dock}");
+            }
+        }
+    }
+}
+
+/// Docked at every other edge in turn, with its elements laid out before or after the move.
+#[test]
+fn another_edge_leaves_nothing_of_the_old_direction() {
+    let place = |h: &mut Host, edge: &str, first: bool| {
+        let r = at_edge(edge, 48);
+        if first {
+            h.ask(&format!("native {} {} {} {}", r.l, r.t, r.r, r.b));
+            std::thread::sleep(Duration::from_millis(400));
+            assert_eq!(h.ask("turn"), "ok");
+        } else {
+            h.ask(&format!("native {} {} {} {}", r.l, r.t, r.r, r.b));
+            assert_eq!(h.ask("turn"), "ok");
+        }
+    };
+    for (more, dock) in [(vec!["--xaml"], false), (vec!["--xaml", "--nested"], false), (vec!["--xaml"], true)] {
+        for from in EDGES {
+            for to in EDGES.into_iter().filter(|e| *e != from) {
+                let own = {
+                    let mut h = Host::new(to, &more);
+                    (h.rect(), h.ask("fixed"), PARTS.map(|p| h.look(p)))
+                };
+                let mut h = Host::new(from, &more);
+                let (s, _rx) = h.load(Config { dock, ..thick(64) });
+                let width = if dock { 72 } else { 64 };
+                let good = |edge: &'static str| move |h: &mut Host| h.rect() == at_edge(edge, width) && h.is_filled() && h.is_dock() == dock && (dock || h.is_whole());
+                h.until("changed", good(from));
+                place(&mut h, to, from < to);
+                h.until("the same there", good(to));
+                s.stop().unwrap();
+                std::thread::sleep(Duration::from_millis(300));
+                assert_eq!((h.rect(), h.ask("fixed"), PARTS.map(|p| h.look(p))), own, "{more:?}, dock: {dock}, {from} to {to}");
+            }
+        }
+    }
+    // All the way round in one load.
+    let mut h = Host::new("right", &["--xaml"]);
+    let (fixed, was) = (h.ask("fixed"), h.ask("region"));
+    let (s, _rx) = h.load(thick(64));
+    for edge in ["bottom", "left", "top", "right"] {
+        place(&mut h, edge, true);
+        h.until(edge, |h| h.rect() == at_edge(edge, 64) && h.is_filled() && h.is_whole());
+    }
+    s.stop().unwrap();
+    assert_eq!((h.rect(), h.ask("fixed"), h.ask("region")), (NATIVE, fixed, was));
+}
+
+#[test]
+fn contents_that_do_not_follow_end_the_size() {
+    // One cannot be made wider, the other is made narrow again all the time.
+    for (more, say, words) in [(vec!["--xaml", "--bound"], "insist 0", "do not fill it"), (vec!["--xaml"], "insist 1", "its own size")] {
+        for dock in [false, true] {
+            let mut h = Host::new("right", &more);
+            let (fixed, was) = (h.ask("fixed"), h.ask("region"));
+            let (s, rx) = h.load(Config { dock, ..thick(64) });
+            h.until("tried", |h| h.rect().w() >= 64);
+            h.ask(say);
+            let Event::Unable(why) = wait_for(&rx, |e| *e != Event::Healthy) else { panic!() };
+            assert!(why.contains(words), "{why}");
+            h.until("Windows' own", |h| h.rect() == NATIVE && h.ask("region") == was);
+            eventually("the work area too", || s.work_area() == h.work(48));
+            // It stays that way until another size is asked for.
+            s.apply(Config { dock, opacity: Some(70), ..thick(64) }).unwrap();
+            std::thread::sleep(Duration::from_millis(1500));
+            assert_eq!((h.rect(), s.caps() & CAP_DOCK), (NATIVE, 0));
+            assert_eq!(hit(h.window(), SCREEN.l + 2514, SCREEN.t + 700), HTCLIENT as isize, "nor can it be dragged");
+            h.ask("insist 0");
+            if say == "insist 1" {
+                s.apply(Config { dock, ..thick(90) }).unwrap();
+                assert_eq!(wait_for(&rx, |e| *e != Event::Healthy), Event::Able);
+                h.until("this time it does", |h| h.rect().w() >= 90 && h.is_filled());
+            }
+            s.stop().unwrap();
+            assert_eq!((h.rect(), h.ask("fixed"), h.ask("region")), (NATIVE, fixed, was), "{more:?}, dock: {dock}");
+        }
+    }
+}
+
+#[test]
+fn an_element_that_never_filled_the_bar_need_not_do_so_now() {
+    let mut h = Host::new("right", &["--xaml", "--inset"]);
+    let (s, rx) = h.load(thick(64));
+    h.until("64", |h| h.rect().w() == 64);
+    let end = Instant::now() + Duration::from_secs(5);
+    let mut remarks = Vec::new();
+    while Instant::now() < end {
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(Event::Remark(r)) => remarks.push(r),
+            Ok(e) => assert_eq!(e, Event::Healthy),
+            Err(_) => {}
+        }
+    }
+    assert_eq!(h.rect().w(), 64);
+    assert!(remarks.iter().filter(|r| r.contains("size of their own")).count() == 1, "{remarks:?}");
+    s.stop().unwrap();
+}
+
+/// A long drag never gives the elements time to follow.
+#[test]
+fn a_long_drag_is_no_failure() {
+    let mut h = Host::new("right", &["--xaml"]);
+    let (s, rx) = h.load(thick(100));
+    h.until("100", |h| h.rect().w() == 100 && h.is_filled());
+    unsafe { SendMessageW(h.window(), WM_NCLBUTTONDOWN, HTLEFT as WPARAM, point(SCREEN.l + 2462, SCREEN.t + 700)) };
+    let begun = Instant::now();
+    let mut i = 0;
+    while begun.elapsed() < Duration::from_secs(5) {
+        i += 1;
+        drag(&mut h, WM_MOUSEMOVE, 2462 - i % 90, 700);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    drag(&mut h, WM_LBUTTONUP, 2412, 700);
+    h.until("150", |h| h.rect().w() == 150 && h.is_filled());
+    assert!(!rx.try_iter().any(|e| matches!(e, Event::Unable(_) | Event::Tripped(_))));
+    s.stop().unwrap();
+    assert_eq!(h.rect(), NATIVE);
 }
 
 #[test]

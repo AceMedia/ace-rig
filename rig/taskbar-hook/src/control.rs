@@ -71,6 +71,8 @@ pub enum Event {
     Unable(String),
     /// Now they can, after all.
     Able,
+    /// Something the library noticed, for a log. Each is told once.
+    Remark(String),
     /// The library took itself out, without a crash.
     Left(String),
     /// Explorer closed the ordinary way (a restart by the user). Safe to load again.
@@ -553,6 +555,8 @@ fn watch(l: &Loaded, opt: &Options, on_event: &dyn Fn(Event)) {
     let mut healthy = false;
     let mut seen = 0;
     let mut able = true;
+    let mut heard = String::new();
+    let mut told: Vec<String> = Vec::new();
     let mut pulse = Pulse::new(l.block.beat.load(Relaxed), begun);
     let end = |e: Event| {
         l.done.store(true, Release);
@@ -602,6 +606,13 @@ fn watch(l: &Loaded, opt: &Options, on_event: &dyn Fn(Event)) {
             proto::STATE_FAULT => return tripped(&l.block.reason()),
             _ => {}
         }
+        // Read twice the same: it may be in the middle of being written.
+        let now = l.block.reason();
+        if l.block.state.load(Acquire) == proto::STATE_ON && now == heard && !now.is_empty() && told.len() < 20 && !told.contains(&now) {
+            told.push(now.clone());
+            on_event(Event::Remark(now.clone()));
+        }
+        heard = now;
         let caps = l.block.caps.load(Acquire);
         let can = caps & proto::CAP_THICKNESS != 0;
         // Until the search has ended nothing is certain.

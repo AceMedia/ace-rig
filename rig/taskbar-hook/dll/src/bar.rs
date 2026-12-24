@@ -151,8 +151,8 @@ pub struct Bar {
     first: RefCell<Option<ShapeAt>>,
     /// Windows gives this window a shape.
     shaped: Cell<bool>,
-    /// The shape last set here, and the window's size then.
-    set: RefCell<ShapeAt>,
+    /// The shape last set here, and where the window was then.
+    set: RefCell<(Option<Shape>, Rect)>,
     /// Set while this library changes the shape.
     cutting: Cell<bool>,
     /// When Windows began to set its own again, and how often it has.
@@ -178,6 +178,12 @@ pub struct Bar {
     queue: Cell<HHOOK>,
     /// How often the elements were looked for without finding them.
     misses: Cell<u32>,
+    /// They were found once, and when the search was given up since.
+    had: Cell<bool>,
+    gave_up: Cell<u64>,
+    /// The contents did not follow a size of ours, so it stays Windows' own until another is
+    /// asked for.
+    unfit: Cell<bool>,
 }
 
 pub fn class_of(w: HWND) -> String {
@@ -241,6 +247,9 @@ impl Bar {
             looking: Cell::default(),
             spoil: Cell::default(),
             misses: Cell::default(),
+            had: Cell::default(),
+            gave_up: Cell::default(),
+            unfit: Cell::default(),
             input: Cell::default(),
             queue: Cell::new(std::ptr::null_mut()),
         };
@@ -436,7 +445,12 @@ impl Bar {
             return;
         }
         if let Some(new) = c.block.read_config() {
-            self.config.set(new);
+            let was = self.config.replace(new);
+            if (was.thickness, was.dock, was.gap) != (new.thickness, new.dock, new.gap) && self.unfit.replace(false) {
+                if let Some(caps) = self.xaml.try_borrow().ok().and_then(|x| Some(x.as_ref()?.caps())) {
+                    self.allow(c, caps);
+                }
+            }
         }
         self.look_inside(c);
         self.place(false);
@@ -454,10 +468,20 @@ impl Bar {
 
     /// Takes in what the worker found, and asks it to look when there is a need.
     fn look_inside(&self, c: &Core) {
-        if self.xaml.borrow().as_ref().is_some_and(|x| !x.alive()) {
-            // Explorer has made its elements again. The old ones need nothing put back.
-            self.xaml.replace(None);
+        let old = match self.xaml.try_borrow_mut() {
+            Ok(mut x) if x.as_ref().is_some_and(|x| !x.alive()) => x.take(),
+            Ok(_) => None,
+            Err(_) => return, // Called from underneath our own work on the elements.
+        };
+        if let Some(mut old) = old {
+            // Explorer has made its elements again, but perhaps not all of them, or has only
+            // taken them away for a moment. What we did to them must not pass for its own.
+            guarded(|| old.restore());
+            self.shown.set(None);
             self.misses.set(0);
+        }
+        if self.misses.get() >= TRIES && self.had.get() && unsafe { GetTickCount64() } - self.gave_up.get() > 30_000 {
+            self.misses.set(TRIES - 1); // They were there once, so they may come back.
         }
         let list = c.take_found();
         let missed = list.is_some();
@@ -470,12 +494,10 @@ impl Bar {
             let step = if list.is_err() { TRIES / 3 } else { 1 };
             match list.and_then(|l| Xaml::find(&l, self.pretend.is_some())) {
                 Ok(x) => {
-                    let caps = x.caps();
-                    self.can_dock.set(caps & proto::CAP_DOCK != 0);
-                    self.allow_size(c, true);
-                    c.block.caps.fetch_or(caps | proto::CAP_KNOWN, AcqRel);
+                    self.allow(c, x.caps());
                     self.xaml.replace(Some(x));
                     self.misses.set(0);
+                    self.had.set(true);
                 }
                 // Tried a few more times: Explorer may still be building its taskbar.
                 Err(why) => {
@@ -485,6 +507,7 @@ impl Bar {
                         // Half a change is worse than none: what is inside would stay as it is.
                         self.allow_size(c, self.plain.get());
                         self.can_dock.set(false);
+                        self.gave_up.set(unsafe { GetTickCount64() });
                         c.block.caps.fetch_or(proto::CAP_KNOWN, AcqRel);
                     }
                 }
@@ -495,6 +518,27 @@ impl Bar {
             self.looking.set(true);
             c.look();
         }
+    }
+
+    /// Takes in what can be done with the elements that were found.
+    fn allow(&self, c: &Core, caps: u32) {
+        let caps = if self.unfit.get() { caps & !proto::CAP_DOCK } else { caps };
+        self.can_dock.set(caps & proto::CAP_DOCK != 0);
+        if caps & proto::CAP_DOCK == 0 {
+            c.block.caps.fetch_and(!proto::CAP_DOCK, AcqRel);
+        }
+        self.allow_size(c, !self.unfit.get());
+        c.block.caps.fetch_or(caps | proto::CAP_KNOWN, AcqRel);
+    }
+
+    /// What is inside does not follow. A bar whose contents do not fill it is worse than one
+    /// of Windows' own size.
+    fn withdraw(&self, c: &Core) {
+        self.unfit.set(true);
+        self.shown.set(None);
+        self.allow(c, c.block.caps.load(Acquire) & !proto::CAP_THICKNESS);
+        // The bar is put back from its own message: this may be in the middle of moving it.
+        unsafe { PostMessageW(self.tray, c.messages.apply, 0, 0) };
     }
 
     /// Applies the settings to what is inside the bar, and to the window's shape.
@@ -508,7 +552,10 @@ impl Bar {
     fn dress_inside(&self) {
         let around = self.around(client_size(self.tray));
         let Ok(mut x) = self.xaml.try_borrow_mut() else { return };
-        let Some(x) = x.as_mut() else { return };
+        let Some(x) = x.as_mut() else {
+            // A dock's shape without knowing where its icons are would hide some.
+            return self.shown.set(None);
+        };
         let mut config = self.config.get();
         config.dock &= self.can_dock.get();
         let shown = if self.spoil.take() { Err(windows_core::Error::empty()) } else { x.apply(&config, around) };
@@ -516,7 +563,10 @@ impl Bar {
         // the one that holds them. So all of it shows.
         self.shown.set(shown.unwrap_or(None));
         if let (Some(why), Some(c)) = (x.complaint(), crate::core()) {
-            c.block.remark(&why);
+            c.block.remark(&why.what);
+            if why.hopeless && self.changed() {
+                self.withdraw(c);
+            }
         }
     }
 
@@ -546,10 +596,15 @@ impl Bar {
             return;
         }
         let began = !self.shaping.replace(true);
+        // Explorer cuts its bar anew whenever it moves, as in every step of a slide. Only what
+        // it does to a bar that stays where it is can go on for ever.
+        if self.set.borrow().1 != r {
+            self.tug.set((0, 0));
+        }
         let foreign = began || !alike(&now, &self.set.borrow().0);
         if foreign {
             self.shaped.set(now.is_some());
-            if !began && self.set.borrow().1 == size {
+            if !began && self.set.borrow().1 == r {
                 self.tugged();
             }
         }
@@ -560,16 +615,17 @@ impl Bar {
                 None if self.shaped.get() || now.is_some() => Some(Shape::whole(size)),
                 None => None,
             };
-            return self.cut(want, size);
+            return self.cut(want, r);
         }
         let first = self.first.borrow_mut().take();
         let want = match &first {
             Some((s, was)) if *was == size && (s.is_some() || !self.shaped.get()) => first.as_ref().and_then(|f| f.0.as_ref()).map(Shape::copy),
-            _ if self.shaped.get() => show_all(now).or_else(|| Some(Shape::whole(size))),
+            // One of ours may reach further than the bar does now.
+            _ if self.shaped.get() => show_all(now.filter(|_| foreign)).or_else(|| Some(Shape::whole(size))),
             _ => None,
         };
         self.first.replace(first);
-        self.cut(want, size);
+        self.cut(want, r);
         // Its size may come only a moment later.
         if !self.leaving.get() && geom::thickness_of(r, self.edge()) == self.native_thickness() {
             self.shaping.set(false);
@@ -577,7 +633,7 @@ impl Bar {
     }
 
     /// Gives the window a shape, unless it has it. None shows all of it.
-    fn cut(&self, want: Option<Shape>, size: (i32, i32)) {
+    fn cut(&self, want: Option<Shape>, at: Rect) {
         if !alike(&want, &Shape::of(self.tray)) {
             // Windows owns the shape afterwards, unless it was refused. Explorer is not told:
             // it would set its own again at once.
@@ -589,7 +645,7 @@ impl Bar {
                 std::mem::forget(given);
             }
         }
-        self.set.replace((want, size));
+        self.set.replace((want, at));
     }
 
     /// Explorer has set its own shape again although nothing had moved.

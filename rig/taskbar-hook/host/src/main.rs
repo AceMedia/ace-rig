@@ -41,7 +41,9 @@ thread_local! {
     static CUTS: Cell<bool> = const { Cell::new(true) };
     /// It does so a moment late, for the size the window had before.
     static LATE: Cell<bool> = const { Cell::new(false) };
-    static LAST: Cell<(i32, i32)> = const { Cell::new((0, 0)) };
+    static LAST: Cell<Rect> = const { Cell::new(Rect::new(0, 0, 0, 0)) };
+    /// It keeps giving its contents their own thickness.
+    static INSISTS: Cell<bool> = const { Cell::new(false) };
 }
 /// How often anything asked for a move of the bar or of what is in it.
 static MOVES: AtomicU32 = AtomicU32::new(0);
@@ -65,25 +67,27 @@ fn show(r: Rect) -> String {
     format!("{} {} {} {}", r.l - SCREEN.l, r.t - SCREEN.t, r.r - SCREEN.l, r.b - SCREEN.t)
 }
 
-/// The shape Explorer gives a window of this size: its own thickness, on the screen's side.
-fn band(size: (i32, i32)) -> HRGN {
-    let (n, (cx, cy)) = (NATIVE.get(), size);
-    unsafe {
-        if n.h() > n.w() {
-            let from = if n.l == SCREEN.l { 0 } else { cx - n.w() };
-            CreateRectRgn(from, 0, from + n.w(), cy)
-        } else {
-            let from = if n.t == SCREEN.t { 0 } else { cy - n.h() };
-            CreateRectRgn(0, from, cx, from + n.h())
-        }
-    }
+/// The shape Explorer gives a window at this place: its own thickness, on the screen's side,
+/// and no more than is on the screen.
+fn band(at: Rect) -> HRGN {
+    let (n, cx, cy) = (NATIVE.get(), at.w(), at.h());
+    let b = if n.h() > n.w() {
+        let from = if n.l == SCREEN.l { 0 } else { cx - n.w() };
+        Rect::new(from, 0, from + n.w(), cy)
+    } else {
+        let from = if n.t == SCREEN.t { 0 } else { cy - n.h() };
+        Rect::new(0, from, cx, from + n.h())
+    };
+    let (l, t) = (b.l.max(SCREEN.l - at.l), b.t.max(SCREEN.t - at.t));
+    let (r, b) = (b.r.min(SCREEN.r - at.l), b.b.min(SCREEN.b - at.t));
+    unsafe { CreateRectRgn(l, t, r.max(l), b.max(t)) }
 }
 
 fn cut(w: HWND) {
     let r = rect_of(w);
-    LAST.set((r.w(), r.h()));
+    LAST.set(r);
     if CUTS.get() {
-        unsafe { SetWindowRgn(w, band((r.w(), r.h())), 1) };
+        unsafe { SetWindowRgn(w, band(r), 1) };
     }
 }
 
@@ -120,12 +124,13 @@ unsafe extern "system" fn tray_proc(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
             let n = NATIVE.get();
             lay(n);
             let r = rect_of(w);
-            let (size, before) = ((r.w(), r.h()), LAST.get());
-            if CUTS.get() && size != before {
-                LAST.set(size);
+            let before = LAST.get();
+            if CUTS.get() && r != before {
+                LAST.set(r);
+                let moved = (r.w(), r.h()) == (before.w(), before.h());
                 if LATE.get() {
                     PostMessageW(w, SHAPE, 0, band(before) as LPARAM);
-                } else if size != (n.w(), n.h()) {
+                } else if moved || (r.w(), r.h()) != (n.w(), n.h()) {
                     // Seen on the real one: back at its own size it keeps the shape it had.
                     cut(w);
                 }
@@ -136,6 +141,9 @@ unsafe extern "system" fn tray_proc(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
             return 0;
         }
         WM_TIMER => {
+            if INSISTS.get() {
+                let _ = island::insist(NATIVE.get().h() > NATIVE.get().w());
+            }
             if CORRECTING.get() && rect_of(w) != NATIVE.get() {
                 go_home(w, 0);
             }
@@ -279,6 +287,15 @@ fn obey(w: HWND, line: &str) -> String {
             }
             "look" => island::look(line.split_whitespace().nth(1).unwrap_or("")).unwrap_or_else(|e| format!("error {e}")),
             "renew" => island::renew(NATIVE.get().h() > NATIVE.get().w()).map_or_else(|e| format!("error {e}"), |_| "ok".into()),
+            // The taskbar's contents after it was docked elsewhere: the same elements, laid out anew.
+            "turn" => island::turn(NATIVE.get().h() > NATIVE.get().w()).map_or_else(|e| format!("error {e}"), |_| "ok".into()),
+            "new-icons" => island::new_icons(NATIVE.get().h() > NATIVE.get().w()).map_or_else(|e| format!("error {e}"), |_| "ok".into()),
+            "contents" => island::contents(arg(0) == 1).map_or_else(|e| format!("error {e}"), |_| "ok".into()),
+            "fixed" => island::fixed().unwrap_or_else(|e| format!("error {e}")),
+            "insist" => {
+                INSISTS.set(arg(0) == 1);
+                "ok".into()
+            }
             "region" => {
                 let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
                 match GetWindowRgnBox(w, &mut r) {

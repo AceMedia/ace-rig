@@ -54,6 +54,7 @@ version = "0.1.0"
 dependencies = [
  "taskbar-hook",
  "taskbar-xaml",
+ "windows-collections",
  "windows-core",
  "windows-sys",
 ]
