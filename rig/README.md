@@ -66,6 +66,14 @@ From then on the workflow builds with `src-tauri/tauri.updater.conf.json`, which
 
 To release: raise `version` in `tauri.conf.json`, `Cargo.toml` and `package.json`, merge, push the tag, then check and publish the draft. Only copies installed from a build that already has the public key can update themselves; earlier ones need the new installer run by hand once.
 
+## The part inside Explorer
+
+Windows 11 refuses to resize its taskbar from outside, so `taskbar-hook/dll` is loaded into Explorer to do it. `src-tauri/build.rs` builds it into `src-tauri/hook/`; Tauri puts it next to `ace-rig.exe` in `target/` and in the installer. Ace Rig loads a copy from `%LOCALAPPDATA%\AceRig\hook`, so an update can replace the installed file.
+
+It only touches the real taskbar when a file named `ALLOW-LIVE` is in that folder. To take it out at any time, also with Ace Rig closed, make a file or folder named `OFF` there. A file named `NO-XAML` leaves only sizing and dragging. If Explorer dies soon after a load, a `tripped` file keeps it off until it is turned on again.
+
+Tests: `cargo test` in `taskbar-hook/host`. They use a stand-in taskbar, never the real one.
+
 ## Where things are
 
 - `src-tauri/src/update.rs`: the update check and install commands.

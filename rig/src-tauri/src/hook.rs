@@ -10,8 +10,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum Align {
-    Start,
+    /// Left as Windows places them.
     #[default]
+    Windows,
+    Start,
     Center,
     End,
 }
@@ -62,7 +64,7 @@ pub struct HookConfig {
 
 impl Default for HookConfig {
     fn default() -> Self {
-        HookConfig { thickness: 0, align: Align::Center, look: Look::default(), drag_resize: true, context_menu: true }
+        HookConfig { thickness: 0, align: Align::Windows, look: Look::default(), drag_resize: true, context_menu: true }
     }
 }
 
@@ -87,19 +89,350 @@ pub enum HookEvent {
     Status(HookStatus),
 }
 
+/// What the library is doing, or why it is not.
 pub fn status() -> HookStatus {
-    HookStatus::Unsupported { reason: "The Explorer part is not built yet.".into() }
+    os::status()
 }
 
-/// Sets the one listener for events. Called once, at start.
-pub fn listen(_on_event: impl Fn(HookEvent) + Send + Sync + 'static) {}
+/// Sets the one listener for events. Called once, at start. It is called on a thread of its
+/// own and may call `enable` and `disable`.
+pub fn listen(on_event: impl Fn(HookEvent) + Send + Sync + 'static) {
+    os::listen(Box::new(on_event));
+}
 
 /// Loads the library and applies `config`; applies `config` again if it is already loaded.
-pub fn enable(_config: &HookConfig) -> Result<(), String> {
-    Err("The Explorer part is not built yet.".into())
+/// Only called because the user asked, so it also clears an earlier trip.
+pub fn enable(config: &HookConfig) -> Result<(), String> {
+    os::enable(config)
 }
 
-/// Puts the taskbar back as Windows draws it and takes the library out of Explorer.
+/// Puts the taskbar back as Windows draws it and takes the library out of Explorer. Safe to
+/// call when nothing is loaded. An earlier trip stays on record.
 pub fn disable() -> Result<(), String> {
-    Ok(())
+    os::disable()
+}
+
+/// Internal, and off unless asked for: while on, Explorer cannot bring back a taskbar that
+/// Ace Rig has slid off its edge. Moves that Ace Rig makes always go through. It ends with
+/// the load, and does nothing when nothing is loaded.
+#[allow(dead_code)]
+pub fn hold_hidden(on: bool) -> Result<(), String> {
+    os::hold_hidden(on)
+}
+
+#[cfg(not(windows))]
+mod os {
+    use super::*;
+    pub fn hold_hidden(_: bool) -> Result<(), String> {
+        Ok(())
+    }
+    pub fn status() -> HookStatus {
+        HookStatus::Unsupported { reason: "This needs Windows.".into() }
+    }
+    pub fn listen(_: Box<dyn Fn(HookEvent) + Send + Sync>) {}
+    pub fn enable(_: &HookConfig) -> Result<(), String> {
+        Err("This needs Windows.".into())
+    }
+    pub fn disable() -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+mod os {
+    use super::*;
+    use std::path::{Path, PathBuf};
+    use std::sync::{mpsc, Mutex, MutexGuard, OnceLock};
+    use std::time::{Duration, Instant};
+    use taskbar_hook::control::{self, Event, LiveConsent, Options, Refusal, Session, Target, LIVE_FILE};
+    use taskbar_hook::guard::Guard;
+    use taskbar_hook::proto::Config;
+
+    const LIBRARY: &str = "ace_taskbar_hook.dll";
+    /// After this many ordinary Explorer restarts in ten minutes it is not loaded again.
+    const RESTARTS: usize = 3;
+
+    fn config(c: &HookConfig) -> Config {
+        Config {
+            thickness: c.thickness,
+            align: match c.align {
+                Align::Start => 0,
+                Align::Center => 1,
+                Align::End => 2,
+                Align::Windows => 3,
+            },
+            dock: c.look.shape == Shape::Dock,
+            gap: c.look.gap,
+            radius: c.look.radius,
+            magnify: c.look.magnify,
+            opacity: c.look.opacity,
+            drag: c.drag_resize,
+            menu: c.context_menu,
+        }
+        .tidy()
+    }
+
+    /// The crash guard's marker, the kill switch file and the copy of the library in use.
+    fn state_dir() -> PathBuf {
+        if cfg!(test) {
+            return std::env::temp_dir().join(format!("ace-hook-state-{}", std::process::id()));
+        }
+        PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("AceRig").join("hook")
+    }
+
+    /// The real taskbar, if the owner has agreed to that. Tests never get it.
+    fn target(dir: &Path) -> Result<Target, String> {
+        match LiveConsent::from_file(dir) {
+            Some(yes) if !cfg!(test) => Ok(Target::Live(yes)),
+            _ => Err(format!("Changing the Windows taskbar from inside Explorer has not been allowed on this PC yet (no {LIVE_FILE} file in {}).", dir.display())),
+        }
+    }
+
+    /// Explorer keeps the file it loaded open, so it gets a copy: an update can then replace
+    /// the installed one. The copy is named after its content and checked every time.
+    fn library(dir: &Path) -> Result<PathBuf, String> {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let bytes = std::fs::read(exe.with_file_name(LIBRARY)).map_err(|_| "The taskbar library is missing from this installation.")?;
+        let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3));
+        let to = dir.join(format!("ace_taskbar_hook-{hash:016x}.dll"));
+        if std::fs::read(&to).ok().as_deref() != Some(&bytes) {
+            std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&to, &bytes)).map_err(|e| format!("The taskbar library could not be copied: {e}"))?;
+        }
+        // Copies of earlier versions. One that Explorer still has open cannot be deleted.
+        for old in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()) {
+            if old != to && old.extension().is_some_and(|e| e == "dll") {
+                let _ = std::fs::remove_file(old);
+            }
+        }
+        Ok(to)
+    }
+
+    #[derive(Default)]
+    struct Work {
+        session: Option<Session>,
+        config: HookConfig,
+        /// Goes up with every enable and disable, so that a waiting reload can tell it is late.
+        turn: u64,
+        restarts: Vec<Instant>,
+    }
+
+    struct Hub {
+        work: Mutex<Work>,
+        /// The last thing that is worth saying while nothing is loaded.
+        status: Mutex<Option<HookStatus>>,
+        events: Mutex<mpsc::Sender<(u64, Event)>>,
+    }
+
+    fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+        m.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    static LISTENER: OnceLock<Box<dyn Fn(HookEvent) + Send + Sync>> = OnceLock::new();
+
+    pub fn listen(f: Box<dyn Fn(HookEvent) + Send + Sync>) {
+        let _ = LISTENER.set(f);
+    }
+
+    fn tell(e: HookEvent) {
+        if let HookEvent::Status(s) = &e {
+            *lock(&hub().status) = Some(s.clone());
+        }
+        if let Some(f) = LISTENER.get() {
+            f(e);
+        }
+    }
+
+    fn hub() -> &'static Hub {
+        static HUB: OnceLock<Hub> = OnceLock::new();
+        HUB.get_or_init(|| {
+            let (tx, rx) = mpsc::channel::<(u64, Event)>();
+            // Its own thread, so that a listener may call back in here.
+            std::thread::spawn(move || {
+                for (turn, e) in rx {
+                    heard(turn, e);
+                }
+            });
+            Hub { work: Mutex::default(), status: Mutex::default(), events: Mutex::new(tx) }
+        })
+    }
+
+    fn heard(turn: u64, e: Event) {
+        match e {
+            Event::Resized(px) => {
+                lock(&hub().work).config.thickness = px;
+                tell(HookEvent::Resized(px));
+            }
+            Event::Menu { x, y } => tell(HookEvent::ContextMenu { x, y }),
+            Event::Healthy => {}
+            Event::Left(_) => tell(HookEvent::Status(HookStatus::Off)),
+            Event::Tripped(reason) => tell(HookEvent::Status(HookStatus::Tripped { reason })),
+            Event::Closed => {
+                tell(HookEvent::Status(HookStatus::Off));
+                std::thread::spawn(move || reload(turn));
+            }
+        }
+    }
+
+    /// Explorer was restarted the ordinary way: load again once its taskbar is back.
+    fn reload(turn: u64) {
+        let dir = state_dir();
+        let begun = Instant::now();
+        while begun.elapsed() < Duration::from_secs(60) {
+            std::thread::sleep(Duration::from_secs(1));
+            let Ok(t) = target(&dir) else { return };
+            if control::check(&t).is_err() {
+                continue;
+            }
+            // Its window comes first, the rest a little later.
+            std::thread::sleep(Duration::from_secs(4));
+            let mut w = lock(&hub().work);
+            if w.turn != turn {
+                return;
+            }
+            w.restarts.retain(|t| t.elapsed() < Duration::from_secs(600));
+            if w.restarts.len() >= RESTARTS {
+                let reason = "Windows Explorer restarted several times in a few minutes.".to_string();
+                Guard::new(&dir).trip(&reason);
+                drop(w);
+                return tell(HookEvent::Status(HookStatus::Tripped { reason }));
+            }
+            w.restarts.push(Instant::now());
+            let c = w.config.clone();
+            let _ = load(&mut w, &dir, &c);
+            drop(w);
+            return tell(HookEvent::Status(status()));
+        }
+    }
+
+    fn load(w: &mut Work, dir: &Path, c: &HookConfig) -> Result<(), String> {
+        w.session = None;
+        w.turn += 1;
+        let turn = w.turn;
+        w.config = c.clone();
+        let result = target(dir).map_err(Refusal::Unsupported).and_then(|t| {
+            let dll = library(dir).map_err(Refusal::Failed)?;
+            let opt = Options { dir: dir.into(), dll, healthy: Duration::from_secs(20), hang: Duration::from_secs(8) };
+            let events = lock(&hub().events).clone();
+            Session::start(&t, &opt, config(c), move |e| drop(events.send((turn, e))))
+        });
+        let (status, answer) = match result {
+            Ok(s) => {
+                w.session = Some(s);
+                (None, Ok(()))
+            }
+            Err(Refusal::Tripped(reason)) => (Some(HookStatus::Tripped { reason: reason.clone() }), Err(reason)),
+            Err(Refusal::Unsupported(reason)) => (Some(HookStatus::Unsupported { reason: reason.clone() }), Err(reason)),
+            Err(Refusal::Failed(reason)) => (Some(HookStatus::Off), Err(reason)),
+        };
+        *lock(&hub().status) = status;
+        answer
+    }
+
+    pub fn status() -> HookStatus {
+        // Busy loading or leaving: say what was known last rather than wait.
+        if let Ok(w) = hub().work.try_lock() {
+            if w.session.as_ref().is_some_and(Session::running) {
+                return HookStatus::On;
+            }
+        }
+        if let Some(s) = lock(&hub().status).clone() {
+            return s;
+        }
+        let dir = state_dir();
+        if let Some(reason) = Guard::new(&dir).tripped() {
+            return HookStatus::Tripped { reason };
+        }
+        match target(&dir).map_err(Refusal::Unsupported).and_then(|t| control::check(&t)) {
+            Err(Refusal::Unsupported(reason)) => HookStatus::Unsupported { reason },
+            _ => HookStatus::Off,
+        }
+    }
+
+    pub fn enable(c: &HookConfig) -> Result<(), String> {
+        let mut w = lock(&hub().work);
+        if let Some(s) = w.session.as_ref().filter(|s| s.running()) {
+            s.apply(config(c))?;
+            w.config = c.clone();
+            return Ok(());
+        }
+        let dir = state_dir();
+        let guard = Guard::new(&dir);
+        let _ = guard.tripped(); // Turns a marker left by a crash into a trip first.
+        guard.clear_trip();
+        w.restarts.clear();
+        load(&mut w, &dir, c)
+    }
+
+    pub fn disable() -> Result<(), String> {
+        let mut w = lock(&hub().work);
+        w.turn += 1;
+        let Some(s) = w.session.take() else { return Ok(()) };
+        if s.running() {
+            *lock(&hub().status) = Some(HookStatus::Off);
+        }
+        s.stop()
+    }
+
+    pub fn hold_hidden(on: bool) -> Result<(), String> {
+        lock(&hub().work).session.as_ref().map_or(Ok(()), |s| s.hold_hidden(on))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_trip_stays_until_it_is_turned_on_again() {
+            let dir = state_dir();
+            let guard = Guard::new(&dir);
+            guard.trip("because");
+            assert_eq!(disable(), Ok(()), "always called at exit");
+            assert_eq!(status(), HookStatus::Tripped { reason: "because".into() });
+            assert!(enable(&HookConfig::default()).is_err(), "not allowed in a test");
+            assert_eq!(guard.tripped(), None, "but the user asked, so the trip is cleared");
+            assert!(matches!(status(), HookStatus::Unsupported { .. }));
+            assert_eq!(disable(), Ok(()));
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+
+        #[test]
+        fn settings_reach_the_library_unchanged() {
+            let c = config(&HookConfig::default());
+            assert_eq!(c, Config::default(), "both sides mean the same by default");
+            assert_eq!((c.align, c.thickness, c.dock, c.opacity), (3, 0, false, None));
+            let c = config(&HookConfig { align: Align::Center, look: Look { shape: Shape::Dock, opacity: Some(30), ..Look::default() }, ..HookConfig::default() });
+            assert_eq!((c.align, c.dock, c.opacity), (1, true, Some(30)));
+        }
+
+        #[test]
+        fn a_test_can_never_reach_the_real_taskbar() {
+            let dir = std::env::temp_dir().join(format!("ace-hook-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(LIVE_FILE), "").unwrap();
+            assert!(LiveConsent::from_file(&dir).is_some() && target(&dir).is_err());
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_names_the_settings_file_uses() {
+        let c: HookConfig = serde_json::from_str(r#"{"thickness":80,"align":"windows","look":{"shape":"dock"}}"#).unwrap();
+        assert_eq!((c.align, c.look.shape, c.look.radius, c.drag_resize), (Align::Windows, Shape::Dock, 16, true));
+        assert_eq!(HookConfig::default().align, Align::Windows);
+        assert_eq!(serde_json::to_string(&Align::Windows).unwrap(), "\"windows\"");
+        let s = serde_json::to_value(HookStatus::Tripped { reason: "x".into() }).unwrap();
+        assert_eq!(s["state"], "tripped");
+    }
+
+    #[test]
+    fn disable_is_safe_when_nothing_is_loaded() {
+        for _ in 0..3 {
+            assert_eq!(disable(), Ok(()));
+        }
+    }
 }
