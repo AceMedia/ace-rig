@@ -446,7 +446,7 @@ mod os {
         impl Host {
             fn new(name: &str, more: &[&str]) -> Host {
                 let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../taskbar-hook");
-                let built = Command::new(env!("CARGO")).args(["build", "-q", "-j", "4", "--locked", "-p", "taskbar-host", "-p", "ace-taskbar-hook"]).current_dir(&root).status().unwrap();
+                let built = Command::new(env!("CARGO")).args(["build", "-q", "-j", "4", "--locked", "-p", "taskbar-host", "-p", "ace-taskbar-hook"]).env_remove("CARGO_TARGET_DIR").current_dir(&root).status().unwrap();
                 assert!(built.success());
                 let dir = root.join("target/debug");
                 let class = format!("AceRigTest.Rig.{}.{name}", std::process::id());
