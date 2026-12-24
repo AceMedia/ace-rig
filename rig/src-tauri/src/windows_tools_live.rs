@@ -1,0 +1,440 @@
+//! Checks against windows made here, on a private desktop the user never sees. The one that
+//! needs a real screen for its picture runs only when asked for, and is over in a second.
+
+use super::*;
+use std::sync::atomic::{AtomicIsize, Ordering};
+use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, CreateDesktopW, SetThreadDesktop};
+use windows_sys::Win32::Graphics::Gdi::{BitBlt, GetDC, GetDIBits, CreateCompatibleBitmap, ReleaseDC, SRCCOPY};
+
+/// The private desktop in use. 0 is the real one.
+static DESKTOP: AtomicIsize = AtomicIsize::new(0);
+static TURN: Mutex<()> = Mutex::new(());
+
+/// Threads start on the real desktop, so each one that makes or changes windows calls this.
+pub fn join_desktop() {
+    let d = DESKTOP.load(Ordering::SeqCst);
+    if d != 0 {
+        assert!(unsafe { SetThreadDesktop(d as _) } != 0);
+    }
+}
+
+/// Runs a test on a private desktop, one at a time. Its windows go with it, even if it fails.
+fn private(test: impl FnOnce() + Send + 'static) {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    static N: AtomicIsize = AtomicIsize::new(0);
+    let name = wide(&format!("AceRigTools-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+    let d = unsafe { CreateDesktopW(name.as_ptr(), std::ptr::null(), std::ptr::null(), 0, 0x1000_0000, std::ptr::null()) };
+    assert!(!d.is_null(), "could not make a private desktop");
+    DESKTOP.store(d as isize, Ordering::SeqCst);
+    let ran = std::thread::spawn(move || {
+        join_desktop();
+        test();
+    })
+    .join();
+    DESKTOP.store(0, Ordering::SeqCst);
+    unsafe { CloseDesktop(d) };
+    if let Err(e) = ran {
+        std::panic::resume_unwind(e);
+    }
+}
+
+/// A window with a thread of its own, as another program's would have.
+struct Own {
+    w: Win,
+    thread: u32,
+}
+
+impl Own {
+    fn new(ex: u32, st: u32, r: Rect, pump: bool) -> Own {
+        let (tell, told) = channel();
+        std::thread::spawn(move || unsafe {
+            join_desktop();
+            SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            unsafe extern "system" fn proc(w: HWND, m: u32, a: WPARAM, b: LPARAM) -> LRESULT {
+                DefWindowProcW(w, m, a, b)
+            }
+            let name = wide("AceRigToolsTest");
+            let mut c: WNDCLASSW = std::mem::zeroed();
+            c.lpfnWndProc = Some(proc);
+            c.hInstance = GetModuleHandleW(std::ptr::null());
+            c.lpszClassName = name.as_ptr();
+            c.hbrBackground = GetStockObject(windows_sys::Win32::Graphics::Gdi::WHITE_BRUSH);
+            RegisterClassW(&c);
+            let w = CreateWindowExW(ex | WS_EX_NOACTIVATE, name.as_ptr(), wide("Ace Rig test").as_ptr(), st, r.0, r.1, r.2 - r.0, r.3 - r.1, std::ptr::null_mut(), std::ptr::null_mut(), c.hInstance, std::ptr::null());
+            if ex & WS_EX_LAYERED != 0 {
+                SetLayeredWindowAttributes(w, 0, if st & WS_POPUP != 0 { 0 } else { 200 }, LWA_ALPHA);
+            }
+            ShowWindow(w, SW_SHOWNOACTIVATE);
+            let _ = tell.send((w as Win, GetCurrentThreadId()));
+            if !pump {
+                std::thread::sleep(Duration::from_secs(4));
+            }
+            let mut m: MSG = std::mem::zeroed();
+            while GetMessageW(&mut m, std::ptr::null_mut(), 0, 0) > 0 {
+                DispatchMessageW(&m);
+            }
+            DestroyWindow(w);
+        });
+        let (w, thread) = told.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+        Own { w, thread }
+    }
+    fn plain() -> Own {
+        let a = monitors()[0].2;
+        Own::new(0, WS_OVERLAPPEDWINDOW, (a.0 + 200, a.1 + 200, a.0 + 700, a.1 + 550), true)
+    }
+}
+
+impl Drop for Own {
+    fn drop(&mut self) {
+        unsafe { PostThreadMessageW(self.thread, WM_QUIT, 0, 0) };
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn engine_with(tools: &[&str]) -> Engine {
+    unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let mut e = Engine::new();
+    // Not through `apply`, which would mark whatever window the owner has in front.
+    e.config.on = tools.iter().map(|t| t.to_string()).collect();
+    e.dim_alpha = Some(0);
+    e
+}
+
+fn pump(ms: u64, mut on_sync: impl FnMut()) {
+    let until = Instant::now() + Duration::from_millis(ms);
+    let mut m: MSG = unsafe { std::mem::zeroed() };
+    while Instant::now() < until {
+        while Instant::now() < until && unsafe { PeekMessageW(&mut m, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
+            if m.message == WM_SYNC {
+                on_sync();
+            }
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn below(upper: Win, lower: Win) -> bool {
+    let all = windows();
+    let at = |w| all.iter().position(|x| *x == w);
+    at(upper).is_some() && at(lower).is_some() && at(upper) < at(lower)
+}
+
+fn harmless(o: &Overlay) {
+    let ex = style(o.0).1;
+    let want = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+    assert_eq!(ex & want, want);
+    assert_ne!(unsafe { GetForegroundWindow() } as Win, o.0);
+}
+
+#[test]
+fn pin_shows_a_mark_that_follows_and_goes() {
+    private(|| {
+        let (own, mut e) = (Own::plain(), engine_with(&["pin"]));
+        e.act("pin", own.w).unwrap();
+        assert!(on_top(own.w));
+        let mark = e.marks[&own.w].overlay.0;
+        harmless(&e.marks[&own.w].overlay);
+        assert!(shown(mark) && below(mark, own.w));
+        let from = bounds(mark).unwrap();
+        place(own.w, None, bounds(own.w).map(|r| (r.0 + 40, r.1 + 30, r.2 + 40, r.3 + 30))).unwrap();
+        pump(400, || e.sync(0));
+        assert_eq!(bounds(mark).unwrap(), (from.0 + 40, from.1 + 30, from.2 + 40, from.3 + 30));
+        e.act("pin", own.w).unwrap();
+        assert!(!on_top(own.w) && !alive(mark) && e.touched.is_empty());
+        e.act("pin", own.w).unwrap();
+        e.undo_all();
+        assert!(soon(|| !on_top(own.w)) && e.marks.is_empty() && e.hooks.is_empty());
+        let top = Own::new(WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, (300, 300, 600, 500), true);
+        let mut e = engine_with(&["pin"]);
+        assert!(e.act("pin", top.w).is_err());
+        e.undo_all();
+        assert!(on_top(top.w), "a window that was on top by itself stays so");
+    });
+}
+
+#[test]
+fn fading_goes_back_exactly() {
+    private(|| {
+        let (own, mut e) = (Own::plain(), engine_with(&["opacity"]));
+        let ex = style(own.w).1;
+        e.act("clearer", own.w).unwrap();
+        assert_eq!(style(own.w).1, ex);
+        e.act("fainter", own.w).unwrap();
+        e.act("fainter", own.w).unwrap();
+        assert_eq!(fade_now(own.w).unwrap().unwrap().1, (80 * 255 / 100) as u8);
+        for _ in 0..12 {
+            e.act("fainter", own.w).unwrap();
+        }
+        assert_eq!(fade_now(own.w).unwrap().unwrap().1, (FAINTEST * 255 / 100) as u8);
+        e.undo("opacity");
+        assert_eq!((style(own.w).1, e.touched.len()), (ex, 0));
+        e.act("fainter", own.w).unwrap();
+        e.act("clearer", own.w).unwrap();
+        assert_eq!((style(own.w).1, e.touched.len()), (ex, 0));
+
+        let own = Own::new(WS_EX_LAYERED, WS_OVERLAPPEDWINDOW, (300, 300, 700, 600), true);
+        let before = fade_now(own.w).unwrap();
+        assert_eq!(before.unwrap().1, 200);
+        e.act("fainter", own.w).unwrap();
+        assert_ne!(fade_now(own.w).unwrap(), before);
+        e.undo_all();
+        assert_eq!(fade_now(own.w).unwrap(), before);
+    });
+}
+
+#[test]
+fn layouts_land_and_come_back() {
+    private(|| {
+        let (own, mut e) = (Own::plain(), engine_with(&["snap"]));
+        let start = bounds(own.w).unwrap();
+        let area = monitors().iter().find(|m| m.0 == monitor_of(own.w)).unwrap().2;
+        let gap = (8.0 * scale(own.w)).round() as i32;
+        for a in ACTIONS.iter().filter(|a| a.1 == "snap" && !["next_monitor", "restore"].contains(&a.0)) {
+            e.act(a.0, own.w).unwrap();
+            assert_eq!(frame(own.w), layout(a.0, area, gap), "{}", a.0);
+        }
+        e.act("restore", own.w).unwrap();
+        assert!(soon(|| bounds(own.w) == Some(start)), "{:?} {start:?}", bounds(own.w));
+        assert!(e.act("restore", own.w).is_err());
+
+        // Turning the tool off puts it back, unless it was moved by hand since.
+        e.act("centre", own.w).unwrap();
+        e.undo("snap");
+        assert!(soon(|| bounds(own.w) == Some(start)));
+        e.act("centre", own.w).unwrap();
+        let hand = (start.0 + 50, start.1 + 50, start.2, start.3);
+        place(own.w, None, Some(hand)).unwrap();
+        assert!(soon(|| bounds(own.w) == Some(hand)));
+        e.undo_all();
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(bounds(own.w), Some(hand));
+
+        // A maximised window is maximised again.
+        let mut e = engine_with(&["snap"]);
+        unsafe { ShowWindowAsync(own.w as HWND, SW_MAXIMIZE) };
+        assert!(soon(|| maximised(own.w)));
+        e.act("left_third", own.w).unwrap();
+        assert!(!maximised(own.w));
+        e.undo_all();
+        assert!(soon(|| maximised(own.w)));
+
+        // One that cannot be resized is centred in its space instead.
+        let fixed = Own::new(0, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, (300, 300, 640, 520), true);
+        let mut e = engine_with(&["snap"]);
+        let size = bounds(fixed.w).map(|r| (r.2 - r.0, r.3 - r.1));
+        e.act("right_third", fixed.w).unwrap();
+        assert_eq!(bounds(fixed.w).map(|r| (r.2 - r.0, r.3 - r.1)), size);
+
+        println!("screens: {}", monitors().len());
+        if monitors().len() > 1 {
+            let was = monitor_of(fixed.w);
+            e.act("next_monitor", fixed.w).unwrap();
+            assert_ne!(monitor_of(fixed.w), was);
+        }
+    });
+}
+
+#[test]
+fn border_and_dim_sit_under_the_window() {
+    private(|| {
+        let a = monitors()[0].2;
+        let back = Own::new(0, WS_OVERLAPPEDWINDOW, (a.0 + 100, a.1 + 100, a.0 + 800, a.1 + 650), true);
+        let (own, mut e) = (Own::plain(), engine_with(&["border", "dim"]));
+        // Over the backdrop, so the picture below shows nothing but windows made here.
+        unsafe { SetWindowPos(own.w as HWND, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+        unsafe { SetWindowPos(back.w as HWND, own.w as HWND, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+        e.sync(own.w);
+        std::thread::sleep(Duration::from_millis(300));
+        let f = frame(own.w).unwrap();
+        for s in &e.border.as_ref().unwrap().strips {
+            harmless(s);
+            assert!(shown(s.0) && below(own.w, s.0));
+        }
+        let top = bounds(e.border.as_ref().unwrap().strips[0].0).unwrap();
+        assert!(top.0 < f.0 && top.1 < f.1 && top.2 > f.2);
+        assert_eq!(e.dims.len(), monitors().len());
+        let games = games();
+        for (m, d) in &e.dims {
+            harmless(d);
+            assert_eq!(shown(d.0), !games.contains(m));
+            assert!(!on_top(d.0), "dimming must stay under the taskbar");
+        }
+        // Moving the window moves the border.
+        place(own.w, None, bounds(own.w).map(|r| (r.0 + 25, r.1, r.2 + 25, r.3))).unwrap();
+        pump(400, || e.sync(own.w));
+        assert_eq!(bounds(e.border.as_ref().unwrap().strips[0].0).unwrap().0, top.0 + 25);
+
+        // With nothing moving, one round must not lead to the next.
+        let mut rounds = 0;
+        pump(400, || {
+            rounds += 1;
+            e.sync(own.w)
+        });
+        assert!(rounds <= 2, "{rounds} rounds while nothing moved");
+
+        // A full-screen app in front hides everything. This one is see-through and unnoticed.
+        let whole = monitors()[0].1;
+        let game = Own::new(WS_EX_LAYERED | WS_EX_TRANSPARENT, WS_POPUP, whole, true);
+        assert!(is_game(game.w));
+        e.sync(game.w);
+        assert!(e.border.as_ref().unwrap().strips.iter().chain(e.dims.values()).all(|o| !shown(o.0)));
+        drop(game);
+        e.sync(own.w);
+        assert!(shown(e.border.as_ref().unwrap().strips[0].0));
+        e.undo_all();
+        assert!(e.border.is_none() && e.dims.is_empty() && e.hooks.is_empty() && e.timer == 0);
+    });
+}
+
+/// The only test on the real desktop: a border and a mark on a window made here, for a second.
+/// Set ACE_RIG_TEST_PICTURE to the BMP to write.
+#[test]
+#[ignore]
+fn take_a_picture() {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let Ok(out) = std::env::var("ACE_RIG_TEST_PICTURE") else { return };
+    let a = monitors()[0].2;
+    let back = Own::new(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, WS_POPUP, (a.0 + 100, a.1 + 100, a.0 + 700, a.1 + 500), true);
+    let own = Own::new(0, WS_OVERLAPPEDWINDOW, (a.0 + 180, a.1 + 180, a.0 + 600, a.1 + 420), true);
+    let mut e = engine_with(&["pin", "border"]);
+    // Not through `act`, whose last step would put the border on the owner's window.
+    pin(own.w, true).unwrap();
+    e.touched.insert(own.w, Touched { owner: owner(own.w), pinned: true, ..Default::default() });
+    e.sync(own.w);
+    std::thread::sleep(Duration::from_millis(250));
+    let ours = [own.w, back.w].contains(&(unsafe { GetForegroundWindow() } as Win));
+    let f = frame(own.w).unwrap();
+    picture((f.0 - 40, f.1 - 40, f.2 + 40, f.3 + 40), &out);
+    e.undo_all();
+    assert!(!ours, "the test took the focus");
+}
+
+/// Saves a part of the screen as a BMP.
+fn picture(r: Rect, to: &str) {
+    let (w, h) = (r.2 - r.0, r.3 - r.1);
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    let mut info: BITMAPINFO = unsafe { std::mem::zeroed() };
+    info.bmiHeader = BITMAPINFOHEADER { biSize: 40, biWidth: w, biHeight: h, biPlanes: 1, biBitCount: 32, ..unsafe { std::mem::zeroed() } };
+    unsafe {
+        let screen = GetDC(std::ptr::null_mut());
+        let (dc, bmp) = (CreateCompatibleDC(screen), CreateCompatibleBitmap(screen, w, h));
+        let old = SelectObject(dc, bmp);
+        BitBlt(dc, 0, 0, w, h, screen, r.0, r.1, SRCCOPY);
+        SelectObject(dc, old);
+        GetDIBits(dc, bmp, 0, h as u32, px.as_mut_ptr().cast(), &mut info, DIB_RGB_COLORS);
+        DeleteObject(bmp);
+        DeleteDC(dc);
+        ReleaseDC(std::ptr::null_mut(), screen);
+    }
+    let mut f = b"BM".to_vec();
+    f.extend((54 + px.len() as u32).to_le_bytes());
+    f.extend([0; 4]);
+    f.extend(54u32.to_le_bytes());
+    f.extend(40u32.to_le_bytes());
+    f.extend(w.to_le_bytes());
+    f.extend(h.to_le_bytes());
+    f.extend([1, 0, 32, 0]);
+    f.extend([0; 24]);
+    f.extend(px);
+    std::fs::write(to, f).unwrap();
+}
+
+#[test]
+fn a_stuck_program_holds_nothing_up() {
+    private(|| {
+        let own = Own::new(0, WS_OVERLAPPEDWINDOW, (300, 300, 700, 600), false);
+        let mut e = engine_with(&["pin", "snap", "opacity", "border"]);
+        for a in ["pin", "left_third", "fainter"] {
+            let t = Instant::now();
+            // Not through `act`, whose last step would put the border on the owner's window.
+            assert_eq!(ready(own.w), Err(STUCK.into()), "{a}");
+            assert!(e.act(a, own.w).is_err());
+            assert!(t.elapsed() < Duration::from_millis(900), "{a} took {:?}", t.elapsed());
+        }
+        let t = Instant::now();
+        e.sync(own.w);
+        e.undo_all();
+        assert!(t.elapsed() < Duration::from_millis(900));
+    });
+}
+
+#[test]
+fn a_shortcut_someone_else_has_is_refused() {
+    private(|| {
+        let mut e = engine_with(&[]);
+        let (tell, told) = channel::<bool>();
+        let (free, freed) = channel::<()>();
+        let other = std::thread::spawn(move || unsafe {
+            let _ = tell.send(RegisterHotKey(std::ptr::null_mut(), 1, CTRL | ALT | SHIFT | WIN | MOD_NOREPEAT, 0x86) != 0);
+            let _ = freed.recv();
+            UnregisterHotKey(std::ptr::null_mut(), 1);
+        });
+        assert!(told.recv().unwrap());
+        let mut c = Config::default();
+        c.change("key:pin", &json!("Ctrl+Alt+Shift+Win+F22")).unwrap();
+        e.apply(c.clone(), false).unwrap();
+        let mut clash = c.clone();
+        clash.change("key:pin", &json!("Ctrl+Alt+Shift+Win+F23")).unwrap();
+        let said = e.apply(clash.clone(), false).unwrap_err();
+        assert!(said.contains("already used"), "{said}");
+        assert_eq!((&e.config, e.keys["pin"].vk), (&c, 0x85), "the old one still works");
+        assert_eq!(e.apply(clash.clone(), true).unwrap().len(), 1, "at start it is only reported");
+        free.send(()).unwrap();
+        other.join().unwrap();
+        e.apply(Config::default(), false).unwrap();
+        e.apply(clash, false).unwrap();
+        assert_eq!(e.keys.len(), 1);
+        e.undo_all();
+        let k = Keys::parse("Ctrl+Alt+Shift+Win+F23").unwrap();
+        assert!(Engine::register("pin", &k).is_ok(), "given back");
+        Engine::unregister("pin");
+    });
+}
+
+#[test]
+fn mute_only_this_program() {
+    private(|| {
+        use windows::Win32::Media::Audio::{eConsole, eRender, IAudioClient, IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_SHAREMODE_SHARED};
+        use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED};
+        let own = Own::plain();
+        let exe = sound::app(own.w).unwrap();
+        let mut e = engine_with(&["mute"]);
+        assert!(e.act("mute", own.w).unwrap_err().contains("no sound"));
+        // A silent stream, opened but never played.
+        let _client = unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).unwrap();
+            let c: IAudioClient = all.GetDefaultAudioEndpoint(eRender, eConsole).unwrap().Activate(CLSCTX_ALL, None).unwrap();
+            let format = c.GetMixFormat().unwrap();
+            c.Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 1_000_000, 0, format, None).unwrap();
+            CoTaskMemFree(Some(format as *const _));
+            c
+        };
+        assert_eq!(sound::states(&exe), [false]);
+        e.act("mute", own.w).unwrap();
+        assert_eq!(sound::states(&exe), [true]);
+        e.act("mute", own.w).unwrap();
+        assert_eq!(sound::states(&exe), [false]);
+        e.act("mute", own.w).unwrap();
+        e.undo_all();
+        assert_eq!(sound::states(&exe), [false]);
+    });
+}
+
+#[test]
+fn the_thread_starts_answers_and_ends() {
+    private(|| {
+        start(Config::default(), |_, _| {});
+        let mut c = Config::default();
+        c.change("gap", &json!(3)).unwrap();
+        apply(c).unwrap();
+        assert!(problems().is_empty());
+        assert!(run("pin").unwrap_err().contains("Turn on"));
+        let t = Instant::now();
+        stop();
+        stop();
+        assert!(t.elapsed() < Duration::from_secs(1));
+        assert!(run("pin").is_err());
+    });
+}

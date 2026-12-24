@@ -16,6 +16,7 @@ mod tweaks;
 mod update;
 mod wallpaper;
 mod win;
+mod windows_tools;
 mod wsl;
 
 use serde::{Deserialize, Serialize};
@@ -1539,7 +1540,10 @@ pub fn run() {
             tweaks::tweaks_board,
             tweaks::tweaks_set,
             tweaks::tweaks_undo,
-            tweaks::tweaks_changed
+            tweaks::tweaks_changed,
+            windows_tools::tools_board,
+            windows_tools::tools_set,
+            windows_tools::tools_run
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -1583,6 +1587,7 @@ pub fn run() {
                 });
             }
             bar::start(&handle);
+            windows_tools::start(&handle);
             wallpaper_watch(handle.clone());
             // The saved wallpaper comes back a moment after start. `--wallpaper grid` or
             // `--wallpaper D:\clip.mp4` shows one without saving it, for testing.
@@ -1639,6 +1644,7 @@ pub fn run() {
             // Never leave the taskbar changed or hidden behind us.
             if let tauri::RunEvent::Exit = event {
                 bar::stop();
+                windows_tools::stop();
             }
         });
 }
