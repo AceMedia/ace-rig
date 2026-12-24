@@ -3,18 +3,26 @@ const win = T.window.getCurrentWindow();
 const page = $('#page');
 let snap = null;
 let settings = null;
-let tab = 'overview';
+let tab = '';
 const open = new Set(); // metric cards showing their detail
+
+// Opens a dialog over the page. The page behind cannot be reached until it closes, and the
+// keyboard goes back to where it was.
+function openBox(title, onEscape, ...inside) {
+  const back = document.activeElement;
+  const scrim = el('div', { class: 'scrim', onkeydown: (e) => e.key === 'Escape' && onEscape() },
+    el('div', { class: 'modal ace-controls', role: 'dialog', 'aria-modal': 'true', 'aria-label': title }, el('h3', {}, title), inside));
+  document.body.append(scrim);
+  $('.shell').inert = true;
+  return () => { scrim.remove(); $('.shell').inert = !!$('.scrim'); if (back?.isConnected) back.focus({ preventScroll: true }); };
+}
 
 function confirmBox(title, body, okLabel = 'OK', danger = false) {
   return new Promise((resolve) => {
-    const done = (v) => { scrim.remove(); resolve(v); };
+    const done = (v) => { close(); resolve(v); };
     const ok = key(okLabel, () => done(true), danger ? 'close' : '');
     const cancel = key('Cancel', () => done(false), 'btn-ghost');
-    const scrim = el('div', { class: 'scrim', onkeydown: (e) => e.key === 'Escape' && done(false) },
-      el('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
-        el('h3', {}, title), el('p', {}, body), el('div', { class: 'actions' }, cassette(cancel, ok))));
-    document.body.append(scrim);
+    const close = openBox(title, () => done(false), el('p', {}, body), el('div', { class: 'actions' }, cassette(cancel, ok)));
     cancel.focus();
   });
 }
@@ -23,7 +31,7 @@ function confirmBox(title, body, okLabel = 'OK', danger = false) {
 function formBox(title, body, fields, okLabel = 'OK') {
   return new Promise((resolve) => {
     const inputs = {};
-    const done = (v) => { scrim.remove(); resolve(v); };
+    const done = (v) => { close(); resolve(v); };
     const submit = () => done(Object.fromEntries(Object.entries(inputs).map(([id, i]) => [id, i.value.trim()])));
     const rows = fields.map((f) => {
       const i = inputs[f.id] = el('input', { type: f.number ? 'number' : 'text', 'data-ace': true, value: f.value ?? '', 'aria-label': f.label, spellcheck: 'false' });
@@ -32,10 +40,9 @@ function formBox(title, body, fields, okLabel = 'OK') {
       return el('label', { class: 'form-row' }, el('span', {}, f.label), i, f.help ? el('small', {}, f.help) : null);
     });
     const cancel = key('Cancel', () => done(null), 'btn-ghost');
-    const scrim = el('div', { class: 'scrim', onkeydown: (e) => e.key === 'Escape' && done(null) },
-      el('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
-        el('h3', {}, title), el('p', {}, body), rows, el('div', { class: 'actions' }, cassette(cancel, key(okLabel, submit)))));
-    document.body.append(scrim);
+    const close = openBox(title, () => done(null), el('p', {}, body), ...rows, el('div', { class: 'actions' }, cassette(cancel, key(okLabel, submit))));
+    // Dressing the fields moves them, which would drop the focus, so do that first.
+    window.AceControls?.app?.scan($('.scrim'));
     Object.values(inputs)[0]?.focus();
   });
 }
@@ -43,14 +50,11 @@ function formBox(title, body, fields, okLabel = 'OK') {
 // A dialog that offers a few actions. Resolves to the chosen id or null.
 function chooseBox(title, body, choices) {
   return new Promise((resolve) => {
-    const done = (v) => { scrim.remove(); resolve(v); };
+    const done = (v) => { close(); resolve(v); };
     const cancel = key('Cancel', () => done(null), 'btn-ghost');
-    const scrim = el('div', { class: 'scrim', onkeydown: (e) => e.key === 'Escape' && done(null) },
-      el('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
-        el('h3', {}, title), el('p', {}, body),
-        el('div', { class: 'choices' }, choices.map((ch) => el('button', { type: 'button', class: 'settings-link', onclick: () => done(ch.id) }, el('span', {}, ch.label), el('small', {}, ch.help)))),
-        el('div', { class: 'actions' }, cassette(cancel))));
-    document.body.append(scrim);
+    const close = openBox(title, () => done(null), el('p', {}, body),
+      el('div', { class: 'choices' }, choices.map((ch) => el('button', { type: 'button', class: 'settings-link', onclick: () => done(ch.id) }, el('span', {}, ch.label), el('small', {}, ch.help)))),
+      el('div', { class: 'actions' }, cassette(cancel)));
     cancel.focus();
   });
 }
@@ -122,35 +126,66 @@ async function restart() {
   act(invoke('wsl_restart'), 'WSL restarting');
 }
 
+// ---------- navigation ----------
+// Sections and their pages, in the order they are shown. `wsl` marks a section that is only
+// there when WSL is installed.
+const NAV = [
+  { title: 'Home', items: [['overview', 'Overview'], ['specs', 'This PC']] },
+  { title: 'Performance', items: [['graphics', 'Graphics'], ['power', 'Power'], ['gaming', 'Gaming']] },
+  { title: 'Windows', items: [['taskbar', 'Taskbar'], ['tools', 'Window tools'], ['switches', 'Quick switches'], ['desktop', 'Explorer and desktop'], ['startup', 'Startup apps']] },
+  { title: 'Linux', wsl: true, items: [['distros', 'Distros'], ['limits', 'Limits'], ['wslconfig', 'WSL settings']] },
+  { title: 'Automation', items: [['rules', 'Profiles and rules']] },
+  { title: 'Ace Rig', items: [['options', 'Options'], ['about', 'About']] },
+];
+const needsWsl = (name) => NAV.some((s) => s.wsl && s.items.some(([id]) => id === name));
+
+function buildNav() {
+  $('#nav').replaceChildren(...NAV.map((s, i) => el('div', { class: 'nav-group', role: 'group', 'aria-labelledby': 'nav-' + i, 'data-wsl': !!s.wsl },
+    el('span', { class: 'sect pixel', id: 'nav-' + i }, s.title),
+    s.items.map(([id, label]) => el('button', { type: 'button', 'data-tab': id, onclick: () => go(id) }, label)))));
+  // Tab reaches every page; the arrow keys are quicker.
+  $('#nav').onkeydown = (e) => {
+    const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    const all = $$('#nav button').filter((b) => b.offsetParent);
+    all[(all.indexOf(document.activeElement) + step + all.length) % all.length].focus();
+  };
+}
+
 // ---------- pages ----------
 const pages = {
+  ...systemPages,
+
   overview() {
-    const head = el('header', {},
-      el('div', {}, el('h1', {}, 'Overview'), el('p', { id: 'ov-line' }, '')),
-      el('div', { class: 'actions', id: 'ov-actions' }));
     const pending = el('div', { class: 'banner hidden', id: 'ov-pending' },
       el('span', {}, 'WSL settings have changed since it started. They apply after a restart.'),
       key('Restart WSL', restart));
     const cards = Object.entries(METRICS).map(([id, m]) => el('section', {
-      class: 'card metric', tabindex: '0', role: 'button', 'aria-expanded': String(open.has(id)), 'data-metric': id,
+      class: 'card metric', 'data-metric': id,
       onclick: (e) => { if (!e.target.closest('.detail')) toggleMetric(id); },
-      onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleMetric(id); } },
     },
-      el('div', {},
-        el('div', { class: 'pixel label' }, m.title),
-        el('div', { class: 'big' }, el('span', { 'data-big': '' }, '--'), ' ', el('small', { 'data-unit': '' })),
-        el('div', { class: 'sub', 'data-sub': '' }),
-        el('div', { class: 'legend' }, m.solo ? el('span', {}, el('i', { class: 'w' }), 'Whole PC') : [el('span', {}, el('i', { class: 'w' }), 'WSL'), el('span', {}, el('i', {}), 'Whole PC')])),
-      el('canvas', { 'aria-label': m.title + ' history' }),
+      // The title is the button; a click anywhere on the card does the same.
+      el('div', { class: 'metric-head' }, el('button', { type: 'button', class: 'pixel label expander', 'aria-expanded': String(open.has(id)) }, m.title), el('span', { class: 'part', 'data-part': '' })),
+      el('div', { class: 'big' }, el('span', { 'data-big': '' }, '--'), ' ', el('small', { 'data-unit': '' })),
+      el('div', { class: 'sub', 'data-sub': '' }),
+      chartBox({ 'aria-label': m.title + ' history' }),
       el('div', { class: 'detail' + (open.has(id) ? '' : ' hidden'), 'data-detail': '' })));
-    page.replaceChildren(head, pending, ...cards);
+    const wsl = el('section', { class: 'card wsl-tile hidden', id: 'ov-wsl', 'aria-label': 'Linux' },
+      el('div', { class: 'metric-head' }, el('span', { class: 'pixel label' }, 'Linux'), el('span', { class: 'part', id: 'ov-legend' })),
+      el('div', { class: 'big' }, el('span', { id: 'ov-wsl-big' }, '--')),
+      el('div', { class: 'sub', id: 'ov-wsl-sub' }),
+      el('div', { class: 'actions', id: 'ov-actions' }));
+    page.replaceChildren(
+      el('header', {}, el('div', {}, el('h1', {}, 'Overview'), el('p', { id: 'ov-line' }, ''))),
+      pending, el('div', { class: 'board' }, ...cards, wsl));
   },
 
   async specs() {
     const body = el('div', { class: 'spec-grid' }, el('p', { class: 'muted' }, 'Reading this PC...'));
     let text = '';
     page.replaceChildren(
-      el('header', {}, el('div', {}, el('h1', {}, 'Specs'), el('p', {}, 'What this PC is made of. Nothing here identifies the machine, so it is safe to share.')),
+      el('header', {}, el('div', {}, el('h1', {}, 'This PC'), el('p', {}, 'What it is made of. Nothing here identifies the machine, so it is safe to share.')),
         el('div', { class: 'actions' }, key('Copy as text', () => text && act(navigator.clipboard.writeText(text), 'Specs copied')))),
       body);
     let d;
@@ -173,9 +208,11 @@ const pages = {
 
   async power() {
     const body = el('div', { class: 'card' }, el('p', { class: 'muted' }, 'Reading power plans...'));
+    const awake = el('div', {});
     page.replaceChildren(
       el('header', {}, el('div', {}, el('h1', {}, 'Power'), el('p', {}, 'The Windows power plan decides how hard the processor is allowed to work. Switching takes effect at once and can be switched back here.'))),
-      body);
+      body, awake);
+    switchCard(['keep_awake'], awake, 'Sleep');
     const show = (plans) => body.replaceChildren(...(plans.length ? plans.map((p) => el('div', { class: 'plan' },
       el('div', {}, el('b', {}, p.name), p.active ? [' ', el('span', { class: 'pill on' }, 'ACTIVE')] : null),
       p.active ? null : key('Switch to this', async () => { try { show(await invoke('set_power_plan', { guid: p.guid })); toast(p.name + ' is now active'); } catch (e) { toast(e, true); } }, 'btn-ghost')))
@@ -201,15 +238,15 @@ const pages = {
     page.replaceChildren(
       el('header', {}, el('div', {}, el('h1', {}, 'Taskbar'), el('p', {}, 'Where the Windows taskbar sits, when it shows and how it looks. Changes apply at once.')),
         el('div', { class: 'actions' }, key('Put everything back', reset, 'btn-ghost'))),
-      body);
+      body, tweaksFor('taskbar', { quiet: true, pick: (l) => l.filter((c) => tweakPage(c) === 'taskbar').map((c) => ({ ...c, group: 'On the taskbar' })) }));
     try { drawTaskbar(await invoke('taskbar_state')); } catch (e) { body.replaceChildren(el('p', { class: 'muted' }, String(e))); }
   },
 
   distros() {
     page.replaceChildren(
       el('header', {}, el('div', {}, el('h1', {}, 'Distros'), el('p', {}, 'Every Linux distribution registered with WSL on this PC.'))),
-      el('div', { class: 'card' }, el('table', {},
-        el('thead', {}, el('tr', {}, el('th', {}, 'Name'), el('th', {}, 'State'), el('th', {}, 'WSL'), el('th', { class: 'r' }, 'Disk'), el('th', {}, ''))),
+      el('div', { class: 'card distros' }, el('table', {},
+        el('thead', {}, el('tr', {}, el('th', {}, 'Name'), el('th', {}, 'State'), el('th', {}, 'Version'), el('th', { class: 'r' }, 'Disk'), el('th', {}, ''))),
         el('tbody', { id: 'distro-rows' }))),
       el('div', { class: 'card distro-job', id: 'distro-job', hidden: true }),
       el('div', { class: 'toolbar', style: 'margin-top:12px' }, cassette(key('Import a backup', () => distroTool('import'), 'btn-ghost'))),
@@ -252,6 +289,7 @@ const pages = {
 
   async wslconfig() {
     const entries = await invoke('read_wslconfig');
+    if (tab !== 'wslconfig') return;
     const current = (s, k) => entries.find((e) => e.section.toLowerCase() === s.toLowerCase() && e.key.toLowerCase() === k.toLowerCase())?.value ?? '';
     const changes = new Map();
     const saveBtn = key('Save changes', save); saveBtn.disabled = true;
@@ -323,24 +361,24 @@ const pages = {
     watch.checked = !!s.game_watch; watch.onchange = () => { s.game_watch = watch.checked; save(); };
     const head = (...names) => el('div', { class: 'row-edit head' }, names.map(([n, w]) => el('div', { class: 'cell pixel muted', style: `flex:${w}` }, n)), el('div', { class: 'cell end' }));
     page.replaceChildren(
-      el('header', {}, el('div', {}, el('h1', {}, 'Profiles and rules'), el('p', {}, 'Named limits, and what happens to WSL when a program such as a game starts.'))),
+      el('header', {}, el('div', {}, el('h1', {}, 'Profiles and rules'), el('p', {}, hasWsl(snap) ? 'Named limits for WSL, and what happens to WSL when a program such as a game starts.' : 'Rules act on WSL, which is not installed on this PC, so nothing here has an effect yet.'))),
       el('h2', { class: 'group' }, 'Profiles'),
       el('div', { class: 'card' },
         head(['Name', 3], ['Memory, GB', 1], ['Threads', 1]),
         s.presets.map((p, i) => el('div', { class: 'row-edit' }, text(p, 'name', 'Profile name', 3), num(p, 'memory_gb', 'Memory in GB', totalGb), num(p, 'processors', 'Threads', cores), el('div', { class: 'cell end' }, remove(s.presets, i)))),
         el('div', { class: 'actions', style: 'margin-top:10px' }, key('Add a profile', () => { s.presets.push({ name: 'New profile', memory_gb: Math.min(8, totalGb), processors: Math.max(1, Math.round(cores / 2)) }); redraw(); })),
-        el('p', { class: 'muted' }, 'Profiles appear as the preset keys in the tray menu and on the Limits page.')),
+        el('p', { class: 'muted' }, 'A profile sets how much of this PC WSL may use. Profiles appear as keys on the Limits page and in the WSL part of the tray menu.')),
       el('h2', { class: 'group' }, 'Rules'),
       el('div', { class: 'card' },
-        el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, 'Watch for these programs'), el('div', { class: 'help' }, 'When one starts while WSL is running, do what its rule says. Whatever a rule changes is put back when the program closes.')), el('label', {}, watch)),
-        head(['Program', 3], ['When it starts', 4], ['Profile', 2], ['On', 1]),
+        el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, 'Watch for these programs'), el('div', { class: 'help' }, 'When one starts while WSL is running, do to WSL what its rule says. Whatever a rule changes is put back when the program closes.')), el('label', {}, watch)),
+        head(['Program', 3], ['What happens to WSL', 4], ['Profile', 2], ['On', 1]),
         s.rules.map((r, i) => {
           const on = el('input', { type: 'checkbox', 'data-ace': 'switch', role: 'switch', 'aria-label': 'Rule enabled' });
           on.checked = !!r.enabled; on.onchange = () => { r.enabled = on.checked; save(); };
           if (r.action === 'live' && !s.presets.some((p) => p.name === r.profile)) r.profile = s.presets[0]?.name || '';
           return el('div', { class: 'row-edit' },
             text(r, 'process', 'Program name, for example vodka', 3),
-            pick(r, 'action', 'What to do', [['ask', 'Ask what to do'], ['live', 'Apply a profile, no restart'], ['shutdown', 'Shut WSL down'], ['none', 'Do nothing']], 4),
+            pick(r, 'action', 'What to do', [['ask', 'Ask what to do'], ['live', 'Apply a profile, no restart'], ['shutdown', 'Shut WSL down'], ['none', 'Leave WSL alone']], 4),
             r.action === 'live' ? pick(r, 'profile', 'Profile', s.presets.map((p) => [p.name, p.name]), 2) : el('div', { class: 'cell muted', style: 'flex:2' }, ''),
             el('div', { class: 'cell', style: 'flex:1' }, el('label', {}, on)),
             el('div', { class: 'cell end' }, remove(s.rules, i)));
@@ -349,7 +387,8 @@ const pages = {
         el('p', { class: 'muted' }, 'A program is named as Task Manager shows it, with or without .exe. Applying a profile without a restart takes WSL processors offline and caps its memory; it cannot raise WSL above what it started with.')));
   },
 
-  options() {    const s = settings;
+  options() {
+    const s = settings;
     const save = () => act(invoke('save_settings', { settings: s }));
     const sw = (prop, label, help) => {
       const input = el('input', { type: 'checkbox', 'data-ace': 'switch', role: 'switch', 'aria-label': label });
@@ -373,6 +412,7 @@ const pages = {
         el('button', { type: 'button', class: 'tile', role: 'radio', 'aria-checked': String(String(s[prop]) === v), onclick: () => { s[prop] = v; save(); if (prop === 'theme') applyTheme(s.theme); if (prop === 'backdrop') Backdrop.set(v); pages.options(); } }, preview, el('span', {}, t))), extra);
       return el('div', { class: 'field stack' }, el('div', {}, el('div', { class: 'name' }, label), el('div', { class: 'help' }, help)), row);
     };
+    const share = hasWsl(snap) ? ', with WSL\'s share picked out' : '';
     const known = ['', '#eeeef0', '#ff4fd8', '#f39510', '#3a86ff', '#4ade80', '#ffc23d'];
     const picker = el('input', { type: 'color', value: /^#[0-9a-f]{6}$/i.test(s.tray_tint) ? s.tray_tint : '#ff4fd8', 'aria-label': 'Custom mark colour' });
     picker.onchange = () => { s.tray_tint = picker.value; save(); pages.options(); };
@@ -383,76 +423,31 @@ const pages = {
       el('div', { class: 'card' },
         tiles('theme', 'Theme', 'Follow Windows, or always dark or light.', [['system', 'Follow Windows', el('span', { class: 'swatch theme-system' })], ['dark', 'Dark', el('span', { class: 'swatch theme-dark' })], ['light', 'Light', el('span', { class: 'swatch theme-light' })]]),
         tiles('backdrop', 'Background', 'A moving scene behind the pages, in the theme\'s colours. Starfield, Code rain and Load pulse speed up as the PC works harder. Still if Windows is set to reduce motion.', [['none', 'None', el('span', { class: 'swatch backdrop-prev' })], ...Backdrop.names().map(([v, t]) => [v, t, Backdrop.preview(v)])])),
-      el('h2', { class: 'group' }, 'Desktop wallpaper'),
-      el('div', { class: 'card' }, (() => {
-        const wp = s.wallpaper || (s.wallpaper = { kind: 'none', scene: '', video: '', playlist: [], rotate_mins: 10, pause_fullscreen: true, pause_battery: true });
-        const on = (kind, scene) => wp.kind === kind && (kind !== 'scene' || wp.scene === scene);
-        const pick = (kind, scene) => { s.wallpaper = { ...wp, kind, scene: scene || wp.scene }; save(); pages.options(); };
-        const tile = (kind, scene, label, preview) => el('button', { type: 'button', class: 'tile', role: 'radio', 'aria-checked': String(on(kind, scene)), onclick: () => pick(kind, scene) }, preview, el('span', {}, label));
-        const path = el('input', { type: 'text', 'data-ace': true, value: wp.video || '', placeholder: 'D:\\Videos\\loop.mp4', 'aria-label': 'Video file', spellcheck: 'false' });
-        const useVideo = () => { if (!path.value.trim()) { toast('Type the full path of a video file first.', true); return; } s.wallpaper = { ...wp, kind: 'video', video: path.value.trim() }; save(); pages.options(); };
-        path.onkeydown = (e) => { if (e.key === 'Enter') useVideo(); };
-        return [
-          el('div', { class: 'field stack' },
-            el('div', {}, el('div', { class: 'name' }, 'Live wallpaper'), el('div', { class: 'help' }, 'A moving scene or a video behind your desktop icons, on the main screen. None puts the normal Windows wallpaper back, and so does quitting Ace Rig.')),
-            el('div', { class: 'tiles', role: 'radiogroup', 'aria-label': 'Live wallpaper' },
-              tile('none', '', 'None', el('span', { class: 'swatch backdrop-prev' })),
-              Backdrop.names().map(([v, t]) => tile('scene', v, t, Backdrop.preview(v))),
-              wp.video ? tile('video', '', 'Video', el('span', { class: 'swatch backdrop-prev video-prev' }, '▶')) : null,
-              (wp.playlist || []).length ? tile('playlist', '', 'Playlist', el('span', { class: 'swatch backdrop-prev video-prev' }, '↻')) : null)),
-          el('div', { class: 'field stack' },
-            el('div', {}, el('div', { class: 'name' }, 'Video file'), el('div', { class: 'help' }, 'The full path of an .mp4, .webm, .mkv, .mov or .m4v file. It plays muted, on a loop, filling the screen.')),
-            el('div', { class: 'row-input' }, path, cassette(key('Use this video', useVideo, 'btn-ghost')))),
-          (() => {
-            const list = el('textarea', { 'data-ace': true, rows: '4', 'aria-label': 'Playlist', spellcheck: 'false', placeholder: 'grid\nrain\nD:\\Videos\\loop.mp4' });
-            list.value = (wp.playlist || []).join('\n');
-            const mins = el('select', { 'data-ace': true, 'aria-label': 'Minutes each' }, [1, 5, 10, 30, 60].map((m) => el('option', { value: m }, m === 60 ? '1 hour each' : `${m} min each`)));
-            mins.value = String(wp.rotate_mins || 10);
-            const usePlaylist = () => {
-              const entries = list.value.split('\n').map((x) => x.trim()).filter(Boolean);
-              if (!entries.length) { toast('Add at least one scene name or video path, one per line.', true); return; }
-              s.wallpaper = { ...wp, kind: 'playlist', playlist: entries, rotate_mins: Number(mins.value) }; save(); pages.options();
-            };
-            return el('div', { class: 'field stack' },
-              el('div', {}, el('div', { class: 'name' }, 'Playlist'), el('div', { class: 'help' }, 'One per line, shown in turn: a scene name (' + Backdrop.names().map(([v]) => v).join(', ') + ') or the full path of a video.')),
-              list,
-              el('div', { class: 'row-input' }, mins, cassette(key('Use this playlist', usePlaylist, 'btn-ghost'))));
-          })(),
-          (() => {
-            const rule = (prop, label, help) => {
-              const input = el('input', { type: 'checkbox', 'data-ace': 'switch', role: 'switch', 'aria-label': label });
-              input.checked = wp[prop] !== false;
-              input.onchange = () => { s.wallpaper = { ...s.wallpaper, [prop]: input.checked }; save(); };
-              return el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, label), el('div', { class: 'help' }, help)), el('label', {}, input));
-            };
-            return [
-              rule('pause_fullscreen', 'Pause for full-screen apps', 'Holds the wallpaper still while a game or other full-screen app is in front, so it costs nothing while you play.'),
-              rule('pause_battery', 'Pause on battery', 'Holds the wallpaper still while the PC runs on its battery.'),
-            ];
-          })(),
-        ];
-      })()),
       el('h2', { class: 'group' }, 'Tray'),
       el('div', { class: 'card' },
         el('div', { class: 'field stack' },
-          el('div', {}, el('div', { class: 'name' }, 'How it looks'), el('div', { class: 'help' }, 'The mark is shown in the tray, on the taskbar button and in the window corner.' + (s.glitch ? ' It glitches briefly now and then.' : ''))),
+          el('div', {}, el('div', { class: 'name' }, 'How it looks'), el('div', { class: 'help' }, 'The mark is shown in the tray, on the taskbar button and in the window corner.' + (s.glitch && hasWsl(snap) ? ' It glitches briefly now and then.' : ''))),
           el('div', { class: 'tray-preview' + (s.glitch ? ' live' : ''), 'aria-hidden': 'true' },
             s.show_cpu_icon ? el('span', { class: 'mini-chart' }) : null, s.show_mem_icon ? el('span', { class: 'mini-chart b' }) : null,
             mark(s.tray_icon, s.tray_tint), el('span', { class: 'clock' }, new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })))),
         tiles('tray_icon', 'Mark', 'Which Ace mark to use. Changes at once.', [['spliced', 'Spliced A'], ['combined', 'Combined glitch A'], ['acemedia', 'Ace Media A'], ['host', 'Host pixel A']].map(([v, t]) => [v, t, mark(v, s.tray_tint)])),
         tiles('tray_tint', 'Mark colour', 'Keep the mark\'s own colours or recolour it.', [['', 'Its own'], ['#eeeef0', 'White'], ['#ff4fd8', 'Pink'], ['#f39510', 'Orange'], ['#3a86ff', 'Blue'], ['#4ade80', 'Green'], ['#ffc23d', 'Gold']].map(([v, t]) => [v, t, v ? el('span', { class: 'colour', style: `background:${v}` }) : mark(s.tray_icon, '')]), custom),
-        sw('show_cpu_icon', 'CPU chart icon', 'A tray icon charting WSL\'s share of the PC\'s processor. Click it for detail.'),
-        sw('show_mem_icon', 'Memory chart icon', 'A tray icon charting WSL\'s share of the PC\'s memory. Click it for detail.'),
-        sw('glitch', 'Glitch when WSL is busy', 'The tray glyph glitches while WSL starts, stops or works hard.'),
-        sel('glitch_cpu_percent', 'Busy means', 'WSL processor use, as a share of the whole PC, that counts as busy.', [['2', '2% or more'], ['5', '5% or more'], ['10', '10% or more'], ['25', '25% or more']], true),
+        sw('show_cpu_icon', 'Processor chart icon', 'A tray icon charting how busy the processor is' + share + '. Click it for detail.'),
+        sw('show_mem_icon', 'Memory chart icon', 'A tray icon charting how much memory is in use' + share + '. Click it for detail.'),
         sel('sample_ms', 'Refresh every', 'How often usage is measured. Faster uses slightly more processor.', [['500', 'Half a second'], ['1000', '1 second'], ['2000', '2 seconds'], ['5000', '5 seconds']], true)),
       el('h2', { class: 'group' }, 'Behaviour'),
       el('div', { class: 'card' },
         sw('close_to_tray', 'Close button keeps Ace Rig in the tray', 'Off: the close button quits Ace Rig.'),
-        sw('confirm_shutdown', 'Ask before shutting WSL down', 'Shows what is running first.'),
         sw('hover_open', 'Open the tray menu on hover', 'Resting the pointer on a tray icon opens the menu. Off: it opens on a click only.'),
-        sw('match_taskbar', 'Tray menu matches the taskbar', 'The tray menu takes the taskbar\'s colour. Off: it uses the Ace Rig theme.'),
-        sw('run_hooks', 'Run Ace WSL hooks', 'Stop the keep-alive programs and run the after-restore commands set up for the original Ace WSL script.')));
+        sw('match_taskbar', 'Tray menu matches the taskbar', 'The tray menu takes the taskbar\'s colour. Off: it uses the Ace Rig theme.')),
+      ...(hasWsl(snap) ? [
+        el('h2', { class: 'group' }, 'Linux (WSL)'),
+        el('div', { class: 'card' },
+          sw('confirm_shutdown', 'Ask before shutting WSL down', 'Shows what is running first.'),
+          sw('glitch', 'Glitch the tray mark when WSL is active', 'A short glitch when WSL starts or stops, now and then while it runs, and more often while it is busy.'),
+          sel('glitch_cpu_percent', 'Busy means', 'WSL processor use, as a share of the whole PC, that counts as busy.', [['2', '2% or more'], ['5', '5% or more'], ['10', '10% or more'], ['25', '25% or more']], true),
+          sw('run_hooks', 'Stop and restart helper programs with WSL', 'Before WSL is shut down, stops the programs that would start it again. Once it is back, runs your follow-up commands. Both lists are the hooks in the original Ace WSL script\'s config.json.')),
+      ] : []));
   },
 
   about() {
@@ -461,7 +456,7 @@ const pages = {
     const status = el('p', { class: 'muted' }, 'Updates come from the releases on GitHub. Nothing is checked until you ask.');
     const actions = el('div', { class: 'actions', style: 'margin-top:10px' });
     const install = async (v) => {
-      if (!(await confirmBox('Install version ' + v + '?', 'Ace Rig closes while the installer runs, then starts again. WSL is left alone.', 'Install'))) return;
+      if (!(await confirmBox('Install version ' + v + '?', 'Ace Rig closes while the installer runs, then starts again.' + (hasWsl(snap) ? ' WSL is left alone.' : ''), 'Install'))) return;
       status.textContent = 'Downloading version ' + v + '…';
       try { await invoke('update_install'); } catch (e) { status.textContent = String(e); }
     };
@@ -481,8 +476,11 @@ const pages = {
       el('header', {}, el('div', {}, el('h1', {}, 'About'), version)),
       el('div', { class: 'card' }, el('h3', {}, 'Updates'), status, actions),
       el('div', { class: 'card' },
-        el('p', {}, 'A tray power tool for the Windows Subsystem for Linux, by Ace Media. Free software under the GNU General Public License, version 3 or later.'),
-        el('p', { class: 'muted', style: 'margin-top:10px' }, 'This is an early build. Port forwarding, snapshots, USB devices and boot media are planned and not in this build. The tray glyph is a stand-in until the real artwork is added as glyph.png.')),
+        el('p', {}, 'A control centre for this PC, by Ace Media: performance, graphics, the taskbar and desktop, and Linux through WSL. Free software under the GNU General Public License, version 3 or later.'),
+        el('p', { class: 'muted', style: 'margin-top:10px' }, 'This is an early build. Port forwarding, snapshots, USB devices and boot media are planned and not in this build. The tray mark is a stand-in until the real artwork is added as glyph.png.')),
+      hasWsl(snap) ? '' : el('div', { class: 'card' }, el('h3', {}, 'Linux on this PC'),
+        el('p', { class: 'muted' }, 'Windows can run Linux beside your other programs, through the Windows Subsystem for Linux (WSL). It is not installed here. To add it, run this in a terminal opened as administrator, then restart the PC. Ace Rig then shows a Linux section.'),
+        el('div', { class: 'actions copyline' }, el('code', {}, 'wsl --install'), key('Copy', () => act(navigator.clipboard.writeText('wsl --install'), 'Copied'), 'btn-ghost'))),
       el('div', { class: 'card' }, el('div', { class: 'actions' }, key('Quit Ace Rig', () => invoke('quit'), 'btn-ghost'))));
   },
 };
@@ -594,34 +592,39 @@ function toggleMetric(id) {
   open.has(id) ? open.delete(id) : open.add(id);
   const card = $(`[data-metric="${id}"]`);
   if (!card) return;
-  card.setAttribute('aria-expanded', String(open.has(id)));
+  $('.expander', card).setAttribute('aria-expanded', String(open.has(id)));
   $('[data-detail]', card).classList.toggle('hidden', !open.has(id));
   render();
 }
 
 const kv = (v, k) => el('div', { class: 'kv' }, el('b', {}, v), el('span', {}, k));
 function detail(id, s) {
-  const peak = (get) => Math.max(...history.map(get));
+  const peak = (get) => Math.max(...history.map(get)), linux = hasWsl(s);
+  const peakOf = 'Highest, last ' + history.length + ' samples';
   if (id === 'cpu') return [
-    kv(fmtPct(s.wsl_cpu), 'WSL now'), kv(fmtPct(peak((h) => h.wsl_cpu)), 'WSL peak, last ' + history.length + ' samples'),
-    kv(fmtPct(s.host_cpu), 'Whole PC now'), kv(s.limit_cpus ? s.limit_cpus + ' of ' + s.cores : 'All ' + s.cores, 'Threads WSL may use')];
+    kv(fmtPct(s.host_cpu), 'Whole PC now'), kv(fmtPct(peak((h) => h.host_cpu)), peakOf),
+    ...(linux ? [kv(fmtPct(s.wsl_cpu), 'WSL now'), kv(fmtPct(peak((h) => h.wsl_cpu)), 'WSL highest'), kv(s.limit_cpus ? s.limit_cpus + ' of ' + s.cores : 'All ' + s.cores, 'Threads WSL may use')] : [])];
   if (id === 'mem') return [
-    kv(fmtGb(s.wsl_mem), 'WSL now'), kv(fmtGb(peak((h) => h.wsl_mem)), 'WSL peak'),
-    kv(s.limit_mem_gb ? s.limit_mem_gb + ' GB' : 'Half of RAM (default)', 'Limit'),
-    kv(fmtGb(s.host_mem_total - s.host_mem_used), 'Free on the PC')];
-  if (id === 'gpu') return [kv(fmtPct(s.gpu_load), 'Busiest 3D engine'), kv(fmtGb(s.gpu_mem), 'Dedicated memory in use'), kv('All vendors', 'From Windows counters, no driver'), kv('See Specs', 'For the cards fitted')];
-  if (id === 'disk') return s.distros.length ? s.distros.map((d) => el('div', { class: 'kv' },
-    el('b', {}, fmtGb(d.disk_bytes)), el('span', {}, d.name),
-    el('div', { class: 'bar' }, el('i', { style: `width:${s.wsl_disk ? (d.disk_bytes / s.wsl_disk) * 100 : 0}%` })))) : [kv('None', 'No distros found')];
+    kv(fmtGb(s.host_mem_total - s.host_mem_used), 'Free on the PC'), kv(fmtGb(peak((h) => h.host_mem_used)), peakOf),
+    ...(linux ? [kv(fmtGb(s.wsl_mem), 'WSL now'), kv(fmtGb(peak((h) => h.wsl_mem)), 'WSL highest'), kv(s.limit_mem_gb ? s.limit_mem_gb + ' GB' : 'Half of RAM (default)', 'WSL limit')] : [])];
+  if (id === 'gpu') return [kv(fmtPct(s.gpu_load), 'Busiest 3D engine'), kv(fmtGb(s.gpu_mem), 'Dedicated memory in use'), kv('All vendors', 'From Windows counters, no driver'), el('div', { class: 'actions' }, key('Open Graphics', () => go('graphics'), 'btn-ghost'))];
+  if (id === 'disk') return [
+    kv(fmtGb(s.host_disk_used, 0), 'Used on the Windows drive'), kv(fmtGb(s.host_disk_total - s.host_disk_used, 0), 'Free on the Windows drive'),
+    ...(!linux ? [] : s.distros.length ? s.distros.map((d) => el('div', { class: 'kv' },
+      el('b', {}, fmtGb(d.disk_bytes)), el('span', {}, d.name + ' (WSL)'),
+      el('div', { class: 'bar' }, el('i', { style: `width:${s.wsl_disk ? (d.disk_bytes / s.wsl_disk) * 100 : 0}%` })))) : [kv('None', 'No distros found')])];
   return [
-    kv(fmtRate(s.wsl_net_rx), 'WSL download'), kv(fmtRate(s.wsl_net_tx), 'WSL upload'),
-    kv(fmtRate(s.host_net_rx), 'PC download'), kv(fmtRate(s.host_net_tx), 'PC upload')];
+    kv(fmtRate(s.host_net_rx), 'PC download'), kv(fmtRate(s.host_net_tx), 'PC upload'),
+    ...(linux ? [kv(fmtRate(s.wsl_net_rx), 'WSL download'), kv(fmtRate(s.wsl_net_tx), 'WSL upload')] : [])];
 }
 
 function render() {
   if (!snap) return;
   const s = snap;
   const st = $('#tb-state');
+  const linux = hasWsl(s);
+  $$('#nav [data-wsl]').forEach((g) => (g.hidden = !linux));
+  if (!linux && needsWsl(tab)) { go('overview'); return; }
   st.firstElementChild.className = 'dot' + (s.active ? ' busy' : s.wsl_running ? ' on' : '');
   // The wordmark glitches in the same short bursts as the tray and taskbar mark.
   if (s.glitch && settings.glitch) {
@@ -631,42 +634,62 @@ function render() {
   }
   const stats = $('#tb-stats');
   if (!stats.childElementCount) {
-    for (const id of ['cpu', 'mem', 'gpu']) stats.append(el('button', { class: 'chip', 'data-chip': id, type: 'button', title: 'Open Overview', onclick: () => $('[data-tab="overview"]').click() },
+    for (const id of ['cpu', 'mem', 'gpu']) stats.append(el('button', { class: 'chip', 'data-chip': id, type: 'button', title: METRICS[id].title + ', whole PC', onclick: () => go(id === 'gpu' ? 'graphics' : 'overview') },
       el('span', { class: 'pixel' }, id.toUpperCase()), el('b'), el('i', { class: 'bar' }, el('i'))));
-    stats.append(el('button', { class: 'chip warn', 'data-chip': 'pending', type: 'button', title: 'WSL is still running with its earlier limits', onclick: () => $('[data-tab="limits"]').click() }, 'Restart to apply'));
+    stats.append(el('button', { class: 'chip warn', 'data-chip': 'pending', type: 'button', title: 'WSL is still running with its earlier limits', onclick: () => go('limits') }, 'WSL restart needed'));
   }
   const chip = (id, text, frac, show = true) => {
     const c = $(`[data-chip="${id}"]`, stats);
     c.hidden = !show;
     if (text != null) { c.children[1].textContent = text; c.children[2].firstElementChild.style.width = Math.round(Math.min(1, Math.max(0, frac)) * 100) + '%'; }
   };
-  chip('cpu', fmtPct(s.wsl_cpu), s.wsl_cpu);
-  chip('mem', fmtGb(s.wsl_mem), s.wsl_mem / ((s.limit_mem_gb ? s.limit_mem_gb * GB : s.host_mem_total) || 1));
+  chip('cpu', fmtPct(s.host_cpu), s.host_cpu);
+  chip('mem', fmtGb(s.host_mem_used), s.host_mem_used / (s.host_mem_total || 1));
   chip('gpu', fmtPct(s.gpu_load), s.gpu_load, !!s.gpu_seen);
-  chip('pending', null, 0, !!s.config_pending);
-  st.lastElementChild.textContent = s.wsl_running ? `WSL running, ${fmtGb(s.wsl_mem)}` : 'WSL stopped';
+  chip('pending', null, 0, linux && !!s.config_pending);
+  st.hidden = !linux || !s.cores;
+  st.lastElementChild.textContent = s.wsl_running ? `WSL ${fmtGb(s.wsl_mem)}` : 'WSL stopped';
+  st.title = s.wsl_running ? `WSL is running, using ${fmtGb(s.wsl_mem)} of memory` : 'WSL is stopped';
 
   if (tab === 'overview') {
-    $('#ov-line').textContent = s.wsl_running
-      ? `WSL is running ${s.distros.filter((d) => d.state === 'Running').length} of ${s.distros.length} distros.`
-      : `WSL is stopped. ${s.distros.length} distros registered.`;
+    const up = runningDistros(s).length;
+    $('#ov-line').textContent = s.cores ? `${s.cores} processor threads and ${fmtGb(s.host_mem_total, 0)} of memory.` : '';
+    $('#ov-wsl').classList.toggle('hidden', !linux);
+    $('#ov-wsl-big').textContent = s.wsl_running ? 'WSL is running' : 'WSL is stopped';
+    $('#ov-wsl-sub').textContent = s.wsl_running
+      ? `${up} of ${s.distros.length} distros, ${fmtGb(s.wsl_mem)} of memory, ${fmtPct(s.wsl_cpu)} of the processor.`
+      : `${s.distros.length} ${s.distros.length === 1 ? 'distro' : 'distros'} registered. Nothing in use.`;
+    if (!$('#ov-legend').childElementCount) $('#ov-legend').append(legend(s));
     const a = $('#ov-actions');
     const want = s.wsl_running ? 'run' : 'stop';
     if (a.dataset.mode !== want) {
       a.dataset.mode = want;
-      a.replaceChildren(cassette(s.wsl_running ? [key('Restart', restart, 'btn-ghost'), key('Shut down WSL', shutdown, 'close')] : [key('Start WSL', () => act(invoke('wsl_start'), 'Starting WSL'))]));
+      a.replaceChildren(cassette(s.wsl_running ? [key('Restart WSL', restart, 'btn-ghost'), key('Shut down WSL', shutdown, 'close')] : [key('Start WSL', () => act(invoke('wsl_start'), 'Starting WSL'))]));
     }
-    $('#ov-pending').classList.toggle('hidden', !s.config_pending);
+    $('#ov-pending').classList.toggle('hidden', !linux || !s.config_pending);
     for (const [id, m] of Object.entries(METRICS)) {
       const card = $(`[data-metric="${id}"]`);
       card.classList.toggle('hidden', !!m.seen && !m.seen(s));
       if (m.seen && !m.seen(s)) continue;
       $('[data-big]', card).textContent = m.big(s);
-      $('[data-unit]', card).textContent = typeof m.unit === 'function' ? m.unit(s) : m.unit;
+      $('[data-unit]', card).textContent = unitOf(m, s);
+      $('[data-part]', card).textContent = wslPart(m, s);
       $('[data-sub]', card).textContent = m.sub(s);
       drawChart($('canvas', card), id);
-      if (open.has(id)) $('[data-detail]', card).replaceChildren(...detail(id, s));
+      if (open.has(id)) {
+        // Rebuilt at every sample, so keep the keyboard where it was.
+        const box = $('[data-detail]', card), had = box.contains(document.activeElement);
+        if (!had) box.replaceChildren(...detail(id, s));
+      }
     }
+    // Two to a row; an open card, or the odd one out, takes a whole row.
+    const shown = $$('.board > .card:not(.hidden)');
+    let left = 0;
+    shown.forEach((card, i) => {
+      const wide = open.has(card.dataset.metric) || (!left && (i === shown.length - 1 || open.has(shown[i + 1].dataset.metric)));
+      card.classList.toggle('wide', wide);
+      left = wide ? 0 : 1 - left;
+    });
   } else if (tab === 'distros') {
     const rows = $('#distro-rows');
     const sig = JSON.stringify(s.distros);
@@ -677,7 +700,7 @@ function render() {
         return el('tr', {},
           el('td', {}, el('b', {}, d.name), d.is_default ? [' ', el('span', { class: 'pill def' }, 'DEFAULT')] : null),
           el('td', {}, el('span', { class: 'pill' + (on ? ' on' : '') }, d.state.toUpperCase())),
-          el('td', {}, d.version),
+          el('td', {}, 'WSL ' + d.version),
           el('td', { class: 'r' }, d.disk_bytes ? fmtGb(d.disk_bytes) : 'unknown'),
           el('td', {}, el('div', { class: 'actions' }, cassette(
             key('Shell', () => act(invoke('distro_shell', { name: d.name })), 'btn-ghost'),
@@ -691,10 +714,12 @@ function render() {
 }
 
 async function go(name) {
-  tab = pages[name] ? name : 'overview';
-  $$('.nav button').forEach((b) => (b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current')));
+  tab = pages[name] && (hasWsl(snap) || !needsWsl(name)) ? name : 'overview';
+  drafts.clear();
+  $$('#nav button').forEach((b) => (b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current')));
   await pages[tab]();
   page.scrollTop = 0;
+  $('#nav [aria-current]')?.scrollIntoView({ block: 'nearest' });
   render();
 }
 
@@ -703,7 +728,8 @@ async function go(name) {
   $('#win-min').onclick = () => win.minimize();
   $('#win-max').onclick = () => win.toggleMaximize();
   $('#win-close').onclick = () => invoke('close_main');
-  $$('.nav button').forEach((b) => (b.onclick = () => go(b.dataset.tab)));
+  $('#tb-state').onclick = () => go('distros');
+  buildNav();
   settings = await invoke('get_settings');
   applyTheme(settings.theme);
   Backdrop.set(settings.backdrop);
@@ -715,9 +741,10 @@ async function go(name) {
   listen('settings', (e) => { const was = settings?.backdrop; settings = e.payload; applyTheme(settings.theme); if (was !== settings.backdrop) Backdrop.set(settings.backdrop); });
   listen('goto', (e) => go(e.payload));
   listen('taskbar', (e) => drawTaskbar(e.payload));
-listen('wallpaper-error', (e) => toast(e.payload, true));
-// A test hook: shows a scene without saving it as the setting.
-listen('backdrop', (e) => Backdrop.set(e.payload));
-listen('distro-job', (e) => { showDistroJob(e.payload); if (e.payload && e.payload.status !== 'running') toast(e.payload.message, e.payload.status === 'failed'); });
+  listen('wallpaper-error', (e) => toast(e.payload, true));
+  // A test hook: shows a scene without saving it as the setting.
+  listen('backdrop', (e) => Backdrop.set(e.payload));
+  listen('distro-job', (e) => { showDistroJob(e.payload); if (e.payload && e.payload.status !== 'running') toast(e.payload.message, e.payload.status === 'failed'); });
   addEventListener('resize', render);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) Gpu.resume(); });
 })();

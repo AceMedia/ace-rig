@@ -33,7 +33,7 @@ pub struct Board {
 const SWITCHES: &[(&str, &str, &str, &str)] = &[
     ("dark", "Dark mode", "Windows and apps use the dark theme.", "Appearance"),
     ("transparency", "Transparency effects", "See-through taskbar, Start and menus.", "Appearance"),
-    ("taskbar_hide", "Hide the taskbar", "Windows use the whole screen, and touching the taskbar's edge brings it back over them. Works on every edge. The taskbar returns when Ace Rig quits and hides again when it starts.", "Appearance"),
+    ("taskbar_hide", "Hide the taskbar", "Your windows can use the whole screen, and touching the taskbar's edge brings it back over them. Works on every edge. The taskbar returns when Ace Rig quits and hides again when it starts.", "Appearance"),
     ("taskbar_autohide", "Windows auto-hide", "Windows' own taskbar auto-hide. Some Windows builds ignore it for a taskbar docked at the side.", "Appearance"),
     ("game_mode", "Game Mode", "Windows gives a running game priority and holds back updates.", "Power and performance"),
     ("keep_awake", "Keep awake", "Stops the PC and screen sleeping while Ace Rig runs. Off again when Ace Rig quits.", "Power and performance"),

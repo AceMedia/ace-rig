@@ -1,27 +1,30 @@
 # Ace Rig
 
-The Tauri rewrite of Ace WSL: a tray power tool for the Windows Subsystem for Linux. Early build, 0.2.0 alpha 1. The plan is in [../docs/PLAN.md](../docs/PLAN.md). The original script, `../AceWSL.ps1`, is untouched and still the one that starts with Windows.
+A control centre for a Windows PC, in a window and the tray: performance, graphics, the taskbar and desktop, startup apps, and Linux through WSL as one section. It began as the Tauri rewrite of Ace WSL. Early build, 0.2.0 alpha 1. The plan is in [../docs/PLAN.md](../docs/PLAN.md). The original script, `../AceWSL.ps1`, is untouched and still the one that starts with Windows.
 
 ## What this build does
 
-- **Tray:** a glyph that glitches while WSL starts, stops or works hard, plus two chart icons for WSL's share of the PC's CPU and memory. Clicking the glyph opens a styled menu; clicking a chart opens the detail for that metric.
+- **Tray:** the Ace mark, plus two chart icons for the PC's processor and memory with WSL's share picked out. Clicking the mark opens a styled menu with three sections: This PC (live charts), Switches, and WSL (limits, start and shut down). Clicking a chart opens the detail for it. The mark glitches while WSL starts, stops or works hard, and dims while WSL is stopped.
 - **Window:** its own title bar and window keys, no Windows frame.
-- **Overview:** one chart each for CPU, GPU, memory, disk and network, WSL against the whole PC. Click a chart for detail. GPU load and memory come from Windows counters, so NVIDIA, AMD and Intel all work with no driver.
-- **Specs:** processor, graphics, memory, drives, board and Windows version, with copy-as-text. No serial numbers.
-- **Power:** see and switch the Windows power plan.
+- **Sections:** Home, Performance, Windows, Linux, Automation and Ace Rig. The Linux section, the WSL part of the tray menu and the WSL options only appear when WSL is installed; About says how to add it.
+- **Overview:** one chart each for processor, memory, graphics, disk and network, for the whole PC, with WSL's share drawn in when WSL is installed. Click a chart for detail. GPU load and memory come from Windows counters, so NVIDIA, AMD and Intel all work with no driver.
+- **This PC:** processor, graphics, memory, drives, board and Windows version, with copy-as-text. No serial numbers.
+- **Graphics:** live readings and charts for each graphics card, and the settings its driver offers, with a fan curve editor that works by mouse and keyboard. A reading the card does not give shows as not available. Risky changes undo themselves after 15 seconds unless you keep them.
+- **Power:** see and switch the Windows power plan, and keep the PC awake.
+- **Gaming, Window tools, Explorer and desktop, Startup apps:** Windows settings, window shortcuts, the live wallpaper and what starts when you sign in. These pages, and Graphics, are drawn from lists the core sends; where a build lacks one, the page says so.
 - **Taskbar:** move the Windows taskbar to any edge, and hide it off the screen so windows maximise into all of it; touching the edge slides it back over them. The wait, stay and slide times can be set. The choice is remembered: the taskbar returns when Ace Rig quits and hides again when it starts. Size, dragging the edge to resize, alignment, and a bar or dock look need "Change the taskbar from inside Explorer", which is off by default. It loads a small library into Explorer; a fault there could restart the taskbar, so a guard turns it off if that happens and it stays off until you turn it on again. "Put everything back" undoes all of it.
 - **Taskbar menu:** the same controls in a popup beside the taskbar, with Task Manager and the Windows taskbar settings. A right-click on an empty part of the taskbar opens it while the Explorer part is on; the Switches section of the tray menu opens it at any time.
-- **Distros:** state, WSL version and disk size; open a shell, start, stop, make default.
-- **Limits:** memory and processor sliders and presets, written to `.wslconfig`.
+- **Distros:** state, WSL version and disk size; open a shell, start, stop, make default, back up, import, clone, move and resize.
+- **Limits:** WSL's memory and processor sliders and presets, written to `.wslconfig`.
 - **WSL settings:** the documented `.wslconfig` keys in groups. Only changed lines are rewritten.
 - **Game watch:** when a game listed in `%LOCALAPPDATA%\AceWSL\config.json` starts while WSL is running, a prompt offers to shut WSL down, lower its memory limit and restart it, or leave it. The earlier limit is put back when the game closes. Same behaviour and hooks as the script. Ace Rig must be running for it to work; it does not start at login yet.
-- **Live limits:** the tray menu has memory and processor sliders and the profile keys. A change is saved to `.wslconfig` for the next start and applied to the running WSL at once through Linux control groups: a processor-time quota (`cpu.max`) and a soft memory cap (`memory.high`) on the systemd slices. Going above what WSL started with, and the hard memory limit, still need a restart. Needs a distro running systemd with cgroup v2.
+- **Live limits:** the WSL section of the tray menu has memory and processor sliders and the profile keys. A change is saved to `.wslconfig` for the next start and applied to the running WSL at once through Linux control groups: a processor-time quota (`cpu.max`) and a soft memory cap (`memory.high`) on the systemd slices. Going above what WSL started with, and the hard memory limit, still need a restart. Needs a distro running systemd with cgroup v2.
 - **Profiles and rules:** profiles are named limits. A rule names a program and says what happens to WSL when it starts: ask, apply a profile without a restart, shut WSL down, or nothing. Whatever a rule changes is put back when the program closes. The game list from the Ace WSL script is copied in as "ask" rules the first time.
 - **Installer:** `npx tauri build` writes a per-user NSIS installer to `src-tauri/target/release/bundle/nsis`. It is unsigned, so Windows SmartScreen warns.
 - **Updates:** About shows the running version and a "Check for updates" key. It reads the latest GitHub release and, when a newer signed installer is there, offers to install it. Nothing is checked or downloaded until you ask. See [Releases and updates](#releases-and-updates).
-- **Options:** theme, tray icons, glitch, refresh rate, close-to-tray, shutdown confirmation, Ace WSL hooks.
+- **Options:** theme, background, tray icons, refresh rate, close-to-tray, and for WSL the shutdown question, the glitch and the helper programs (the hooks from the original Ace WSL script).
 
-Not in this build: per-distro `wsl.conf`, export/import/clone/move/resize, port forwarding, snapshots, USB devices, boot media, code signing (Authenticode).
+Not in this build: per-distro `wsl.conf`, port forwarding, snapshots, USB devices, boot media, code signing (Authenticode).
 
 ## Build and run
 
@@ -39,7 +42,7 @@ npx tauri build --no-bundle
 .\src-tauri\target\release\ace-rig.exe --show
 ```
 
-Without `--show` it starts in the tray only. `--tab distros` opens a given tab; `--popup cpu --pin-popup` opens a tray popup and keeps it open, for checking it.
+Without `--show` it starts in the tray only. `--tab distros` opens a given page (the ids are in `NAV` in `ui/app.js`); `--popup cpu --pin-popup` opens a tray popup and keeps it open, for checking it.
 
 Tests: `cargo test --lib` in `src-tauri`.
 
@@ -80,7 +83,8 @@ To release: raise `version` in `tauri.conf.json`, `Cargo.toml` and `package.json
 - `src-tauri/src/win.rs`: hardware details and power plans.
 - `src-tauri/src/perf.rs`: GPU load and memory, and CPU time of the WSL virtual machine, from Windows performance counters (its process is protected, so a process handle cannot read it).
 - `src-tauri/src/icons.rs`: tray glyph frames and chart icons, drawn in code.
-- `ui/`: the window and popup. `ui/ace-controls-web` is the Ace Controls app kit (the site's own controls package, unmodified, plus `ace-app.css` and `ace-app.js`); buttons and form controls are native elements marked `data-ace`; `ui/vendor/fonts` are Bricolage Grotesque and Press Start 2P from the Kit sites.
+- `src-tauri/src/controls.rs`: the one shape every new setting has.
+- `ui/`: the window and popup. `app.js` holds the sidebar and most pages, `pc.js` the pages about the PC and Windows, `controls.js` draws any setting the core describes and holds those pages' commands, `popup.js` the tray menu, `shared.js` the charts and helpers. `ui/ace-controls-web` is the Ace Controls app kit (the site's own controls package, unmodified, plus `ace-app.css` and `ace-app.js`); buttons and form controls are native elements marked `data-ace`; `ui/vendor/fonts` are Bricolage Grotesque and Press Start 2P from the Kit sites.
 - Settings: `%LOCALAPPDATA%\AceRig\settings.json`. Hooks are read from the existing `%LOCALAPPDATA%\AceWSL\config.json`.
 
 ## Artwork
