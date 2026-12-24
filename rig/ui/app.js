@@ -211,6 +211,7 @@ const pages = {
       el('div', { class: 'card' },
         sw('close_to_tray', 'Close button keeps Ace Rig in the tray', 'Off: the close button quits Ace Rig.'),
         sw('confirm_shutdown', 'Ask before shutting WSL down', 'Shows what is running first.'),
+        sw('game_watch', 'Ask when a game starts', 'When a listed game starts while WSL is running, offer to shut WSL down or lower its memory limit, and put the limit back when the game closes. The game list comes from the Ace WSL config file.'),
         sw('run_hooks', 'Run Ace WSL hooks', 'Stop the keep-alive programs and run the after-restore commands set up for the original Ace WSL script.')));
   },
 

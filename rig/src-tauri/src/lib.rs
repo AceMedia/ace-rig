@@ -1,5 +1,6 @@
 //! Ace Rig: tray power tool for WSL. Phase 0/1 core.
 
+mod game;
 mod icons;
 mod perf;
 mod win;
@@ -49,6 +50,8 @@ pub struct Settings {
     tray_icon: String,
     /// #rrggbb to recolour the mark, or empty for its own colours.
     tray_tint: String,
+    /// Ask what to do with WSL when a listed game starts.
+    game_watch: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -65,6 +68,7 @@ impl Default for Settings {
             presets: Vec::new(),
             tray_icon: "spliced".into(),
             tray_tint: String::new(),
+            game_watch: true,
         }
     }
 }
@@ -103,6 +107,26 @@ struct AppState {
     /// .wslconfig as it was when WSL was last seen starting; None if it was already running
     /// when Ace Rig started, in which case pending state cannot be known.
     applied_cfg: Mutex<Option<String>>,
+    game: Mutex<Game>,
+}
+
+/// What the game popup is showing: a question when a game starts, or a note when it closes.
+#[derive(Serialize, Clone, Debug)]
+struct GameNote {
+    kind: String,
+    game: String,
+    used_gb: f64,
+    limit: String,
+    low_gb: u32,
+    wsl_running: bool,
+}
+
+#[derive(Default)]
+struct Game {
+    running: Option<String>,
+    /// Raw `memory` and `processors` values from before a game changed them.
+    saved: Option<(Option<String>, Option<String>)>,
+    note: Option<GameNote>,
 }
 
 fn data_dir() -> PathBuf {
@@ -333,6 +357,127 @@ fn set_limits(memory_gb: u32, processors: u32) -> Result<(), String> {
     ])
 }
 
+fn raw_limits() -> (Option<String>, Option<String>) {
+    let entries = wsl::parse_ini(&wsl::read_config_text());
+    let get = |key: &str| entries.iter().find(|(s, k, _)| s.eq_ignore_ascii_case("wsl2") && k.eq_ignore_ascii_case(key)).map(|(_, _, v)| v.clone());
+    (get("memory"), get("processors"))
+}
+
+fn game_popup_open(app: &AppHandle) -> bool {
+    app.try_state::<AppState>().map(|st| *st.popup_mode.lock().unwrap() == "game").unwrap_or(false)
+}
+
+/// The game popup sits in the middle of the main screen and stays until it is answered.
+fn show_game_popup(app: &AppHandle, note: GameNote) {
+    let Some(st) = app.try_state::<AppState>() else { return };
+    st.game.lock().unwrap().note = Some(note);
+    *st.popup_mode.lock().unwrap() = "game".into();
+    let Some(w) = app.get_webview_window("popup") else { return };
+    let _ = w.emit("popup-mode", "game");
+    if let Ok(Some(m)) = w.primary_monitor() {
+        let size = w.outer_size().map(|s| (s.width as f64, s.height as f64)).unwrap_or((340.0, 430.0));
+        let x = m.position().x as f64 + (m.size().width as f64 - size.0) / 2.0;
+        let y = m.position().y as f64 + (m.size().height as f64 - size.1) / 2.0;
+        let _ = w.set_position(PhysicalPosition::new(x, y));
+    }
+    let _ = w.show();
+    let _ = w.set_focus();
+    // Test hook: in a dry run, answer the question after a pause so the whole path can be checked unattended.
+    if game::dry_run() {
+        if let Ok(choice) = std::env::var("ACE_RIG_TEST_CHOICE") {
+            let w = w.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(8));
+                let _ = w.emit("game-test-choice", choice);
+            });
+        }
+    }
+}
+
+#[tauri::command]
+fn get_game_note(state: State<AppState>) -> Option<GameNote> {
+    state.game.lock().unwrap().note.clone()
+}
+
+/// The answer to the game question: "shutdown", "lower" or anything else to leave WSL alone.
+#[tauri::command]
+async fn game_choice(app: AppHandle, state: State<'_, AppState>, choice: String) -> Result<(), String> {
+    let note = state.game.lock().unwrap().note.take();
+    *state.popup_mode.lock().unwrap() = "menu".into();
+    if let Some(w) = app.get_webview_window("popup") {
+        let _ = w.hide();
+    }
+    let Some(note) = note else { return Ok(()) };
+    if note.kind != "ask" {
+        return Ok(());
+    }
+    let dry = game::dry_run();
+    game::log(&data_dir(), &format!("game {} started, choice: {choice}{}", note.game, if dry { " (dry run)" } else { "" }));
+    if choice != "shutdown" && choice != "lower" {
+        return Ok(());
+    }
+    state.game.lock().unwrap().saved = Some(raw_limits());
+    if dry {
+        return Ok(());
+    }
+    let hooks = state.settings.lock().unwrap().run_hooks;
+    mark_busy(&app, 12);
+    if choice == "lower" {
+        wsl::write_changes(&[("wsl2".into(), "memory".into(), Some(format!("{}GB", note.low_gb)))])?;
+    }
+    tauri::async_runtime::spawn_blocking(move || shutdown_blocking(hooks)).await.map_err(|e| e.to_string())??;
+    if choice == "lower" {
+        *state.applied_cfg.lock().unwrap() = Some(wsl::read_config_text());
+        wsl::spawn(&["-e", "true"])?;
+        if hooks {
+            run_after_restore(&legacy_hooks().1);
+        }
+    }
+    Ok(())
+}
+
+/// Called from the sampler with the listed game that is running now, if any.
+fn game_watch(app: &AppHandle, st: &AppState, now: Option<String>, cfg: &game::GameConfig, wsl_running: bool, wsl_mem: u64, enabled: bool) {
+    let was = st.game.lock().unwrap().running.clone();
+    match (was, now) {
+        (None, Some(game)) => {
+            st.game.lock().unwrap().running = Some(game.clone());
+            if enabled && cfg.prompt && wsl_running {
+                let limit = raw_limits().0.unwrap_or_else(|| "the default".into());
+                show_game_popup(app, GameNote { kind: "ask".into(), game, used_gb: wsl_mem as f64 / 1_073_741_824.0, limit, low_gb: cfg.low_gb, wsl_running });
+            }
+        }
+        (Some(game), None) => {
+            let saved = {
+                let mut g = st.game.lock().unwrap();
+                g.running = None;
+                g.saved.take()
+            };
+            // An unanswered question no longer applies once the game has gone.
+            if st.game.lock().unwrap().note.as_ref().map(|n| n.kind == "ask").unwrap_or(false) {
+                st.game.lock().unwrap().note = None;
+                *st.popup_mode.lock().unwrap() = "menu".into();
+                if let Some(w) = app.get_webview_window("popup") {
+                    let _ = w.hide();
+                }
+            }
+            if let Some((mem, cpus)) = saved {
+                let dry = game::dry_run();
+                if !dry {
+                    let _ = wsl::write_changes(&[("wsl2".into(), "memory".into(), mem.clone()), ("wsl2".into(), "processors".into(), cpus)]);
+                    if st.settings.lock().unwrap().run_hooks {
+                        run_after_restore(&legacy_hooks().1);
+                    }
+                }
+                game::log(&data_dir(), &format!("game {game} closed, limit restored{}", if dry { " (dry run)" } else { "" }));
+                let limit = mem.unwrap_or_else(|| "the default".into());
+                show_game_popup(app, GameNote { kind: "restored".into(), game, used_gb: 0.0, limit, low_gb: cfg.low_gb, wsl_running });
+            }
+        }
+        _ => {}
+    }
+}
+
 #[derive(Serialize)]
 struct ConfigEntry {
     section: String,
@@ -534,6 +679,9 @@ fn sampler(app: AppHandle) {
                     wsl_mem += p.memory();
                 }
             }
+            let game_cfg = game::config();
+            let game_now = game::find(sys.processes().values().filter_map(|p| p.name().to_str()), &game_cfg.processes);
+            game_watch(&app, &st, game_now, &game_cfg, running, wsl_mem, settings.game_watch);
             // The VM is a protected process: its CPU time comes from performance counters.
             if running {
                 if vm_cpu.is_none() {
@@ -670,6 +818,7 @@ pub fn run() {
             popup_mode: Mutex::new("menu".into()),
             busy_until: Mutex::new(Instant::now()),
             applied_cfg: Mutex::new(None),
+            game: Mutex::new(Game::default()),
         })
         .invoke_handler(tauri::generate_handler![
             get_snapshot,
@@ -692,7 +841,9 @@ pub fn run() {
             distro_shell,
             get_specs,
             get_power_plans,
-            set_power_plan
+            set_power_plan,
+            get_game_note,
+            game_choice
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -732,7 +883,7 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| match event {
-            WindowEvent::Focused(false) if window.label() == "popup" && !std::env::args().any(|a| a == "--pin-popup") => {
+            WindowEvent::Focused(false) if window.label() == "popup" && !std::env::args().any(|a| a == "--pin-popup") && !game_popup_open(window.app_handle()) => {
                 let _ = window.hide();
             }
             WindowEvent::CloseRequested { api, .. } => {

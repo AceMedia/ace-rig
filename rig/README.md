@@ -12,9 +12,10 @@ The Tauri rewrite of Ace WSL: a tray power tool for the Windows Subsystem for Li
 - **Distros:** state, WSL version and disk size; open a shell, start, stop, make default.
 - **Limits:** memory and processor sliders and presets, written to `.wslconfig`.
 - **WSL settings:** the documented `.wslconfig` keys in groups. Only changed lines are rewritten.
+- **Game watch:** when a game listed in `%LOCALAPPDATA%\AceWSL\config.json` starts while WSL is running, a prompt offers to shut WSL down, lower its memory limit and restart it, or leave it. The earlier limit is put back when the game closes. Same behaviour and hooks as the script. Ace Rig must be running for it to work; it does not start at login yet.
 - **Options:** theme, tray icons, glitch, refresh rate, close-to-tray, shutdown confirmation, Ace WSL hooks.
 
-Not in this build: profiles and rules (including the game watch), per-distro `wsl.conf`, export/import/clone/move/resize, port forwarding, snapshots, USB devices, boot media, installer, updater, signing.
+Not in this build: profiles and rules beyond the built-in game watch, per-distro `wsl.conf`, export/import/clone/move/resize, port forwarding, snapshots, USB devices, boot media, installer, updater, signing.
 
 ## Build and run
 
@@ -35,6 +36,8 @@ npx tauri build --no-bundle
 Without `--show` it starts in the tray only. `--tab distros` opens a given tab; `--popup cpu --pin-popup` opens a tray popup and keeps it open, for checking it.
 
 Tests: `cargo test --lib` in `src-tauri`.
+
+To try the game watch without touching WSL, set `ACE_RIG_TEST_GAME` to a harmless process name and `ACE_RIG_GAME_DRYRUN=1` before starting Ace Rig, then start that process. Choices are written to `%LOCALAPPDATA%\AceRig\rig.log` and nothing is shut down or rewritten. `ACE_RIG_TEST_CHOICE=lower` answers the prompt by itself after 8 seconds, in a dry run only.
 
 ## Where things are
 

@@ -4,6 +4,7 @@ let mode = 'menu';
 let snap = null;
 let settings = null;
 let built = '';
+let note = null;
 
 const kv = (v, k) => el('div', { class: 'kv' }, el('b', {}, v), el('span', {}, k));
 const item = (label, onclick, hint, disabled) => el('button', { type: 'button', onclick, disabled: !!disabled }, el('span', {}, label), hint ? el('small', {}, hint) : null);
@@ -36,6 +37,34 @@ function build() {
     $('#p-state').textContent = s.wsl_running ? `Running, ${fmtGb(s.wsl_mem)}` : 'Stopped';
     return;
   }
+  if (mode === 'game') {
+    const n = note;
+    if (!n) return;
+    const sig = 'game' + JSON.stringify(n);
+    if (built === sig) return;
+    built = sig;
+    const answer = (choice) => invoke('game_choice', { choice });
+    if (n.kind === 'ask') {
+      pop.replaceChildren(
+        el('header', {}, wordmark(), el('span', { class: 'muted' }, 'Game started')),
+        el('div', { class: 'game-msg' },
+          el('p', {}, el('b', {}, n.game), ` has started and WSL is running, using ${n.used_gb.toFixed(1)} GB (limit ${n.limit}).`),
+          el('p', { class: 'muted' }, 'Shutting down or lowering stops anything running inside WSL. The limit is put back when the game closes.')),
+        el('div', { class: 'menu', role: 'menu' },
+          item('Shut down WSL', () => answer('shutdown'), 'frees it all'),
+          item(`Lower to ${n.low_gb} GB`, () => answer('lower'), 'restarts WSL'),
+          item('Leave it', () => answer('leave'), 'Esc')));
+      $$('.menu button', pop).pop()?.focus();
+    } else {
+      pop.replaceChildren(
+        el('header', {}, wordmark(), el('span', { class: 'muted' }, 'Game closed')),
+        el('div', { class: 'game-msg' },
+          el('p', {}, el('b', {}, n.game), ` has closed. The WSL limit is back to ${n.limit}` + (n.wsl_running ? '. Restart WSL to apply it.' : '.'))),
+        el('div', { class: 'menu', role: 'menu' }, item('OK', () => answer('ok'))));
+      $('.menu button', pop)?.focus();
+    }
+    return;
+  }
   const m = METRICS[mode];
   if (built !== mode) {
     built = mode;
@@ -62,14 +91,18 @@ function build() {
   settings = await invoke('get_settings');
   applyTheme(settings.theme);
   mode = await invoke('popup_mode');
+  if (mode === 'game') note = await invoke('get_game_note');
   snap = await invoke('get_snapshot');
   if (snap.cores) pushSnap(snap);
   build();
   listen('snapshot', (e) => { snap = e.payload; pushSnap(snap); build(); });
   listen('settings', (e) => { settings = e.payload; applyTheme(settings.theme); built = ''; build(); });
-  listen('popup-mode', (e) => { mode = METRICS[e.payload] ? e.payload : 'menu'; built = ''; build(); const f = $('.menu button, .btn', pop); if (f) f.focus(); });
+  listen('popup-mode', async (e) => { mode = METRICS[e.payload] || e.payload === 'game' ? e.payload : 'menu'; if (mode === 'game') note = await invoke('get_game_note'); built = ''; build(); if (mode === 'game') return; const f = $('.menu button, .btn', pop); if (f) f.focus(); });
+  // Test hook: the core only sends this in a dry run started with ACE_RIG_TEST_CHOICE.
+  listen('game-test-choice', (e) => invoke('game_choice', { choice: e.payload }));
   addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') invoke('hide_popup');
+    if (e.key === 'Escape') { if (mode === 'game') invoke('game_choice', { choice: 'leave' }); else invoke('hide_popup'); }
+    if (mode === 'game' && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { const items = $$('.menu button', pop); const i = items.indexOf(document.activeElement); items[(i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus(); e.preventDefault(); }
     if (mode === 'menu' && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
       const items = $$('.menu button:not([disabled])', pop);
       const i = items.indexOf(document.activeElement);

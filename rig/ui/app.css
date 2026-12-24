@@ -198,3 +198,7 @@ input:focus-visible, select:focus-visible { outline: none; border-color: var(--a
 .plan { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 0; }
 .plan + .plan { border-top: 1px solid var(--hairline); }
 .plan b { font-weight: 650; }
+
+/* Game prompt in the popup. */
+.pop .game-msg { padding: 2px 0 0; }
+.pop .game-msg p { margin: 0 0 8px; line-height: 1.45; }
