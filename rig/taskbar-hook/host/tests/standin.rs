@@ -1,0 +1,717 @@
+//! The library at work on the stand-in taskbar. Nothing here can reach the real one: the
+//! stand-in has its own window class, and the library refuses Explorer without a consent
+//! that only a file in the real state folder can give.
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{mpsc, OnceLock};
+use std::time::{Duration, Instant};
+use taskbar_hook::control::{Event, Options, Refusal, Session, Target};
+use taskbar_hook::geom::Rect;
+use taskbar_hook::proto::{stop_event, wide, Config, Messages};
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::System::Threading::SetEvent;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+const SCREEN: Rect = Rect::new(-12000, -9000, -9440, -7560);
+const HOST: &str = env!("CARGO_BIN_EXE_taskbar-host");
+
+fn dll() -> PathBuf {
+    static BUILT: OnceLock<PathBuf> = OnceLock::new();
+    BUILT
+        .get_or_init(|| {
+            let mut c = Command::new(env!("CARGO"));
+            c.args(["build", "-q", "-j", "5", "-p", "ace-taskbar-hook"]).current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/.."));
+            if !cfg!(debug_assertions) {
+                c.arg("--release");
+            }
+            assert!(c.status().unwrap().success());
+            let p = PathBuf::from(HOST).with_file_name("ace_taskbar_hook.dll");
+            assert!(p.is_file(), "{}", p.display());
+            p
+        })
+        .clone()
+}
+
+struct Host {
+    child: Child,
+    to: ChildStdin,
+    from: BufReader<ChildStdout>,
+    class: String,
+    dir: PathBuf,
+}
+
+impl Host {
+    fn new(edge: &str, more: &[&str]) -> Host {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let class = format!("AceRigTest.Tray.{}.{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed));
+        let dir = std::env::temp_dir().join(&class);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut child = Command::new(HOST).args(["bar", &class, edge]).args(more).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        let mut h = Host { to: child.stdin.take().unwrap(), from: BufReader::new(child.stdout.take().unwrap()), child, class, dir };
+        assert!(h.read().starts_with("ready"));
+        if more.contains(&"--xaml") {
+            h.until("the island is laid out", |h| h.look("Icon2").0[3] > 0);
+        }
+        h
+    }
+    fn read(&mut self) -> String {
+        let mut s = String::new();
+        if self.from.read_line(&mut s).unwrap() == 0 {
+            panic!("the stand-in ended: {:?}", self.child.wait());
+        }
+        s.trim().to_string()
+    }
+    fn say(&mut self, what: &str) {
+        writeln!(self.to, "{what}").unwrap();
+        self.to.flush().unwrap();
+    }
+    fn ask(&mut self, what: &str) -> String {
+        self.say(what);
+        self.read()
+    }
+    /// The bar's rectangle, counted from the pretend screen's corner.
+    fn rect(&mut self) -> Rect {
+        let v: Vec<i32> = self.ask("rect").split(' ').map(|n| n.parse().unwrap()).collect();
+        Rect::new(v[0], v[1], v[2], v[3])
+    }
+    fn target(&self) -> Target {
+        Target::StandIn { class: self.class.clone(), pid: self.child.id(), screen: SCREEN }
+    }
+    fn options(&self) -> Options {
+        Options { dir: self.dir.clone(), dll: dll(), healthy: Duration::from_millis(400), hang: Duration::from_secs(20) }
+    }
+    fn load(&self, config: Config) -> (Session, mpsc::Receiver<Event>) {
+        let (tx, rx) = mpsc::channel();
+        let s = Session::start(&self.target(), &self.options(), config, move |e| drop(tx.send(e))).unwrap();
+        s.set_work_area(self.work(48));
+        (s, rx)
+    }
+    /// The pretend work area with `px` taken off on the right.
+    fn work(&self, px: i32) -> Rect {
+        Rect { r: SCREEN.r - px, ..SCREEN }
+    }
+    fn window(&self) -> HWND {
+        unsafe { FindWindowW(wide(&self.class).as_ptr(), std::ptr::null()) }
+    }
+    fn until(&mut self, what: &str, f: impl Fn(&mut Host) -> bool) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !f(self) {
+            assert!(Instant::now() < end, "waited in vain: {what}; the bar is at {:?}", self.rect());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    fn has_file(&self, name: &str) -> bool {
+        self.dir.join(name).exists()
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn thick(px: u32) -> Config {
+    Config { thickness: px, ..Default::default() }
+}
+
+const NATIVE: Rect = Rect::new(2512, 0, 2560, 1440);
+const WIDE: Rect = Rect::new(2460, 0, 2560, 1440);
+
+fn eventually(what: &str, f: impl Fn() -> bool) {
+    let end = Instant::now() + Duration::from_secs(10);
+    while !f() {
+        assert!(Instant::now() < end, "waited in vain: {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn wait_for(rx: &mpsc::Receiver<Event>, f: impl Fn(&Event) -> bool) -> Event {
+    let end = Instant::now() + Duration::from_secs(15);
+    loop {
+        let e = rx.recv_timeout(end.saturating_duration_since(Instant::now())).expect("the event did not come");
+        if f(&e) {
+            return e;
+        }
+    }
+}
+
+// ---- 1. The safety shell
+
+#[test]
+fn loads_changes_and_puts_everything_back() {
+    let mut h = Host::new("right", &[]);
+    assert_eq!(h.rect(), NATIVE);
+    let (s, rx) = h.load(Config::default());
+    assert!(h.has_file("attempt"));
+    assert_eq!(h.ask("hooked"), "true");
+    assert_eq!(h.rect(), NATIVE, "the defaults change nothing");
+    wait_for(&rx, |e| *e == Event::Healthy);
+    assert!(!h.has_file("attempt"));
+    s.apply(thick(100)).unwrap();
+    h.until("wider", |h| h.rect() == WIDE);
+    s.stop().unwrap();
+    assert_eq!(h.rect(), NATIVE);
+    assert_eq!((h.ask("hooked"), h.ask("loaded")), ("false".into(), "false".into()));
+    let (s, _rx) = h.load(thick(100));
+    h.until("wider again", |h| h.rect() == WIDE);
+    s.stop().unwrap();
+    assert_eq!(h.rect(), NATIVE);
+}
+
+#[test]
+fn dying_during_the_load_trips_the_guard() {
+    let mut h = Host::new("right", &["--die-on-attach"]);
+    let (tx, rx) = mpsc::channel();
+    // It is told either at once or a moment later, depending on how far the load had come.
+    match Session::start(&h.target(), &h.options(), thick(100), move |e| drop(tx.send(e))) {
+        Err(e) => assert!(matches!(e, Refusal::Tripped(_)), "{e:?}"),
+        Ok(s) => {
+            assert!(matches!(wait_for(&rx, |_| true), Event::Tripped(_)));
+            drop(s);
+        }
+    }
+    let _ = h.child.wait();
+    let mut again = Host::new("right", &[]);
+    let opt = Options { dir: h.dir.clone(), ..again.options() };
+    assert!(matches!(Session::start(&again.target(), &opt, thick(100), |_| {}), Err(Refusal::Tripped(_))), "it stays off");
+    assert_eq!(again.ask("loaded"), "false");
+}
+
+#[test]
+fn a_crash_trips_the_guard_and_an_ordinary_restart_does_not() {
+    let mut h = Host::new("right", &[]);
+    let (_s, rx) = h.load(thick(100));
+    h.say("exit 1");
+    assert!(matches!(wait_for(&rx, |e| *e != Event::Healthy), Event::Tripped(_)), "too soon after loading");
+    assert!(h.has_file("tripped"));
+
+    let mut h = Host::new("right", &[]);
+    let (_s, rx) = h.load(thick(100));
+    wait_for(&rx, |e| *e == Event::Healthy);
+    h.say("crash");
+    assert!(matches!(wait_for(&rx, |_| true), Event::Tripped(_)));
+
+    let mut h = Host::new("right", &[]);
+    let (_s, rx) = h.load(thick(100));
+    wait_for(&rx, |e| *e == Event::Healthy);
+    h.say("exit 1");
+    assert_eq!(wait_for(&rx, |_| true), Event::Closed);
+    assert!(!h.has_file("tripped") && !h.has_file("attempt"));
+}
+
+#[test]
+fn kill_switches_work() {
+    let mut h = Host::new("right", &[]);
+    let (_s, rx) = h.load(thick(100));
+    h.until("wider", |h| h.rect() == WIDE);
+    let stop = stop_event(h.child.id()).unwrap();
+    unsafe { SetEvent(stop.0) };
+    assert!(matches!(wait_for(&rx, |e| *e != Event::Healthy), Event::Left(_)));
+    h.until("out", |h| h.ask("loaded") == "false");
+    assert_eq!(h.rect(), NATIVE);
+    drop(stop);
+
+    let (_s, rx) = h.load(thick(100));
+    h.until("wider", |h| h.rect() == WIDE);
+    std::fs::write(h.dir.join("OFF.txt"), "").unwrap();
+    assert!(matches!(wait_for(&rx, |e| *e != Event::Healthy), Event::Left(_)));
+    h.until("out", |h| h.ask("loaded") == "false");
+    assert_eq!(h.rect(), NATIVE);
+    assert!(matches!(Session::start(&h.target(), &h.options(), thick(100), |_| {}), Err(Refusal::Tripped(_))));
+}
+
+#[test]
+fn ace_rig_being_killed_puts_the_bar_back() {
+    let mut h = Host::new("right", &[]);
+    let mut rig = Command::new(HOST).arg("owner").arg(&h.class).arg(h.child.id().to_string()).arg(&h.dir).arg(dll()).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut line = String::new();
+    BufReader::new(rig.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    assert_eq!(line.trim(), "loaded");
+    h.until("wider", |h| h.rect() == WIDE);
+    rig.kill().unwrap();
+    rig.wait().unwrap();
+    h.until("out", |h| h.ask("loaded") == "false");
+    assert_eq!(h.rect(), NATIVE);
+}
+
+#[test]
+fn a_panic_inside_ends_the_load_and_nothing_else() {
+    let mut h = Host::new("right", &[]);
+    let (_s, rx) = h.load(thick(100));
+    h.until("wider", |h| h.rect() == WIDE);
+    unsafe { PostMessageW(h.window(), Messages::register().tick, 0xDEAD, 0) };
+    assert!(matches!(wait_for(&rx, |e| *e != Event::Healthy), Event::Tripped(_)));
+    h.until("out", |h| h.ask("loaded") == "false");
+    assert_eq!(h.rect(), NATIVE);
+}
+
+#[test]
+fn a_hanging_taskbar_trips_the_guard_and_is_put_back_later() {
+    let mut h = Host::new("right", &[]);
+    let (tx, rx) = mpsc::channel();
+    let opt = Options { hang: Duration::from_millis(2500), ..h.options() };
+    let _s = Session::start(&h.target(), &opt, thick(100), move |e| drop(tx.send(e))).unwrap();
+    h.until("wider", |h| h.rect() == WIDE);
+    h.say("hang 6000");
+    assert!(matches!(wait_for(&rx, |e| *e != Event::Healthy), Event::Tripped(_)));
+    assert_eq!(h.read(), "ok");
+    h.until("out", |h| h.ask("loaded") == "false");
+    assert_eq!(h.rect(), NATIVE);
+}
+
+#[test]
+fn it_waits_for_an_open_menu_before_it_unloads() {
+    let mut h = Host::new("right", &[]);
+    let (s, _rx) = h.load(thick(100));
+    h.until("wider", |h| h.rect() == WIDE);
+    // The menu's message loop runs inside a message that came through the library.
+    h.say("modal 2500");
+    std::thread::sleep(Duration::from_millis(300));
+    let begun = Instant::now();
+    s.stop().unwrap();
+    assert!(begun.elapsed() > Duration::from_millis(1200), "it left under the menu: {:?}", begun.elapsed());
+    assert_eq!(h.read(), "ok");
+    h.until("out", |h| h.ask("loaded") == "false");
+    assert_eq!(h.rect(), NATIVE);
+}
+
+#[test]
+fn closing_the_taskbar_window_is_survived() {
+    let mut h = Host::new("right", &[]);
+    let (_s, rx) = h.load(thick(100));
+    wait_for(&rx, |e| *e == Event::Healthy);
+    h.say("close");
+    let e = wait_for(&rx, |_| true);
+    assert!(matches!(e, Event::Closed | Event::Left(_)), "{e:?}");
+}
+
+#[test]
+fn fifty_loads_leak_nothing() {
+    let mut h = Host::new("right", &[]);
+    let cycle = |h: &mut Host| {
+        let (s, _rx) = h.load(thick(100));
+        assert_eq!(h.rect(), WIDE);
+        s.stop().unwrap();
+        assert_eq!(h.rect(), NATIVE);
+        h.until("out", |h| h.ask("loaded") == "false");
+    };
+    for _ in 0..5 {
+        cycle(&mut h);
+    }
+    let before: i32 = h.ask("handles").parse().unwrap();
+    for _ in 0..50 {
+        cycle(&mut h);
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    let after: i32 = h.ask("handles").parse().unwrap();
+    assert!((after - before).abs() <= 3, "{before} handles became {after}");
+}
+
+#[test]
+fn what_it_does_not_know_is_refused() {
+    let h = Host::new("right", &[]);
+    let class = |c: &str, pid| Target::StandIn { class: c.into(), pid, screen: SCREEN };
+    let refused = |t: Target| matches!(Session::start(&t, &h.options(), thick(100), |_| {}), Err(Refusal::Unsupported(_)));
+    assert!(refused(class("Shell_TrayWnd", h.child.id())));
+    assert!(refused(class("AceRigTest.Nothing", h.child.id())));
+    assert!(refused(class(&h.class, std::process::id())), "another process's window");
+    // A screen on which this bar is not along an edge of a plausible size.
+    let mut odd = Host::new("right", &[]);
+    odd.ask("native 0 0 300 1440");
+    assert!(matches!(Session::start(&odd.target(), &odd.options(), thick(100), |_| {}), Err(Refusal::Unsupported(_))));
+    assert_eq!(odd.ask("hooked"), "false");
+    odd.until("out", |h| h.ask("loaded") == "false");
+    assert!(!odd.has_file("attempt"));
+}
+
+// ---- 3. Thickness and dragging
+
+#[test]
+fn every_edge_grows_inwards() {
+    for (edge, want) in [("left", Rect::new(0, 0, 100, 1440)), ("top", Rect::new(0, 0, 2560, 100)), ("bottom", Rect::new(0, 1340, 2560, 1440))] {
+        let mut h = Host::new(edge, &[]);
+        let before = h.rect();
+        let (s, _rx) = h.load(thick(100));
+        h.until(edge, |h| h.rect() == want);
+        s.stop().unwrap();
+        assert_eq!(h.rect(), before);
+    }
+}
+
+#[test]
+fn it_holds_its_size_against_the_taskbars_own_moves() {
+    let mut h = Host::new("right", &[]);
+    let (s, _rx) = h.load(thick(100));
+    for what in ["home", "home-move", "home"] {
+        h.ask(what);
+        assert_eq!(h.rect(), WIDE, "{what}");
+    }
+    assert_eq!(h.ask("bridge"), "100 1440", "the XAML fills it");
+    eventually("the work area follows", || s.work_area() == h.work(100));
+    // Docked at another edge meanwhile: it follows, and that is where it goes back to.
+    h.ask("native 0 0 48 1440");
+    assert_eq!(h.rect(), Rect::new(0, 0, 100, 1440));
+    s.stop().unwrap();
+    assert_eq!(h.rect(), Rect::new(0, 0, 48, 1440));
+}
+
+#[test]
+fn it_gives_up_when_the_taskbar_insists() {
+    let mut h = Host::new("right", &[]);
+    h.ask("stubborn 1");
+    let (_s, rx) = h.load(thick(100));
+    let Event::Tripped(why) = wait_for(&rx, |e| *e != Event::Healthy) else { panic!() };
+    assert!(why.contains("own size"), "{why}");
+    h.until("out", |h| h.ask("loaded") == "false");
+    assert_eq!(h.rect(), NATIVE);
+}
+
+fn point(x: i32, y: i32) -> LPARAM {
+    ((y as u16 as u32) << 16 | x as u16 as u32) as LPARAM
+}
+
+fn hit(w: HWND, x: i32, y: i32) -> isize {
+    unsafe { SendMessageW(w, WM_NCHITTEST, 0, point(x, y)) }
+}
+
+/// Moves the pretend pointer to a place on the pretend screen, button held.
+fn drag(h: &mut Host, m: u32, x: i32, y: i32) {
+    let r = h.rect();
+    unsafe { SendMessageW(h.window(), m, 1, point(x - r.l, y - r.t)) };
+}
+
+#[test]
+fn dragging_the_edge_resizes() {
+    let mut h = Host::new("right", &[]);
+    let (s, rx) = h.load(thick(0));
+    let w = h.window();
+    let bridge = unsafe { FindWindowExW(w, std::ptr::null_mut(), wide("AceRigTest.Bridge").as_ptr(), std::ptr::null()) };
+    let (x, y) = (SCREEN.l + 2514, SCREEN.t + 700);
+    assert_eq!(hit(bridge, x, y), HTTRANSPARENT as isize, "the XAML lets the edge through");
+    assert_eq!(hit(w, x, y), HTLEFT as isize);
+    assert_eq!(hit(w, x + 20, y), HTCLIENT as isize);
+    unsafe { SendMessageW(w, WM_NCLBUTTONDOWN, HTLEFT as WPARAM, point(x, y)) };
+    drag(&mut h, WM_MOUSEMOVE, 2480, 700);
+    assert_eq!(h.rect().w(), 82);
+    assert_eq!(s.work_area(), h.work(48), "windows are left alone until the end");
+    drag(&mut h, WM_MOUSEMOVE, 100, 700);
+    assert_eq!(h.rect().w(), 400, "no wider than this");
+    drag(&mut h, WM_MOUSEMOVE, 2559, 700);
+    assert_eq!(h.rect().w(), 32, "and no narrower");
+    drag(&mut h, WM_MOUSEMOVE, 2434, 700);
+    drag(&mut h, WM_LBUTTONUP, 2434, 700);
+    assert_eq!(h.rect().w(), 128);
+    assert_eq!(wait_for(&rx, |e| *e != Event::Healthy), Event::Resized(128));
+    eventually("the work area follows", || s.work_area() == h.work(128));
+    assert_eq!(h.ask("downs"), "0", "the taskbar never saw the press");
+
+    // What Ace Rig does next: the same setting again. No second event.
+    s.apply(thick(128)).unwrap();
+    h.ask("home");
+    assert_eq!(h.rect().w(), 128);
+    assert!(!std::iter::from_fn(|| rx.recv_timeout(Duration::from_millis(400)).ok()).any(|e| matches!(e, Event::Resized(_))));
+
+    // Cancelled: back to where it was.
+    let x = SCREEN.l + 2434;
+    unsafe { SendMessageW(w, WM_NCLBUTTONDOWN, HTLEFT as WPARAM, point(x, y)) };
+    drag(&mut h, WM_MOUSEMOVE, 2300, 700);
+    unsafe { SendMessageW(w, WM_CANCELMODE, 0, 0) };
+    assert_eq!(h.rect().w(), 128);
+
+    s.apply(Config { drag: false, ..thick(128) }).unwrap();
+    h.ask("home");
+    assert_eq!(hit(w, x, y), HTCLIENT as isize, "switched off");
+    s.stop().unwrap();
+    assert_eq!(h.rect(), NATIVE);
+}
+
+// ---- Together with Ace Rig's hiding, which moves the bar from outside
+
+fn slide(h: &Host, x: i32, flags: u32) {
+    unsafe { SetWindowPos(h.window(), std::ptr::null_mut(), SCREEN.l + x, SCREEN.t, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | flags) };
+}
+
+#[test]
+fn sliding_off_the_edge_goes_through() {
+    let mut h = Host::new("right", &[]);
+    let (s, _rx) = h.load(thick(100));
+    eventually("the work area follows", || s.work_area() == h.work(100));
+    h.ask("correcting 0");
+    s.set_work_area(SCREEN);
+    for x in [2470, 2500, 2540, 2559, 2560] {
+        slide(&h, x, SWP_NOSENDCHANGING);
+        assert_eq!(h.rect(), Rect::new(x, 0, x + 100, 1440));
+    }
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(h.rect().l, 2560, "it does not come back by itself");
+    assert_eq!(s.work_area(), SCREEN, "the whole screen stays with the windows");
+    s.apply(thick(140)).unwrap();
+    h.until("a new size while hidden", |h| h.rect() == Rect::new(2560, 0, 2700, 1440));
+    for x in [2520, 2420] {
+        slide(&h, x, SWP_NOSENDCHANGING);
+        assert_eq!(h.rect().l, x);
+    }
+    s.stop().unwrap();
+    assert_eq!(h.rect(), NATIVE);
+}
+
+#[test]
+fn hold_keeps_it_hidden_and_is_off_unless_asked_for() {
+    let mut h = Host::new("right", &[]);
+    let (s, _rx) = h.load(thick(100));
+    h.until("wider", |h| h.rect() == WIDE);
+    slide(&h, 2560, SWP_NOSENDCHANGING);
+    h.until("the taskbar brings itself back", |h| h.rect() == WIDE);
+    s.hold_hidden(true).unwrap();
+    h.ask("rect");
+    slide(&h, 2560, SWP_NOSENDCHANGING);
+    h.ask("home");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(h.rect().l, 2560);
+    // With it on, a plain move is not refused either.
+    slide(&h, 2510, 0);
+    assert_eq!(h.rect().l, 2510);
+    slide(&h, 2460, 0);
+    assert_eq!(h.rect(), WIDE);
+    h.ask("home");
+    assert_eq!(h.rect(), WIDE);
+    slide(&h, 2560, 0);
+    s.hold_hidden(false).unwrap();
+    h.until("released", |h| h.rect() == WIDE);
+    slide(&h, 2560, SWP_NOSENDCHANGING);
+    s.stop().unwrap();
+    h.until("home in the end", |h| h.rect() == NATIVE);
+}
+
+#[test]
+fn a_hidden_window_keeps_the_whole_screen_free() {
+    let mut h = Host::new("right", &[]);
+    let (s, _rx) = h.load(thick(100));
+    eventually("the work area follows", || s.work_area() == h.work(100));
+    h.ask("show 0");
+    s.set_work_area(SCREEN);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(s.work_area(), SCREEN);
+    s.set_work_area(h.work(48));
+    h.ask("show 1");
+    eventually("back to its own space", || s.work_area() == h.work(100));
+    s.stop().unwrap();
+}
+
+// ---- 4 to 6. What is inside the bar, on a real XAML island
+
+use taskbar_hook::proto::{CAP_ALIGN, CAP_DOCK, CAP_KNOWN, CAP_MENU};
+
+/// A thickness of its own is not asked for, nor the menu, unless a test does.
+fn quiet() -> Config {
+    Config { menu: false, ..Default::default() }
+}
+
+impl Host {
+    /// An element's place in the island, its opacity, and whether its transform is untouched.
+    fn look(&mut self, name: &str) -> (Vec<i32>, f64, bool) {
+        let s = self.ask(&format!("look {name}"));
+        let v: Vec<&str> = s.split(' ').collect();
+        assert_eq!(v.len(), 6, "{s}");
+        (v[..4].iter().map(|n| n.parse().unwrap()).collect(), v[4].parse().unwrap(), v[5] == "true")
+    }
+    /// A message to the window that Windows gives the island's pointer input to.
+    fn input(&mut self, m: u32, wp: WPARAM, x: i32, y: i32) {
+        assert_eq!(self.ask(&format!("input {m} {wp} {x} {y}")), "true");
+    }
+}
+
+const RIGHT: WPARAM = 0x0020 << 16;
+
+fn known(s: &Session, want: u32) {
+    eventually("the elements are found", || s.caps() & CAP_KNOWN != 0);
+    assert_eq!(s.caps() & (CAP_MENU | CAP_ALIGN | CAP_DOCK), want, "{}", s.remark());
+}
+
+const ALL: u32 = CAP_MENU | CAP_ALIGN | CAP_DOCK;
+
+#[test]
+fn right_click_on_empty_space_only() {
+    let mut h = Host::new("right", &["--xaml"]);
+    let (s, rx) = h.load(Config::default());
+    known(&s, ALL);
+    s.apply(thick(100)).unwrap();
+    let width = |h: &mut Host| h.look("Taskbar_TaskbarFrame").0[2];
+    h.until("the elements fill a wider bar", |h| width(h) == 100 && h.look("SystemTray_SystemTrayFrame").0[2] == 100);
+    s.apply(Config::default()).unwrap();
+    h.until("and a narrow one again", |h| width(h) == 48 && h.rect() == NATIVE);
+    let click = |h: &mut Host, x: i32, y: i32| {
+        h.input(WM_POINTERDOWN, RIGHT | 9, x, y);
+        h.input(WM_POINTERUPDATE, RIGHT | 9, x, y);
+        h.input(WM_POINTERUP, 9, x, y);
+        rx.recv_timeout(Duration::from_millis(400)).ok()
+    };
+    let menu = |x: i32, y: i32| Some(Event::Menu { x: SCREEN.l + x, y: SCREEN.t + y });
+    wait_for(&rx, |e| *e == Event::Healthy);
+    assert_eq!(click(&mut h, 2530, 200), menu(2530, 200), "empty");
+    assert_eq!(click(&mut h, 2530, 720), None, "an icon");
+    assert_eq!(click(&mut h, 2530, 1430), None, "the tray");
+    assert_eq!(click(&mut h, 2530, 1100), menu(2530, 1100), "empty again");
+    h.ask("shift 1");
+    assert_eq!(click(&mut h, 2530, 200), None, "with Shift it is Windows' own menu");
+    h.ask("shift 0");
+    // The same for ordinary mouse messages, where it can be seen that they get through.
+    let w = h.window();
+    let send = |m: u32, y: i32| unsafe { SendMessageW(w, m, 0, point(20, y)) };
+    send(WM_RBUTTONDOWN, 200);
+    send(WM_RBUTTONUP, 200);
+    assert_eq!(h.ask("clicks"), "0");
+    send(WM_RBUTTONDOWN, 720);
+    send(WM_RBUTTONUP, 720);
+    assert_eq!(h.ask("clicks"), "1");
+    s.apply(Config { menu: false, ..Config::default() }).unwrap();
+    h.ask("rect");
+    send(WM_RBUTTONDOWN, 200);
+    send(WM_RBUTTONUP, 200);
+    assert_eq!(h.ask("clicks"), "2", "switched off");
+    s.stop().unwrap();
+}
+
+#[test]
+fn icons_go_where_they_are_told_on_every_edge() {
+    for (edge, vertical) in [("right", true), ("left", true), ("bottom", false), ("top", false)] {
+        let mut h = Host::new(edge, &["--xaml"]);
+        let before = h.look("TaskbarFrameRepeater");
+        assert!(before.2);
+        let length = if vertical { 1440 } else { 2560 };
+        let (s, _rx) = h.load(Config { align: 0, ..quiet() });
+        known(&s, ALL);
+        let from = |h: &mut Host| h.look("TaskbarFrameRepeater").0[if vertical { 1 } else { 0 }];
+        h.until("start", |h| from(h).abs() <= 1);
+        s.apply(Config { align: 2, ..quiet() }).unwrap();
+        h.until("end, before the tray", |h| (from(h) - (length - 200 - 220)).abs() <= 1);
+        s.apply(Config { align: 1, ..quiet() }).unwrap();
+        h.until("centre", |h| (from(h) - (length - 220) / 2).abs() <= 1);
+        s.apply(quiet()).unwrap();
+        h.until("as Windows has it", |h| h.look("TaskbarFrameRepeater") == before);
+        s.apply(Config { align: 0, ..quiet() }).unwrap();
+        h.until("start again", |h| from(h).abs() <= 1);
+        s.stop().unwrap();
+        assert_eq!(h.look("TaskbarFrameRepeater"), before, "{edge}");
+    }
+}
+
+#[test]
+fn a_dock_floats_is_short_and_goes_away_again() {
+    let mut h = Host::new("right", &["--xaml"]);
+    let parts = ["TaskbarFrameRepeater", "SystemTray_SystemTrayFrame", "BackgroundFill", "Icon2"];
+    let before: Vec<_> = parts.iter().map(|p| h.look(p)).collect();
+    let dock = Config { dock: true, thickness: 60, gap: 10, radius: 16, opacity: Some(40), ..quiet() };
+    let (s, _rx) = h.load(dock);
+    known(&s, ALL);
+    // 60 and the gap of 10; five icons of 44, a tray of 200, and 8 around each.
+    h.until("the window makes room", |h| h.rect() == Rect::new(2490, 0, 2560, 1440));
+    let length = 220 + 200 + 24;
+    let start = (1440 - length) / 2;
+    let near = |h: &mut Host, l: i32, t: i32, r: i32, b: i32| {
+        let s = h.ask("region");
+        let v: Vec<i32> = s.split(' ').filter_map(|n| n.parse().ok()).collect();
+        v.len() == 4 && v.iter().zip([l, t, r, b]).all(|(a, b)| (a - b).abs() <= 1)
+    };
+    h.until("its shape", |h| near(h, 0, start, 60, start + length));
+    h.until("icons inside", |h| (h.look("TaskbarFrameRepeater").0[1] - (start + 8)).abs() <= 1);
+    assert!((h.look("SystemTray_SystemTrayFrame").0[1] - (start + 8 + 220 + 8)).abs() <= 1);
+    assert_eq!(h.look("BackgroundFill").1, 0.4);
+    let middle = |h: &mut Host| {
+        let r = h.look("Icon2").0;
+        r[0] + r[2]
+    };
+    h.until("centred in what shows", |h| (middle(h) - 60).abs() <= 2);
+    eventually("the work area follows", || s.work_area() == h.work(70));
+    s.apply(Config { align: 0, ..dock }).unwrap();
+    h.until("at the start", |h| near(h, 0, 10, 60, 10 + length));
+    s.apply(Config { align: 2, ..dock }).unwrap();
+    h.until("at the end", |h| near(h, 0, 1430 - length, 60, 1430));
+    s.apply(quiet()).unwrap();
+    h.until("a bar again", |h| h.rect() == NATIVE && h.ask("region") == "none");
+    s.apply(dock).unwrap();
+    h.until("a dock again", |h| near(h, 0, start, 60, start + length));
+    s.stop().unwrap();
+    assert_eq!((h.rect(), h.ask("region")), (NATIVE, "none".into()));
+    h.until("everything as it was", |h| parts.iter().map(|p| h.look(p)).collect::<Vec<_>>() == before);
+}
+
+#[test]
+fn icons_grow_under_the_pointer() {
+    let mut h = Host::new("right", &["--xaml"]);
+    let before: Vec<_> = (0..5).map(|i| h.look(&format!("Icon{i}"))).collect();
+    let (s, _rx) = h.load(Config { magnify: 150, ..quiet() });
+    known(&s, ALL);
+    h.input(WM_POINTERUPDATE, 1, 2530, 720);
+    let tall = |h: &mut Host, i: i32| {
+        let r = h.look(&format!("Icon{i}")).0;
+        r[3] - r[1]
+    };
+    h.until("the middle one grows", |h| (tall(h, 2) - 66).abs() <= 1);
+    let (a, b) = (tall(&mut h, 1), tall(&mut h, 0));
+    assert!(a > 50 && a < 66 && b >= 44 && b < a, "{a} {b}");
+    let mut last = -10000;
+    for i in 0..5 {
+        let r = h.look(&format!("Icon{i}")).0;
+        assert!(r[1] >= last - 1, "they make room for each other");
+        last = r[3];
+    }
+    h.input(WM_POINTERLEAVE, 1, 0, 0);
+    h.until("back", |h| (0..5).map(|i| h.look(&format!("Icon{i}"))).collect::<Vec<_>>() == before);
+    s.stop().unwrap();
+}
+
+#[test]
+fn new_elements_are_found_again() {
+    let mut h = Host::new("right", &["--xaml"]);
+    let (s, _rx) = h.load(Config { align: 0, ..quiet() });
+    known(&s, ALL);
+    h.until("start", |h| h.look("TaskbarFrameRepeater").0[1] <= 1);
+    assert_eq!(h.ask("renew"), "ok");
+    h.until("start, on the new ones", |h| h.look("TaskbarFrameRepeater").0[1] <= 1);
+    s.stop().unwrap();
+    assert!(h.look("TaskbarFrameRepeater").2);
+}
+
+#[test]
+fn a_file_keeps_it_out_of_the_xaml() {
+    let mut h = Host::new("right", &["--xaml"]);
+    std::fs::write(h.dir.join("NO-XAML"), "").unwrap();
+    let (s, _rx) = h.load(Config { dock: true, align: 0, ..thick(100) });
+    h.until("size still works", |h| h.rect() == WIDE);
+    known(&s, 0);
+    assert_eq!(h.ask("region"), "none");
+    s.stop().unwrap();
+    h.until("and it unloads", |h| h.ask("loaded") == "false");
+}
+
+#[test]
+fn killing_ace_rig_undoes_the_xaml_too_and_reloads_do_not_leak() {
+    let mut h = Host::new("right", &["--xaml"]);
+    let before = h.look("TaskbarFrameRepeater");
+    let cycle = |h: &mut Host| {
+        let (s, _rx) = h.load(Config { align: 0, dock: true, ..thick(80) });
+        known(&s, ALL);
+        h.until("a dock", |h| h.ask("region") != "none");
+        s.stop().unwrap();
+        assert_eq!(h.look("TaskbarFrameRepeater"), before);
+    };
+    for _ in 0..5 {
+        cycle(&mut h);
+    }
+    let count: i32 = h.ask("handles").parse().unwrap();
+    for _ in 0..50 {
+        cycle(&mut h);
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    let after: i32 = h.ask("handles").parse().unwrap();
+    assert!((after - count).abs() <= 5, "{count} handles became {after}; still loaded: {}", h.ask("loaded"));
+    println!("handles {count} -> {after}, still loaded: {}", h.ask("loaded"));
+}
