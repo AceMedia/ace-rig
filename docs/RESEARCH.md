@@ -19,7 +19,7 @@ Source: <https://kit.acemedia.ninja> and its generated `site.css` plus the share
 
 ## 3. Ace OS, as found
 
-Sources: <https://os.acemedia.ninja>, its feature pages, and public releases of `AceMedia/ace-os`. The local folder `C:\Users\Shane\aiov2_ctl` is empty; `Ace-Kit-Campaign` holds social launch plans for the WordPress tools only; `ace-blast` is an unrelated Godot game. None of the three describes Ace OS.
+Sources: <https://os.acemedia.ninja>, its feature pages, and public releases of `AceMedia/ace-os`. The owner's local `aiov2_ctl`, `Ace-Kit-Campaign` and `ace-blast` folders were checked and none describes Ace OS.
 
 - Ace OS is a Linux desktop project (Debian console base is mentioned for the command-line flavour). Flavours: **Ace Full** (complete desktop), **Ace Lite** (launcher), **Command line**, plus Recovery and Diagnostics boot entries.
 - **Ace Mini** is a 45 MiB x64 UEFI network installer image that fetches the live filesystem over Wi-Fi or Ethernet and checks its SHA-256.
@@ -70,7 +70,7 @@ Facts the build depends on:
 
 Sources: <https://github.com/abiosoft/colima>, <https://github.com/libvirt/libvirt>, <https://gitlab.com/89luca89/distrobox>, <https://documentation.ubuntu.com/multipass/latest/reference/release-notes/1.16.0>, <https://github.com/lxc/incus>, <https://github.com/apple/container>, <https://learn.microsoft.com/virtualization/hyper-v-on-windows/quick-start/enable-hyper-v>, <https://docs.orbstack.dev/licensing>, <https://docs.getutm.app/advanced/remote-control/>.
 
-**No app found unifies WSL, VMs and containers across Windows, macOS and Linux.** Podman Desktop and Rancher Desktop are cross-platform but containers only; the WSL managers are Windows only. Hyper-V is not worth an adapter: this PC runs Windows 11 Home, which cannot install it.
+**No app found unifies WSL, VMs and containers across Windows, macOS and Linux.** Podman Desktop and Rancher Desktop are cross-platform but containers only; the WSL managers are Windows only. Hyper-V is not worth an adapter: Windows Home cannot install it.
 
 ## 6. Disk imagers
 

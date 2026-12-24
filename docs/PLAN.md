@@ -20,7 +20,7 @@ Agreed with the owner on 24 December 2026. Findings and links are in [RESEARCH.m
 
 ## Rules that hold throughout
 
-- `AceWSL.ps1` v0.1.0 stays in the repo and keeps working until Ace Rig reaches parity. The Startup shortcut points at `C:\Users\Shane\ace-wsl\Start Ace WSL.vbs`; when Ace Rig takes over, either that file launches Ace Rig or the shortcut is updated in the same change.
+- `AceWSL.ps1` v0.1.0 stays in the repo and keeps working until Ace Rig reaches parity. The owner's Startup shortcut points at `Start Ace WSL.vbs` in this folder; when Ace Rig takes over, either that file launches Ace Rig or the shortcut is updated in the same change.
 - Ace Rig reads the existing `%LOCALAPPDATA%\AceWSL\config.json` on first run and carries over presets, game list and hooks.
 - `.wslconfig` and `wsl.conf` edits change only the keys touched and keep every other line and comment.
 - Nothing restarts WSL without saying what is running inside it first.
@@ -103,6 +103,45 @@ Priority from the owner: installers that download and install without a warning.
 - A bundled Chromium is BSD-licensed and fine; any proprietary component bundled with IGA (for example a closed media codec or DRM module) would disqualify it from SignPath. Audit needed.
 - macOS downloads need the Apple Developer Program ($99/year) to open without a Gatekeeper warning.
 - Work in those two repositories is tracked in their own sessions, not here.
+
+## Windows power tool scope
+
+Added 24 December 2026: Ace Rig also becomes a general Windows monitor and control tool. The owner's answers:
+
+| Decision | Answer |
+|---|---|
+| Repository | `AceMedia/ace-rig`, public from the start; work tracked as enhancement issues, in order |
+| Sensors | No kernel driver. Windows counters plus what NVIDIA, AMD and Intel expose through their own APIs. CPU temperature and fan speed may be missing on some machines |
+| Benchmarks | Built-in CPU, memory and disk; a built-in GPU test; WSL against Windows; launching known tools already installed |
+| Windows control | Power and performance modes; startup apps and services; gaming switches; optional Windows features |
+| Hardware control | GPU power limits through vendor APIs; fan curves |
+| Overlay | Full in-game overlay (frame rate and frame times) |
+| Layout | One sidebar in sections: System, Windows, Linux, Options |
+| Order | Obvious set first (specs, GPU monitoring, power modes), then finish the WSL release, then the rest |
+
+Constraints these answers run into, to settle before the affected work starts:
+
+- **Fan curves need low-level hardware access**, which means a kernel driver. That conflicts with the no-driver choice for sensors. Fan control therefore waits for a decision: accept a driver for that feature only, or drive fans through another tool that is already installed.
+- **A full in-game overlay must hook or capture games.** Anti-cheat systems can treat that as cheating. It needs its own research, an allow-list approach, and a clear off switch per game.
+- **GPU power limits** are vendor specific (NVML for NVIDIA, ADLX for AMD, Intel's control library), may need admin, and must always restore the previous value. No overclocking or voltage changes.
+- **Startup, services and optional features** change the system. Each change records the previous state and offers undo; anything needing admin goes through the same elevation route as port forwarding.
+- **Benchmark scores** from the built-in tests are only comparable with other Ace Rig runs, and the app says so.
+
+### Phase W1: the obvious set
+- **Specs:** processor, memory, graphics cards, drives, displays, motherboard and Windows version, with copy-as-text.
+- **GPU monitoring:** usage and dedicated memory per card for any vendor, from Windows performance counters, as a chart in Overview and an optional tray icon.
+- **Power:** show and switch the Windows power plan; later tied into profiles.
+
+### Phase W2: benchmarks
+CPU single and multi-thread, memory, disk sequential and random, saved history and comparison; the same tests inside a WSL distro; then the GPU test; then detection and launch of installed benchmark tools.
+
+### Phase W3: Windows control
+Startup apps, scheduled tasks and services with undo; gaming switches (Game Mode, per-app GPU preference, GPU scheduling, priority rules); optional features with restart prompts.
+
+### Phase W4: hardware control and overlay
+Vendor sensor APIs (temperature, power draw), GPU power limits in profiles, then the fan and overlay work once their constraints above are settled.
+
+Order across the whole plan: Phase W1, then Phase 1 (the WSL release), Phase 2, W2, W3, Phase 3, W4, with Phase 4 (Boot Studio writer) running alongside in its own repository.
 
 ## Open items
 

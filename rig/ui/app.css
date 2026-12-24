@@ -172,3 +172,9 @@ body.glitching .wordmark .g-m { animation: gl-m .9s steps(1) infinite; }
 .btn:focus-visible, .nav button:focus-visible, .metric:focus-visible, .switch input:focus-visible, .pop .menu button:focus-visible,
 :is(.demo-cassette, .ace-cassette) > .cassette-aperture > .btn:focus-visible { outline: none !important; }
 input:focus-visible, select:focus-visible { outline: none; border-color: var(--accent); }
+
+/* Window keys: the gap between keys equals the rim around them. */
+.titlebar .winbtns { --cassette-rim: 3px; }
+.titlebar .winbtns > .cassette-aperture { gap: 3px; padding-inline: 0; }
+.ace-cassette > .cassette-aperture { gap: 4px; }
+.titlebar .winbtns.ace-cassette > .cassette-aperture { gap: 3px; }
