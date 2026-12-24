@@ -35,6 +35,87 @@ pub struct Wanted {
     said: AtomicBool,
     /// During this load the taskbar had space of its own, so it is not one that hides itself.
     strip: AtomicBool,
+    /// The last thickness of ours that Explorer may believe in.
+    pub ours: AtomicI32,
+    /// How often Explorer asked for its own thickness, and for ours, since last asked.
+    pub asked_own: AtomicU32,
+    pub asked_ours: AtomicU32,
+    /// It may still believe in ours although the bar is to have its own again.
+    pub unlearned: AtomicBool,
+}
+
+/// What Explorer takes the thickness of its taskbar to be, judging by what it did.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Belief {
+    Own,
+    Ours,
+    /// It did nothing.
+    Silent,
+    /// There was no time to find out.
+    Stopped,
+}
+
+fn edge_of(w: &Wanted) -> Edge {
+    match w.edge.load(SeqCst) {
+        0 => Edge::Left,
+        1 => Edge::Top,
+        2 => Edge::Right,
+        _ => Edge::Bottom,
+    }
+}
+
+/// Takes the space beside the taskbar away, as Ace Rig's hiding does, and watches what Explorer
+/// makes of it: the size it asks for and the strip it takes back. Then the space is put right.
+pub fn probe(c: &Core, told: bool, mut stopped: impl FnMut() -> bool) -> Belief {
+    let w = &c.work;
+    let (edge, screen, native, ours) = (edge_of(w), c.bar.screen(), w.native.load(SeqCst), w.ours.load(SeqCst));
+    let before = geom::inset(current(c), screen, edge);
+    // Someone else's strip is not touched.
+    let known = [0, native, ours].contains(&before);
+    // The real one was seen to take up to two seconds.
+    let (silence, rest) = if c.block.live() { (2500, 400) } else { (300, 200) };
+    w.asked_own.store(0, SeqCst);
+    w.asked_ours.store(0, SeqCst);
+    if known {
+        set(c, geom::with_inset(current(c), screen, edge, 0), false);
+    }
+    if told {
+        // Windows does not deliver this message without waiting for the answer.
+        let mut answer = 0;
+        unsafe { SendMessageTimeoutW(c.tray as HWND, WM_SETTINGCHANGE, SPI_SETWORKAREA as WPARAM, 0, SMTO_ABORTIFHUNG, 500, &mut answer) };
+    }
+    let begun = unsafe { GetTickCount64() };
+    let (mut own_at, mut strip) = (None, false);
+    let belief = loop {
+        if stopped() {
+            break Belief::Stopped;
+        }
+        let (now, at) = (unsafe { GetTickCount64() }, geom::inset(current(c), screen, edge));
+        strip |= at != 0 && [native, ours].contains(&at);
+        if at == ours || w.asked_ours.load(SeqCst) > 0 {
+            break Belief::Ours;
+        }
+        if at == native || w.asked_own.load(SeqCst) > 0 {
+            own_at.get_or_insert(now);
+        }
+        // What it asks for first need not be the last word.
+        if own_at.is_some_and(|t| now - t > rest) {
+            break Belief::Own;
+        }
+        if own_at.is_none() && now - begun > silence {
+            break Belief::Silent;
+        }
+        unsafe { windows_sys::Win32::System::Threading::Sleep(10) };
+    };
+    if known {
+        let rescued = c.rescue.load(Acquire) && (strip || w.strip.load(SeqCst));
+        let want = if before != 0 || rescued { native } else { 0 };
+        if geom::inset(current(c), screen, edge) != want {
+            set(c, geom::with_inset(current(c), screen, edge, want), w.announced.swap(want, SeqCst) != want);
+        }
+        w.set.store(want, SeqCst);
+    }
+    belief
 }
 
 impl Wanted {
@@ -77,12 +158,7 @@ fn set(c: &Core, r: Rect, announce: bool) {
 
 pub fn settle(c: &Core, leaving: bool) {
     let w = &c.work;
-    let edge = match w.edge.load(SeqCst) {
-        0 => Edge::Left,
-        1 => Edge::Top,
-        2 => Edge::Right,
-        _ => Edge::Bottom,
-    };
+    let edge = edge_of(w);
     let (native, mine) = (w.native.load(SeqCst), w.set.load(SeqCst));
     if native <= 0 || !(w.shown.load(SeqCst) || leaving) {
         return;

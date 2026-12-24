@@ -14,8 +14,8 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::*};
 use std::sync::mpsc;
 use std::time::Duration;
 use taskbar_hook::control::{Options, Session, Target};
-use taskbar_hook::geom::Rect;
-use taskbar_hook::proto::{wide, Config, Messages, STAND_IN_POINTER};
+use taskbar_hook::geom::{edge_of, with_inset, Rect};
+use taskbar_hook::proto::{set_stand_in_work, stand_in_work, STAND_IN_CLAIMED, wide, Config, Messages, STAND_IN_POINTER};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::{CreateRectRgn, GetWindowRgnBox, SetWindowRgn, HRGN, RGN_ERROR};
 use windows_sys::Win32::System::LibraryLoader::*;
@@ -45,6 +45,12 @@ thread_local! {
     /// The thickness it had when it was last in view. When it is shown it takes that again, as
     /// Explorer was seen to do. 0: it always knows better.
     static MEMORY: Cell<i32> = const { Cell::new(0) };
+    /// As seen on the real one: a thickness of its own that it goes back to, with its strip,
+    /// whenever the work area changes. 0: it only knows its real one.
+    static BELIEF: Cell<i32> = const { Cell::new(0) };
+    /// What makes it take over the size its window has: 1 a change in view that it was asked
+    /// about, 2 the end of a drag, 3 word that its settings have changed, 0 nothing.
+    static LEARNS: Cell<i32> = const { Cell::new(0) };
     /// It keeps giving its contents their own thickness.
     static INSISTS: Cell<bool> = const { Cell::new(false) };
     /// It takes its contents away just before the library's message for new findings comes, and
@@ -52,6 +58,7 @@ thread_local! {
     static RENEWS: Cell<bool> = const { Cell::new(false) };
 }
 /// How often anything asked for a move of the bar or of what is in it.
+static STRIPS: AtomicU32 = AtomicU32::new(0);
 static MOVES: AtomicU32 = AtomicU32::new(0);
 /// What happens on the message `DIE_ON`: 0 a sudden end, 1 a slow crash, 2 a hang.
 static DIE_HOW: AtomicU32 = AtomicU32::new(0);
@@ -99,9 +106,35 @@ fn band(at: Rect) -> HRGN {
     unsafe { CreateRectRgn(l, t, r.max(l), b.max(t)) }
 }
 
+const LATE_SHAPE: usize = 2;
+const LAY_OUT: usize = 3;
+
+/// The window has the size it believes in, but what is inside has its real one. Then it does not
+/// let anyone move or hide the bar.
+fn torn() -> bool {
+    let (n, b) = (NATIVE.get(), rect_of(BRIDGE.load(Relaxed) as HWND));
+    BELIEF.get() != 0 && BELIEF.get() != n.w().min(n.h()) && b.w().min(b.h()) == n.w().min(n.h())
+}
+
+fn learn(w: HWND) {
+    let r = rect_of(w);
+    BELIEF.set(r.w().min(r.h()));
+}
+
+/// Back to the size it believes in, and the strip for it.
+fn lay_out(w: HWND) {
+    let r = remembered();
+    unsafe { SetWindowPos(w, std::ptr::null_mut(), r.l, r.t, r.w(), r.h(), SWP_NOZORDER | SWP_NOACTIVATE) };
+    if let Some(work) = stand_in_work(w as usize) {
+        let edge = edge_of(r, SCREEN).unwrap();
+        set_stand_in_work(w as usize, with_inset(work, SCREEN, edge, BELIEF.get()), false);
+        STRIPS.fetch_add(1, Relaxed);
+    }
+}
+
 /// Its place at the thickness it remembers.
 fn remembered() -> Rect {
-    let (mut r, m) = (NATIVE.get(), MEMORY.get());
+    let (mut r, m) = (NATIVE.get(), MEMORY.get().max(BELIEF.get()));
     if m > 0 && r.h() > r.w() {
         if r.l == SCREEN.l { r.r = r.l + m } else { r.l = r.r - m }
     } else if m > 0 {
@@ -158,6 +191,23 @@ unsafe extern "system" fn tray_proc(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
                 MEMORY.set(r.w().min(r.h()));
             }
             let before = LAST.get();
+            let p = &*(lp as *const WINDOWPOS);
+            if BELIEF.get() != 0 {
+                if (r.w(), r.h()) != (before.w(), before.h()) {
+                    SetTimer(w, LATE_SHAPE, 330, None);
+                }
+                LAST.set(r);
+                let asked = p.flags & SWP_NOSENDCHANGING == 0;
+                if LEARNS.get() == 1 && asked && IsWindowVisible(w) != 0 && (r.w(), r.h()) != (before.w(), before.h()) {
+                    learn(w);
+                }
+                if torn() && (p.flags & SWP_HIDEWINDOW != 0 || (!asked && r != remembered())) {
+                    let n = remembered();
+                    SetWindowPos(w, std::ptr::null_mut(), n.l, n.t, n.w(), n.h(), SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                    SetTimer(w, LAY_OUT, 1, None);
+                }
+                return 0;
+            }
             if CUTS.get() && r != before {
                 LAST.set(r);
                 let moved = (r.w(), r.h()) == (before.w(), before.h());
@@ -170,6 +220,30 @@ unsafe extern "system" fn tray_proc(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
             }
             if STUBBORN.get() && rect_of(w) != n {
                 go_home(w, SWP_NOSENDCHANGING);
+            }
+            return 0;
+        }
+        WM_EXITSIZEMOVE if LEARNS.get() == 2 => {
+            learn(w);
+            return 0;
+        }
+        WM_SETTINGCHANGE | STAND_IN_CLAIMED if BELIEF.get() != 0 => {
+            if m == STAND_IN_CLAIMED || wp == SPI_SETWORKAREA as usize {
+                SetTimer(w, LAY_OUT, 140, None);
+            } else if LEARNS.get() == 3 {
+                learn(w);
+            }
+            return 0;
+        }
+        WM_TIMER if wp == LATE_SHAPE => {
+            KillTimer(w, LATE_SHAPE);
+            cut(w);
+            return 0;
+        }
+        WM_TIMER if wp == LAY_OUT => {
+            KillTimer(w, LAY_OUT);
+            if BELIEF.get() != 0 {
+                lay_out(w);
             }
             return 0;
         }
@@ -337,6 +411,21 @@ fn obey(w: HWND, line: &str) -> String {
                 RENEWS.set(arg(0) == 1);
                 "ok".into()
             }
+            // The size the bar has now, and what makes it learn another.
+            "believes" => {
+                learn(w);
+                LEARNS.set(arg(0));
+                LAST.set(rect_of(w));
+                BELIEF.get().to_string()
+            }
+            // From here on it learns, or by itself after a while.
+            "comes-round" => {
+                let n = NATIVE.get();
+                BELIEF.set(n.w().min(n.h()));
+                "ok".into()
+            }
+            "belief" => BELIEF.get().to_string(),
+            "strips" => STRIPS.load(Relaxed).to_string(),
             "remembers" => {
                 let r = rect_of(w);
                 MEMORY.set(if arg(0) == 1 { r.w().min(r.h()) } else { 0 });

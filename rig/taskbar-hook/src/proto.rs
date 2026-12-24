@@ -11,11 +11,11 @@ use windows_sys::Win32::Security::Authorization::*;
 use windows_sys::Win32::Security::*;
 use windows_sys::Win32::System::Memory::*;
 use windows_sys::Win32::System::Threading::*;
-use windows_sys::Win32::UI::WindowsAndMessaging::RegisterWindowMessageW;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 pub const MAGIC: u32 = u32::from_le_bytes(*b"AceT");
 /// Raise this whenever `Shared` or the meaning of a field changes.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 
 /// The class of the real taskbar. Anything of this class counts as live.
 pub const LIVE_CLASS: &str = "Shell_TrayWnd";
@@ -91,6 +91,9 @@ pub struct Shared {
     pub our_px: AtomicI32,
     /// The scaling they were measured at. 0 while there are none, or they are being written.
     pub px_dpi: AtomicU32,
+    /// 1 while the library brings Explorer back to its own size. Ace Rig keeps still then: what
+    /// it does to the taskbar or its space makes Explorer start over.
+    pub settling: AtomicU32,
     reason: [AtomicU16; REASON],
     sent: AtomicU32,
     events: [[AtomicU32; 4]; EVENTS],
@@ -219,10 +222,14 @@ impl Shared {
         get_rect(&self.screen)
     }
     pub fn work(&self) -> Rect {
-        get_rect(&self.work)
+        let there = (!self.live()).then(|| stand_in_work(self.window.load(Relaxed) as usize)).flatten();
+        there.unwrap_or_else(|| get_rect(&self.work))
     }
     pub fn set_work(&self, r: Rect) {
         put_rect(&self.work, r);
+        if !self.live() {
+            set_stand_in_work(self.window.load(Relaxed) as usize, r, true);
+        }
     }
     pub fn reason(&self) -> String {
         get(&self.reason)
@@ -285,6 +292,28 @@ impl Shared {
 
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+const STAND_IN_WORK: &str = "AceRigTest.Work";
+/// Tells the stand-in that its work area was changed. WM_SETTINGCHANGE cannot be posted.
+pub const STAND_IN_CLAIMED: u32 = WM_APP + 3;
+
+/// The pretend work area, kept at the stand-in's window, where every process finds the same.
+pub fn stand_in_work(window: usize) -> Option<Rect> {
+    let v = unsafe { GetPropW(window as HWND, wide(STAND_IN_WORK).as_ptr()) } as u64;
+    let n = |i: u32| (v >> (16 * i)) as i16 as i32;
+    (v != 0).then(|| Rect::new(n(0), n(1), n(2), n(3)))
+}
+
+/// `tell`: the stand-in hears of it, as Explorer does when someone else changes the real one.
+pub fn set_stand_in_work(window: usize, r: Rect, tell: bool) {
+    let v = [r.l, r.t, r.r, r.b].iter().rev().fold(0u64, |v, n| v << 16 | *n as u16 as u64);
+    unsafe {
+        SetPropW(window as HWND, wide(STAND_IN_WORK).as_ptr(), v as HANDLE);
+        if tell {
+            PostMessageW(window as HWND, STAND_IN_CLAIMED, 0, 0);
+        }
+    }
 }
 
 /// A closed-on-drop kernel handle.
@@ -421,6 +450,9 @@ pub fn create(nonce: u64, s: &Setup) -> Result<Block, String> {
         put_rect(&b.screen, s.screen);
         put_rect(&b.work, s.work);
         b.write_config(s.config);
+        if !s.live {
+            b.set_work(s.work);
+        }
         b.magic.store(MAGIC, Release);
         Ok(b)
     }
@@ -506,12 +538,13 @@ pub struct Messages {
     pub apply: u32,
     pub tick: u32,
     pub detach: u32,
+    pub teach: u32,
 }
 
 impl Messages {
     pub fn register() -> Self {
         let m = |s: &str| unsafe { RegisterWindowMessageW(wide(s).as_ptr()) };
-        Messages { attach: m("AceRig.Taskbar.Attach.1"), apply: m("AceRig.Taskbar.Apply.1"), tick: m("AceRig.Taskbar.Tick.1"), detach: m("AceRig.Taskbar.Detach.1") }
+        Messages { attach: m("AceRig.Taskbar.Attach.1"), apply: m("AceRig.Taskbar.Apply.1"), tick: m("AceRig.Taskbar.Tick.1"), detach: m("AceRig.Taskbar.Detach.1"), teach: m("AceRig.Taskbar.Teach.1") }
     }
 }
 

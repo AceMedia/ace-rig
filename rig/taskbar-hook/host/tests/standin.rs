@@ -1108,7 +1108,7 @@ fn a_size_of_ours_is_forgotten_when_the_scaling_changes() {
     h.until("72", |h| h.rect().w() == 72);
     eventually("known", || s.sizes().is_some_and(|s| (s.own, s.ours, s.dpi) == (48, 72, 96)));
     h.ask("dpi 144");
-    assert_eq!(s.sizes(), None);
+    assert!(s.sizes().is_some_and(|s| (s.own, s.ours, s.dpi) == (72, 108, 144)), "as much larger");
     h.ask("native 2488 0 2560 1440");
     h.until("scaled", |h| h.rect().w() == 108);
     eventually("known again", || s.sizes().is_some_and(|s| (s.own, s.ours, s.dpi) == (72, 108, 144)));
@@ -1156,9 +1156,97 @@ fn a_killed_ace_rig_leaves_the_sizes_behind() {
     sizes.write(&h.dir).unwrap();
     assert_eq!(Sizes::read(&h.dir), Some(sizes));
     h.ask("dpi 144");
-    assert_eq!((Sizes::read(&h.dir), h.has_file("sizes")), (None, false));
-    std::fs::write(h.dir.join("sizes"), "48 100").unwrap();
-    assert_eq!((Sizes::read(&h.dir), h.has_file("sizes")), (None, false));
+    assert_eq!(Sizes::read(&h.dir), Some(Sizes { own: 72, ours: 150, dpi: 144, ..sizes }));
+    let rest = format!("{} {} {}", sizes.window, sizes.pid, sizes.started);
+    for bad in ["48 100".into(), format!("48 48 96 {rest}"), format!("48 9000 96 {rest}"), format!("0 100 96 {rest}"), format!("48 100 0 {rest}")] {
+        std::fs::write(h.dir.join("sizes"), &bad).unwrap();
+        assert_eq!((Sizes::read(&h.dir), h.has_file("sizes")), (None, false), "{bad}");
+    }
+}
+
+// ---- Explorer has a thickness of its own in mind, and goes back to it
+
+/// Whatever it takes to change its mind, it has been seen to before the library lets go.
+#[test]
+fn it_lets_go_when_explorer_uses_its_own_size_again() {
+    for edge in ["right", "bottom"] {
+        for learns in 1..=3 {
+            for (way, hidden) in [("OFF", true), ("OFF", false), ("stop", true), ("event", true)] {
+                let what = format!("{edge}, lesson {learns}, {way}, hidden: {hidden}");
+                let mut h = Host::new(edge, &[]);
+                let own = h.rect();
+                let (s, rx) = h.load(thick(64));
+                h.until("wider", |h| h.rect() != own);
+                h.ask("correcting 0");
+                assert_eq!(h.ask(&format!("believes {learns}")), "64");
+                if hidden {
+                    h.ask("show 0");
+                    s.set_work_area(SCREEN);
+                }
+                let mut s = Some(s);
+                match way {
+                    "stop" => s.take().unwrap().stop().unwrap(),
+                    "event" => drop(unsafe { SetEvent(stop_event(h.child.id()).unwrap().0) }),
+                    _ => std::fs::write(h.dir.join("OFF"), "").unwrap(),
+                }
+                let begun = Instant::now();
+                while h.ask("hooked") == "true" {
+                    assert!(begun.elapsed() < Duration::from_secs(12), "{what}");
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                assert_eq!(h.ask("belief"), "48", "{what}");
+                // Now the space is claimed, and nobody is there to correct what it makes of it.
+                taskbar_hook::proto::set_stand_in_work(h.window() as usize, SCREEN, true);
+                std::thread::sleep(Duration::from_millis(700));
+                assert_eq!((h.rect(), h.ask("visible")), (own, (way != "stop").to_string()), "{what}");
+                if way != "stop" {
+                    let Event::Left(why) = wait_for(&rx, |e| *e != Event::Healthy) else { panic!("{what}") };
+                    assert!(why.contains(&format!("lesson {learns}")) || !hidden, "{why}");
+                }
+            }
+        }
+    }
+}
+
+/// Nothing helps. Then the library stays and holds the size, until Explorer comes round.
+#[test]
+fn it_stays_while_explorer_uses_our_size() {
+    let mut h = Host::new("right", &[]);
+    let (s, rx) = h.load(thick(64));
+    h.until("wider", |h| h.rect().w() == 64);
+    h.ask("correcting 0");
+    h.ask("believes 0");
+    std::fs::write(h.dir.join("OFF"), "").unwrap();
+    let Event::Left(why) = wait_for(&rx, |e| *e != Event::Healthy) else { panic!() };
+    assert!(why.contains("Explorer still uses"), "{why}");
+    let strips = |h: &mut Host| h.ask("strips").parse::<u32>().unwrap();
+    let before = strips(&mut h);
+    for _ in 0..200 {
+        assert_eq!((h.rect(), h.ask("hooked")), (NATIVE, "true".into()));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(strips(&mut h) - before < 10, "looked now and then only");
+    h.ask("comes-round");
+    h.until("out", |h| h.ask("loaded") == "false");
+    s.set_work_area(SCREEN);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!((h.rect(), s.work_area()), (NATIVE, h.work(48)));
+    assert!(!h.has_file("tripped"));
+}
+
+/// The size is withdrawn, and the library stays loaded.
+#[test]
+fn explorer_forgets_a_size_that_is_withdrawn() {
+    let mut h = Host::new("right", &[]);
+    let (s, _rx) = h.load(thick(64));
+    h.until("wider", |h| h.rect().w() == 64);
+    h.ask("correcting 0");
+    h.ask("believes 2");
+    s.apply(thick(0)).unwrap();
+    h.until("learned", |h| h.ask("belief") == "48");
+    eventually("done", || !s.settling());
+    assert_eq!((h.rect(), s.work_area()), (NATIVE, h.work(48)));
+    s.stop().unwrap();
 }
 
 // ---- 4 to 6. What is inside the bar, on a real XAML island

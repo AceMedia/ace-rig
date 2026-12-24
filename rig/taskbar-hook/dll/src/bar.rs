@@ -124,6 +124,13 @@ fn alike(a: &Option<Shape>, b: &Option<Shape>) -> bool {
     }
 }
 
+/// The kinds of lesson there are, and what else the message for them may say.
+pub const LESSONS: u32 = 3;
+pub const TIRED: WPARAM = 8;
+pub const LEARNED: WPARAM = 9;
+/// With the message to leave: the hooks may go as well.
+pub const LET_GO: WPARAM = 1;
+
 pub struct Bar {
     tray: HWND,
     /// Stand-in only.
@@ -134,6 +141,8 @@ pub struct Bar {
     native: Cell<Rect>,
     /// Set while this library moves the bar.
     exact: Cell<Option<Rect>>,
+    /// That move has been seen: another one now is Explorer's answer to it.
+    exact_seen: Cell<bool>,
     drag: Cell<Option<Drag>>,
     leaving: Cell<bool>,
     /// When corrections started, and how many there were.
@@ -159,9 +168,11 @@ pub struct Bar {
     tug: Cell<(u64, u32)>,
     /// Asked to leave this many times.
     asked_out: Cell<u32>,
-    /// When the bar last got a size of ours again although it was no longer to have one.
-    strayed: Cell<u64>,
-    left_at: Cell<u64>,
+    /// It was hidden, and is shown only to get Explorer used to its own size.
+    shown_for_it: Cell<bool>,
+    /// For how many ticks the bar has been without a size of ours, and that it was tried.
+    without: Cell<u32>,
+    tired: Cell<bool>,
     /// Thicknesses of ours that Explorer may have read from the window, and will use again.
     used: RefCell<HashSet<i32>>,
     /// For how many ticks the bar has been in view at the right size.
@@ -234,6 +245,7 @@ impl Bar {
             config: Cell::new(config),
             native: Cell::new(rect_of(tray)),
             exact: Cell::default(),
+            exact_seen: Cell::default(),
             drag: Cell::default(),
             leaving: Cell::new(false),
             fight: Cell::default(),
@@ -249,8 +261,9 @@ impl Bar {
             cutting: Cell::default(),
             tug: Cell::default(),
             asked_out: Cell::default(),
-            strayed: Cell::default(),
-            left_at: Cell::default(),
+            shown_for_it: Cell::default(),
+            without: Cell::default(),
+            tired: Cell::default(),
             used: RefCell::default(),
             calm: Cell::default(),
             used_dpi: Cell::default(),
@@ -454,11 +467,39 @@ impl Bar {
         }
         let to = self.target(from);
         if to != now {
-            self.exact.set(Some(to));
-            unsafe { SetWindowPos(self.tray, std::ptr::null_mut(), to.l, to.t, to.w(), to.h(), SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER) };
-            self.exact.set(None);
+            self.put(to, 0);
         }
         self.touched.set(self.changed());
+        self.fit_children();
+        self.dress();
+    }
+
+    fn put(&self, to: Rect, more: u32) {
+        self.exact_seen.set(false);
+        self.exact.set(Some(to));
+        unsafe { SetWindowPos(self.tray, std::ptr::null_mut(), to.l, to.t, to.w(), to.h(), SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | more) };
+        self.exact.set(None);
+    }
+
+    /// Explorer got its idea of the size from a window that changed in view. So the window
+    /// changes in view once more, and ends at Windows' own size. The second time as if the
+    /// user had dragged the edge, the third time with a word that its settings have changed.
+    fn lesson(&self, kind: u32) {
+        let own = geom::docked(self.native.get(), self.screen(), self.edge());
+        if unsafe { IsWindowVisible(self.tray) } == 0 {
+            self.shown_for_it.set(true);
+        }
+        let send = |m: u32, lp: LPARAM| unsafe { SendMessageW(self.tray, m, 0, lp) };
+        if kind == 2 {
+            send(WM_ENTERSIZEMOVE, 0);
+        }
+        self.put(geom::place(own, self.screen(), self.edge(), self.native_thickness() + 1), SWP_SHOWWINDOW);
+        self.put(own, 0);
+        match kind {
+            2 => drop(send(WM_EXITSIZEMOVE, 0)),
+            3 => drop(send(WM_SETTINGCHANGE, proto::wide("TraySettings").as_ptr() as LPARAM)),
+            _ => {}
+        }
         self.fit_children();
         self.dress();
     }
@@ -469,6 +510,10 @@ impl Bar {
         if self.changed() {
             let ours = self.thickness();
             self.used.borrow_mut().insert(ours);
+            self.tired.set(false);
+            if let Some(c) = crate::core() {
+                c.work.ours.store(if ours == self.native_thickness() { 0 } else { ours }, SeqCst);
+            }
             // Not while Windows' own is still the one of another scaling.
             if let Some(c) = crate::core().filter(|_| self.native_dpi.get() == self.dpi()) {
                 let own = self.native_thickness();
@@ -482,14 +527,27 @@ impl Bar {
         }
     }
 
-    /// At another scaling the same number of pixels may well be Windows' own.
+    /// At another scaling the same number of pixels may well be Windows' own, and everything
+    /// remembered is as much larger or smaller.
     fn same_scaling(&self) {
         let dpi = self.dpi();
-        if self.used_dpi.replace(dpi) != dpi {
-            self.used.borrow_mut().clear();
-            if let Some(c) = crate::core() {
-                c.block.px_dpi.store(0, SeqCst);
-            }
+        let was = self.used_dpi.replace(dpi);
+        if was == dpi || was == 0 {
+            return;
+        }
+        if self.native_dpi.replace(dpi) != dpi {
+            let (native, edge) = (self.native.get(), self.edge());
+            let own = geom::rescale(geom::thickness_of(native, edge), was, dpi);
+            self.native.set(geom::docked(geom::place(native, self.screen(), edge, own), self.screen(), edge));
+        }
+        let mut used = self.used.borrow_mut();
+        *used = used.iter().map(|px| geom::rescale(*px, was, dpi)).collect();
+        if self.changed() {
+            used.insert(self.thickness());
+        }
+        if let Some(c) = crate::core() {
+            let ours = c.work.ours.load(SeqCst);
+            c.work.ours.store(geom::rescale(ours, was, dpi), SeqCst);
         }
     }
 
@@ -504,9 +562,18 @@ impl Bar {
     fn forget_ours(&self) {
         let right = self.in_view() && geom::thickness_of(rect_of(self.tray), self.edge()) == self.thickness();
         self.calm.set(if right { self.calm.get() + 1 } else { 0 });
-        if self.calm.get() == 12 {
+        // Only a size of ours. That Explorer is back at its own has to be seen.
+        if self.calm.get() == 12 && self.changed() {
             self.used.borrow_mut().clear();
             self.remember_ours();
+        }
+        let without = !self.changed() && self.drag.get().is_none() && !self.used.borrow().is_empty();
+        self.without.set(if without { self.without.get() + 1 } else { 0 });
+        if self.without.get() >= 2 && !self.tired.get() {
+            if let Some(c) = crate::core() {
+                c.work.unlearned.store(true, SeqCst);
+                self.without.set(0);
+            }
         }
     }
 
@@ -1024,7 +1091,20 @@ impl Bar {
             return Some(1);
         }
         if m == c.messages.detach {
-            self.detach(c);
+            self.detach(c, wp == LET_GO);
+            return Some(1);
+        }
+        if m == c.messages.teach {
+            if wp == TIRED {
+                self.tired.set(true);
+            } else if wp != LEARNED {
+                self.lesson(wp as u32);
+                return Some(1);
+            } else if !self.changed() {
+                self.used.borrow_mut().clear();
+                c.work.ours.store(0, SeqCst);
+                self.hide_again();
+            }
             return Some(1);
         }
         match m {
@@ -1104,6 +1184,21 @@ impl Bar {
         }
     }
 
+    /// Explorer asked for this thickness. Kept as it was asked, whatever becomes of it.
+    fn heard(&self, c: &Core, thick: i32) {
+        if self.is_ours(thick) {
+            c.work.asked_ours.fetch_add(1, SeqCst);
+        } else if thick == self.native_thickness() {
+            c.work.asked_own.fetch_add(1, SeqCst);
+        }
+    }
+
+    fn hide_again(&self) {
+        if self.shown_for_it.take() {
+            unsafe { ShowWindow(self.tray, SW_HIDE) };
+        }
+    }
+
     /// Decides where a move of the bar ends up.
     fn moving(&self, c: &Core, p: &mut WINDOWPOS, asked: Option<Asked>) {
         let put = |p: &mut WINDOWPOS, r: Rect| {
@@ -1111,6 +1206,9 @@ impl Bar {
             p.flags &= !(SWP_NOMOVE | SWP_NOSIZE);
         };
         if let Some(r) = self.exact.get() {
+            if self.exact_seen.replace(true) && p.flags & SWP_NOSIZE == 0 {
+                self.heard(c, geom::thickness_of(Rect::new(0, 0, p.cx, p.cy), self.edge()));
+            }
             return put(p, r);
         }
         let leaving = self.leaving.get();
@@ -1151,10 +1249,12 @@ impl Bar {
         // A size that is ours is only Windows repeating what it once read from the window. It
         // does so even after the bar has gone back, above all when a hidden bar is shown.
         let ours = self.is_ours(geom::thickness_of(wanted, to_edge));
+        if !outside && p.flags & SWP_NOSIZE == 0 {
+            self.heard(c, geom::thickness_of(wanted, to_edge));
+        }
         let as_own = if ours { geom::place(wanted, screen, to_edge, own) } else { wanted };
         if leaving {
             if ours {
-                self.strayed.set(unsafe { GetTickCount64() });
                 put(p, as_own);
             }
             return;
@@ -1175,8 +1275,9 @@ impl Bar {
         }
     }
 
-    /// Puts the taskbar back as Windows had it. Repeated until every hook is out.
-    fn detach(&self, c: &Core) {
+    /// Puts the taskbar back as Windows had it. Repeated until every hook is out, which waits
+    /// for `let_go`.
+    fn detach(&self, c: &Core, let_go: bool) {
         if self.xaml.try_borrow_mut().is_err() {
             // Called from underneath our own work on the elements. The worker asks again.
             return;
@@ -1212,24 +1313,19 @@ impl Bar {
             });
         } else if self.is_ours(geom::thickness_of(rect_of(self.tray), self.edge())) {
             // Explorer has given it our size again, without asking.
-            self.strayed.set(unsafe { GetTickCount64() });
+            c.work.asked_ours.fetch_add(1, SeqCst);
             self.touched.set(true);
             guarded(|| self.place(false));
         }
         guarded(|| self.clip());
         // The worker asks again in a moment. What Explorer still had on its way when the bar
         // went back, and may have cut it to a size that is gone, has come by then.
-        let asked = self.asked_out.replace(self.asked_out.get() + 1);
-        if asked == 0 {
-            self.left_at.set(unsafe { GetTickCount64() });
+        if self.asked_out.replace(self.asked_out.get() + 1) == 0 || !let_go {
             return;
         }
-        // If the size had been ours, a little longer: until Explorer has not used it for some
-        // time, but not for ever.
-        let now = unsafe { GetTickCount64() };
-        let since = now - self.left_at.get();
-        if !self.used.borrow().is_empty() && since < 1500 && now - self.strayed.get().max(self.left_at.get()) < 250 {
-            return;
+        if !c.rescue.load(Acquire) {
+            // Ace Rig is there and wants it hidden.
+            self.hide_again();
         }
         if self.unhook() {
             c.clean.store(true, Release);

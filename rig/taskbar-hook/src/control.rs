@@ -401,7 +401,16 @@ impl Session {
     /// Windows' own thickness of the taskbar and the last one the library gave it. None when
     /// it never had one of ours, or they no longer hold.
     pub fn sizes(&self) -> Option<Sizes> {
-        self.loaded.sizes().filter(Sizes::fits)
+        self.loaded.sizes().and_then(Sizes::now)
+    }
+
+    pub fn process(&self) -> u32 {
+        self.loaded.pid
+    }
+
+    /// The library is bringing Explorer back to its own size, and nobody is to disturb that.
+    pub fn settling(&self) -> bool {
+        self.loaded.block.settling.load(Acquire) == 1
     }
 
     /// The library's last remark, for a log.
@@ -592,8 +601,10 @@ fn watch(l: &Loaded, opt: &Options, on_event: &dyn Fn(Event)) {
         // For whoever comes after us, should we be killed.
         let sizes = l.sizes();
         if sizes.is_some() && sizes != written {
-            written = sizes;
-            let _ = sizes.map(|s| s.write(&opt.dir));
+            // Tried again next time if it fails.
+            if sizes.is_some_and(|s| s.write(&opt.dir).is_ok()) {
+                written = sizes;
+            }
         }
         if !leaving {
             for (kind, a, b) in l.block.receive(&mut seen) {

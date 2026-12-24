@@ -3,6 +3,7 @@
 //! for the window they were measured on. Kept in a file as well, for the guard process and the
 //! next Ace Rig when this one is killed.
 
+use crate::geom::{rescale, scale, MAX_THICKNESS};
 use crate::guard::started;
 use crate::proto::{wide, LIVE_CLASS};
 use std::path::{Path, PathBuf};
@@ -43,11 +44,14 @@ fn file(dir: &Path) -> PathBuf {
 }
 
 impl Sizes {
-    /// The same window at the same scaling.
-    pub fn fits(&self) -> bool {
+    /// The same at the scaling the taskbar has now. None when that window is gone.
+    pub fn now(self) -> Option<Sizes> {
         let (w, mut pid) = (self.window as usize as HWND, 0);
         unsafe { GetWindowThreadProcessId(w, &mut pid) };
-        pid != 0 && pid == self.pid && dpi_of(w) == self.dpi
+        (pid != 0 && pid == self.pid).then(|| {
+            let dpi = dpi_of(w);
+            Sizes { own: rescale(self.own, self.dpi, dpi), ours: rescale(self.ours, self.dpi, dpi), dpi, ..self }
+        })
     }
 
     pub fn write(&self, dir: &Path) -> std::io::Result<()> {
@@ -60,7 +64,7 @@ impl Sizes {
     /// What was written last, if it still holds. If not, it is removed.
     pub fn read(dir: &Path) -> Option<Sizes> {
         let text = std::fs::read_to_string(file(dir)).ok()?;
-        let sizes = Self::parse(&text).filter(|s| s.fits() && started(s.pid) == Some(s.started));
+        let sizes = Self::parse(&text).filter(|s| started(s.pid) == Some(s.started)).and_then(Sizes::now);
         if sizes.is_none() {
             Self::forget(dir);
         }
@@ -74,8 +78,11 @@ impl Sizes {
     fn parse(text: &str) -> Option<Sizes> {
         let n: Vec<u64> = text.split(' ').map(|w| w.parse().ok()).collect::<Option<_>>()?;
         let [own, ours, dpi, window, pid, started] = n[..] else { return None };
-        let px = |v: u64| i32::try_from(v).ok().filter(|v| *v > 0);
         let id = |v: u64| u32::try_from(v).ok();
-        Some(Sizes { own: px(own)?, ours: px(ours)?, dpi: id(dpi)?, window: id(window)?, pid: id(pid)?, started })
+        let dpi = id(dpi).filter(|d| (96..=960).contains(d))?;
+        // A dock has a gap as well.
+        let px = |v: u64| i32::try_from(v).ok().filter(|v| (scale(20, dpi)..=scale(MAX_THICKNESS + 40, dpi)).contains(v));
+        let (own, ours) = (px(own)?, px(ours)?);
+        (own != ours).then_some(Sizes { own, ours, dpi, window: id(window)?, pid: id(pid)?, started })
     }
 }
