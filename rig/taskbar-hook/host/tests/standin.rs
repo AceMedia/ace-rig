@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use taskbar_hook::control::{Event, Follower, Options, Refusal, Session, Target};
 use taskbar_hook::geom::Rect;
 use taskbar_hook::proto::{held_in, open_of, stop_event, wide, Block, Config, Messages};
+use taskbar_hook::sizes::Sizes;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::Threading::SetEvent;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -1099,6 +1100,67 @@ fn shown_while_it_leaves_the_bar_does_not_get_our_size_again() {
     }
 }
 
+/// 72 px were ours at 100 percent. At 150 they are Windows' own.
+#[test]
+fn a_size_of_ours_is_forgotten_when_the_scaling_changes() {
+    let mut h = Host::new("right", &[]);
+    let (s, _rx) = h.load(thick(72));
+    h.until("72", |h| h.rect().w() == 72);
+    eventually("known", || s.sizes().is_some_and(|s| (s.own, s.ours, s.dpi) == (48, 72, 96)));
+    h.ask("dpi 144");
+    assert_eq!(s.sizes(), None);
+    h.ask("native 2488 0 2560 1440");
+    h.until("scaled", |h| h.rect().w() == 108);
+    eventually("known again", || s.sizes().is_some_and(|s| (s.own, s.ours, s.dpi) == (72, 108, 144)));
+    s.stop().unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(h.rect(), Rect::new(2488, 0, 2560, 1440));
+}
+
+/// Another program has hooked the taskbar over the library, which then has to stay.
+#[test]
+fn it_waits_quietly_when_it_cannot_leave() {
+    let mut h = Host::new("right", &[]);
+    let (s, _rx) = h.load(thick(100));
+    h.until("wider", |h| h.rect() == WIDE);
+    let view = open_of(h.child.id(), s.number()).unwrap();
+    h.ask("over 1");
+    std::fs::write(h.dir.join("OFF"), "").unwrap();
+    h.until("its own size", |h| h.rect() == NATIVE);
+    std::thread::sleep(Duration::from_millis(4500));
+    // Whoever changes the space now is not corrected.
+    view.set_work(h.work(100));
+    let before: u32 = h.ask("asked").parse().unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+    let asked = h.ask("asked").parse::<u32>().unwrap() - before;
+    assert!((2..=4).contains(&asked), "asked {asked} times in 3 s");
+    assert_eq!((view.work(), h.rect()), (h.work(100), NATIVE));
+    h.ask("over 0");
+    h.until("out", |h| h.ask("loaded") == "false");
+    assert_eq!((view.work(), h.rect()), (h.work(48), NATIVE));
+}
+
+#[test]
+fn a_killed_ace_rig_leaves_the_sizes_behind() {
+    let mut h = Host::new("right", &[]);
+    let mut rig = Rig::new(&h, &[]);
+    eventually("written", || h.has_file("sizes"));
+    rig.kill();
+    h.until("out", |h| h.ask("loaded") == "false");
+    let sizes = Sizes::read(&h.dir).unwrap();
+    assert_eq!((sizes.own, sizes.ours, sizes.pid), (48, 100, h.child.id()));
+    // Another process with the same number.
+    Sizes { started: sizes.started + 1, ..sizes }.write(&h.dir).unwrap();
+    assert_eq!((Sizes::read(&h.dir), h.has_file("sizes")), (None, false));
+    // Another scaling.
+    sizes.write(&h.dir).unwrap();
+    assert_eq!(Sizes::read(&h.dir), Some(sizes));
+    h.ask("dpi 144");
+    assert_eq!((Sizes::read(&h.dir), h.has_file("sizes")), (None, false));
+    std::fs::write(h.dir.join("sizes"), "48 100").unwrap();
+    assert_eq!((Sizes::read(&h.dir), h.has_file("sizes")), (None, false));
+}
+
 // ---- 4 to 6. What is inside the bar, on a real XAML island
 
 use taskbar_hook::proto::{CAP_ALIGN, CAP_DOCK, CAP_KNOWN, CAP_MENU};
@@ -1732,6 +1794,25 @@ fn a_file_keeps_it_out_of_the_xaml() {
     assert_eq!(hit(h.window(), SCREEN.l + 2514, SCREEN.t + 700), HTCLIENT as isize, "nor can it be dragged");
     s.stop().unwrap();
     h.until("and it unloads", |h| h.ask("loaded") == "false");
+}
+
+/// They were there once, so they are looked for again, whatever the last search ended with.
+#[test]
+fn elements_that_were_known_are_looked_for_again_later() {
+    let mut h = Host::new("right", &["--xaml"]);
+    let (s, _rx) = h.load(thick(80));
+    h.until("found", |h| h.rect().w() == 80 && h.is_filled());
+    std::fs::write(h.dir.join("NO-XAML"), "").unwrap();
+    assert_eq!(h.ask("renew"), "ok");
+    h.until("given up", |h| h.rect() == NATIVE);
+    std::fs::remove_file(h.dir.join("NO-XAML")).unwrap();
+    let begun = Instant::now();
+    while !(h.rect().w() == 80 && h.is_filled()) {
+        assert!(begun.elapsed() < Duration::from_secs(45), "never looked again");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    s.stop().unwrap();
+    assert_eq!(h.rect(), NATIVE);
 }
 
 #[test]

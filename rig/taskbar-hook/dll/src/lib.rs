@@ -411,15 +411,17 @@ fn run(module: *mut c_void) -> bool {
     let thread_ended = || unsafe { WaitForSingleObject(c.thread.0, 0) == WAIT_OBJECT_0 };
     let window_there = || unsafe { IsWindow(c.tray as HWND) != 0 };
     let mut wait = 20;
+    let mut since: Option<std::time::Instant> = None;
     while !c.clean.load(Acquire) && window_there() && !thread_ended() {
         if !ask(c, c.messages.detach, 2000) || !c.clean.load(Acquire) {
             // Hung, or someone else has hooked the window over us and must go first.
             unsafe { Sleep(wait) };
             // It may only be staying a little, to see what Explorer does.
-            wait = (wait * 2).min(if c.bar.leaving() { 60 } else { 1000 });
-        }
-        if c.bar.leaving() {
-            work::settle(c, true);
+            let soon = c.bar.leaving() && since.get_or_insert_with(std::time::Instant::now).elapsed().as_secs() < 2;
+            wait = (wait * 2).min(if soon { 60 } else { 1000 });
+            if soon {
+                work::settle(c, true);
+            }
         }
     }
     work::settle(c, true);

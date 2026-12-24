@@ -15,7 +15,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::RegisterWindowMessageW;
 
 pub const MAGIC: u32 = u32::from_le_bytes(*b"AceT");
 /// Raise this whenever `Shared` or the meaning of a field changes.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 /// The class of the real taskbar. Anything of this class counts as live.
 pub const LIVE_CLASS: &str = "Shell_TrayWnd";
@@ -89,6 +89,8 @@ pub struct Shared {
     /// Windows' own thickness and the last one of ours, in real pixels. 0: none yet.
     pub own_px: AtomicI32,
     pub our_px: AtomicI32,
+    /// The scaling they were measured at. 0 while there are none, or they are being written.
+    pub px_dpi: AtomicU32,
     reason: [AtomicU16; REASON],
     sent: AtomicU32,
     events: [[AtomicU32; 4]; EVENTS],

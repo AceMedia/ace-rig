@@ -61,6 +61,16 @@ static DIE_ON: AtomicU32 = AtomicU32::new(0);
 static RIGHT_CLICKS: AtomicU32 = AtomicU32::new(0);
 static BUTTON_DOWNS: AtomicU32 = AtomicU32::new(0);
 
+/// What the window did before another program hooked it over the library, and how often the
+/// library was asked to leave since.
+static UNDER: AtomicUsize = AtomicUsize::new(0);
+static ASKED: AtomicU32 = AtomicU32::new(0);
+
+unsafe extern "system" fn over(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    ASKED.fetch_add((m == Messages::register().detach) as u32, Relaxed);
+    CallWindowProcW(Some(std::mem::transmute::<usize, unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT>(UNDER.load(Relaxed))), w, m, wp, lp)
+}
+
 type Order = (String, mpsc::Sender<String>);
 
 fn rect_of(w: HWND) -> Rect {
@@ -330,6 +340,20 @@ fn obey(w: HWND, line: &str) -> String {
             "remembers" => {
                 let r = rect_of(w);
                 MEMORY.set(if arg(0) == 1 { r.w().min(r.h()) } else { 0 });
+                "ok".into()
+            }
+            "over" => {
+                if arg(0) == 1 {
+                    UNDER.store(GetWindowLongPtrW(w, GWLP_WNDPROC) as usize, Relaxed);
+                    SetWindowLongPtrW(w, GWLP_WNDPROC, over as *const () as isize);
+                } else {
+                    SetWindowLongPtrW(w, GWLP_WNDPROC, UNDER.load(Relaxed) as isize);
+                }
+                "ok".into()
+            }
+            "asked" => ASKED.load(Relaxed).to_string(),
+            "dpi" => {
+                SetPropW(w, wide(taskbar_hook::sizes::STAND_IN_DPI).as_ptr(), arg(0) as usize as HANDLE);
                 "ok".into()
             }
             "insist" => {

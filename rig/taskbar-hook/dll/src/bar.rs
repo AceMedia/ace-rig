@@ -166,6 +166,9 @@ pub struct Bar {
     used: RefCell<HashSet<i32>>,
     /// For how many ticks the bar has been in view at the right size.
     calm: Cell<u32>,
+    /// The scaling for which those hold, and the one `native` was measured at.
+    used_dpi: Cell<u32>,
+    native_dpi: Cell<u32>,
     /// The pointer whose right button went down on an empty part.
     right: Cell<Option<u32>>,
     /// When the last such click ended.
@@ -250,6 +253,8 @@ impl Bar {
             left_at: Cell::default(),
             used: RefCell::default(),
             calm: Cell::default(),
+            used_dpi: Cell::default(),
+            native_dpi: Cell::default(),
             right: Cell::default(),
             clicked: Cell::default(),
             touched: Cell::default(),
@@ -272,6 +277,7 @@ impl Bar {
         }
         // It may be hidden just now. What is remembered is its place when it shows.
         b.native.set(geom::docked(at, screen, edge));
+        b.native_dpi.set(dpi);
         block.native.store(geom::unscale(thick, dpi), Relaxed);
         b.clip();
         Ok(b)
@@ -299,7 +305,7 @@ impl Bar {
 
     fn dpi(&self) -> u32 {
         if self.pretend.is_some() {
-            return 96;
+            return taskbar_hook::sizes::stand_in_dpi(self.tray as usize);
         }
         unsafe { GetDpiForWindow(self.tray) }.max(96)
     }
@@ -459,18 +465,37 @@ impl Bar {
 
     /// Explorer reads its own size from the window, now or when it next shows it.
     fn remember_ours(&self) {
+        self.same_scaling();
         if self.changed() {
             let ours = self.thickness();
             self.used.borrow_mut().insert(ours);
+            // Not while Windows' own is still the one of another scaling.
+            if let Some(c) = crate::core().filter(|_| self.native_dpi.get() == self.dpi()) {
+                let own = self.native_thickness();
+                if (c.block.own_px.load(Acquire), c.block.our_px.load(Acquire), c.block.px_dpi.load(Acquire)) != (own, ours, self.dpi()) {
+                    c.block.px_dpi.store(0, SeqCst);
+                    c.block.own_px.store(own, SeqCst);
+                    c.block.our_px.store(ours, SeqCst);
+                    c.block.px_dpi.store(self.dpi(), SeqCst);
+                }
+            }
+        }
+    }
+
+    /// At another scaling the same number of pixels may well be Windows' own.
+    fn same_scaling(&self) {
+        let dpi = self.dpi();
+        if self.used_dpi.replace(dpi) != dpi {
+            self.used.borrow_mut().clear();
             if let Some(c) = crate::core() {
-                c.block.own_px.store(self.native_thickness(), Release);
-                c.block.our_px.store(ours, Release);
+                c.block.px_dpi.store(0, SeqCst);
             }
         }
     }
 
     /// Whether this thickness is one Explorer got from us, not one of its own.
     fn is_ours(&self, thick: i32) -> bool {
+        self.same_scaling();
         thick != self.native_thickness() && self.used.borrow().contains(&thick)
     }
 
@@ -537,7 +562,9 @@ impl Bar {
         if let Some(list) = list.filter(|_| self.xaml.borrow().is_none()) {
             // Without a connection there is little point in asking many times.
             let step = if list.is_err() { TRIES / 3 } else { 1 };
-            self.had.set(list.is_ok());
+            if list.is_ok() {
+                self.had.set(true);
+            }
             match list.and_then(|l| Xaml::find(&l, self.pretend.is_some())) {
                 Ok(x) => {
                     self.allow(c, x.caps());
@@ -979,6 +1006,7 @@ impl Bar {
             }
             c.block.beat.fetch_add(1, AcqRel);
             if !self.leaving.get() {
+                self.remember_ours();
                 self.forget_ours();
                 self.find_children();
                 if self.drag.get().is_none() {
@@ -1137,6 +1165,7 @@ impl Bar {
         // Remember where Windows wants it, as that is what it goes back to.
         if !outside && !hidden && (!ours || to_edge != edge) {
             self.native.set(as_own);
+            self.native_dpi.set(self.dpi());
         }
         if self.changed() {
             self.touched.set(true);
