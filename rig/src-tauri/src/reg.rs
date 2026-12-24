@@ -15,6 +15,9 @@ pub enum Data {
     Text(String),
     Expand(String),
     Bytes(Vec<u8>),
+    /// Something is there that is kept in another way or may not be read. Never written.
+    #[serde(skip)]
+    Other,
 }
 
 impl Data {
@@ -65,13 +68,13 @@ mod os {
         })
     }
 
-    fn data(v: &RegValue) -> Option<Data> {
+    pub(super) fn data(v: &RegValue) -> Data {
         match v.vtype {
-            REG_DWORD => u32::from_reg_value(v).ok().map(Data::Num),
-            REG_SZ => String::from_reg_value(v).ok().map(Data::Text),
-            REG_EXPAND_SZ => String::from_reg_value(v).ok().map(Data::Expand),
-            REG_BINARY => Some(Data::Bytes(v.bytes.to_vec())),
-            _ => None,
+            REG_DWORD => u32::from_reg_value(v).map_or(Data::Other, Data::Num),
+            REG_SZ => String::from_reg_value(v).map_or(Data::Other, Data::Text),
+            REG_EXPAND_SZ => String::from_reg_value(v).map_or(Data::Other, Data::Expand),
+            REG_BINARY => Data::Bytes(v.bytes.to_vec()),
+            _ => Data::Other,
         }
     }
 
@@ -92,13 +95,21 @@ mod os {
 
     impl Reg for Windows {
         fn get(&self, root: Root, key: &str, name: &str) -> Option<Data> {
-            data(&root_key(root).open_subkey_with_flags(key, KEY_READ).ok()?.get_raw_value(name).ok()?)
+            match root_key(root).open_subkey_with_flags(key, KEY_READ).and_then(|k| k.get_raw_value(name)) {
+                Ok(v) => Some(data(&v)),
+                Err(e) if e.kind() == ErrorKind::NotFound => None,
+                // There or not, it must not be taken for missing.
+                Err(_) => Some(Data::Other),
+            }
         }
         fn values(&self, root: Root, key: &str) -> Vec<(String, Data)> {
             let Ok(k) = root_key(root).open_subkey_with_flags(key, KEY_READ) else { return Vec::new() };
-            k.enum_values().flatten().filter_map(|(n, v)| Some((n, data(&v)?))).collect()
+            k.enum_values().flatten().map(|(n, v)| (n, data(&v))).collect()
         }
         fn set(&self, key: &str, name: &str, d: &Data) -> Result<(), String> {
+            if *d == Data::Other {
+                return Err("That value cannot be written.".into());
+            }
             let (k, _) = root_key(Root::User).create_subkey_with_flags(key, KEY_SET_VALUE).map_err(explain)?;
             match d {
                 Data::Num(n) => k.set_value(name, n),
@@ -108,6 +119,7 @@ mod os {
                     k.set_raw_value(name, &RegValue { bytes: bytes.into(), vtype: REG_EXPAND_SZ })
                 }
                 Data::Bytes(b) => k.set_raw_value(name, &RegValue { bytes: b.clone().into(), vtype: REG_BINARY }),
+                Data::Other => Ok(()),
             }
             .map_err(explain)
         }
@@ -126,6 +138,23 @@ mod os {
                 Ok(())
             }
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use winreg::enums::*;
+    use winreg::RegValue;
+
+    #[test]
+    fn a_type_we_do_not_know_is_not_missing() {
+        let of = |bytes: Vec<u8>, vtype| os::data(&RegValue { bytes: bytes.into(), vtype });
+        assert_eq!(of(vec![1, 0, 0, 0], REG_DWORD), Data::Num(1));
+        assert_eq!(of(vec![1; 8], REG_QWORD), Data::Other);
+        assert_eq!(of(vec![0; 4], REG_MULTI_SZ), Data::Other);
+        assert_eq!(of(vec![1], REG_DWORD), Data::Other);
+        assert_eq!(Windows.get(Root::User, r"Software\Ace Rig has no such key", "x"), None);
     }
 }
 

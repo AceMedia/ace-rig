@@ -10,7 +10,7 @@ use crate::controls::{Control, Kind};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 /// (left, top, right, bottom) in screen pixels.
@@ -198,13 +198,16 @@ struct Keys {
 }
 
 /// Names for the keys that are not a letter, a digit or F1 to F24.
-const NAMED: [(&str, u32); 31] = [
+const NAMED: [(&str, u32); 32] = [
     ("Space", 0x20), ("PageUp", 0x21), ("PageDown", 0x22), ("End", 0x23), ("Home", 0x24), ("Left", 0x25), ("Up", 0x26), ("Right", 0x27), ("Down", 0x28),
     ("Insert", 0x2D), ("Delete", 0x2E), ("Tab", 0x09), ("Enter", 0x0D), ("Backspace", 0x08),
     ("Num0", 0x60), ("Num1", 0x61), ("Num2", 0x62), ("Num3", 0x63), ("Num4", 0x64), ("Num5", 0x65), ("Num6", 0x66), ("Num7", 0x67), ("Num8", 0x68), ("Num9", 0x69),
-    ("NumMultiply", 0x6A), ("NumAdd", 0x6B), ("NumSubtract", 0x6D), ("NumDivide", 0x6F),
+    ("NumMultiply", 0x6A), ("NumAdd", 0x6B), ("NumSubtract", 0x6D), ("NumDecimal", 0x6E), ("NumDivide", 0x6F),
     ("Comma", 0xBC), ("Minus", 0xBD), ("Period", 0xBE),
 ];
+
+/// The same keys by what is printed on them.
+const SIGNS: [(&str, &str); 3] = [(",", "Comma"), ("-", "Minus"), (".", "Period")];
 
 /// Combinations Windows acts on itself, or that people would miss.
 const TAKEN: [&str; 9] = ["Win+L", "Ctrl+Alt+Delete", "Ctrl+Shift+Win+B", "Win+Tab", "Alt+Shift+Tab", "Ctrl+Alt+Tab", "Win+G", "Win+D", "Win+E"];
@@ -259,6 +262,7 @@ impl Keys {
         if let Some(n) = up.strip_prefix('F').and_then(|n| n.parse::<u32>().ok()).filter(|n| (1..=24).contains(n)) {
             return Some((0x6F + n, format!("F{n}")));
         }
+        let name = SIGNS.iter().find(|s| s.0 == name).map_or(name, |s| s.1);
         NAMED.iter().find(|k| k.0.eq_ignore_ascii_case(name)).map(|k| (k.1, k.0.to_string()))
     }
 }
@@ -369,15 +373,45 @@ fn file() -> PathBuf {
     crate::data_dir().join("tools.json")
 }
 
-fn load() -> Config {
-    std::fs::read_to_string(file()).ok().and_then(|t| serde_json::from_str::<Config>(&t).ok()).unwrap_or_default().clean()
+/// Adds a line to Ace Rig's log. Tests keep out of the real one.
+fn note(text: &str) {
+    if !cfg!(test) {
+        crate::game::log(&crate::data_dir(), &format!("tools: {text}"));
+    }
 }
 
-fn store(c: &Config) -> Result<(), String> {
-    let text = serde_json::to_string_pretty(c).map_err(|e| e.to_string())?;
-    let _ = std::fs::create_dir_all(crate::data_dir());
-    std::fs::write(file(), text).map_err(|e| format!("The setting could not be saved: {e}"))
+/// Reads a saved file. One that makes no sense is moved aside, never written over. An error
+/// means it is still in the way, so nothing may be saved there.
+fn read_saved<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Result<T, String> {
+    let why = match std::fs::read(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
+        Err(e) => return Err(format!("{} cannot be read: {e}", path.display())),
+        Ok(b) => match serde_json::from_slice(&b) {
+            Ok(v) => return Ok(v),
+            Err(e) => e,
+        },
+    };
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let aside = path.with_extension(format!("unreadable-{secs}.json"));
+    std::fs::rename(path, &aside).map_err(|e| format!("{} makes no sense ({why}) and could not be moved aside: {e}", path.display()))?;
+    note(&format!("{} made no sense ({why}), kept as {}", path.display(), aside.display()));
+    Ok(T::default())
 }
+
+/// Writes a whole new file, then swaps it in, so a crash never leaves half of one.
+fn write_saved<T: Serialize>(path: &Path, v: &T) -> Result<(), String> {
+    let fail = |e: std::io::Error| format!("The setting could not be saved: {e}");
+    let text = serde_json::to_string_pretty(v).map_err(|e| e.to_string())?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(fail)?;
+    }
+    let part = path.with_extension("new");
+    std::fs::write(&part, text).map_err(fail)?;
+    std::fs::rename(&part, path).map_err(fail)
+}
+
+/// Why the choices cannot be saved, if they cannot.
+static BLOCKED: Mutex<Option<String>> = Mutex::new(None);
 
 /// The choices in use. None until `start` has read them.
 static CONFIG: Mutex<Option<Config>> = Mutex::new(None);
@@ -391,7 +425,14 @@ pub struct Ran {
 
 /// Starts the tools that were left on. Called once.
 pub fn start(app: &tauri::AppHandle) {
-    let config = load();
+    let config = match read_saved::<Config>(&file()) {
+        Ok(c) => c.clean(),
+        Err(e) => {
+            note(&format!("{e}"));
+            *BLOCKED.lock().unwrap_or_else(|e| e.into_inner()) = Some(e);
+            Config::default()
+        }
+    };
     *CONFIG.lock().unwrap_or_else(|e| e.into_inner()) = Some(config.clone());
     let app = app.clone();
     os::start(config, move |action, result| {
@@ -406,18 +447,21 @@ pub fn stop() {
 }
 
 fn board() -> Vec<Control> {
-    let config = CONFIG.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(load);
+    let config = CONFIG.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
     config.board(&os::problems())
 }
 
 fn set(id: &str, value: &Value) -> Result<(), String> {
     let mut held = CONFIG.lock().unwrap_or_else(|e| e.into_inner());
     let old = held.clone().ok_or("The window tools have not started yet.")?;
+    if let Some(why) = BLOCKED.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        return Err(why);
+    }
     let mut new = old.clone();
     new.change(id, value)?;
     // The shortcut has to work before it is saved.
     os::apply(new.clone())?;
-    if let Err(e) = store(&new) {
+    if let Err(e) = write_saved(&file(), &new) {
         let _ = os::apply(old);
         return Err(e);
     }
@@ -488,7 +532,7 @@ mod tests {
 
     #[test]
     fn shortcuts_are_written_one_way() {
-        for (typed, text, mods, vk) in [("win + alt+t", "Alt+Win+T", ALT | WIN, 0x54), ("Shift+Ctrl+left", "Ctrl+Shift+Left", CTRL | SHIFT, 0x25), ("F13", "F13", 0, 0x7C), ("Win+Num5", "Win+Num5", WIN, 0x65), ("Ctrl+Alt+f24", "Ctrl+Alt+F24", CTRL | ALT, 0x87)] {
+        for (typed, text, mods, vk) in [("win + alt+t", "Alt+Win+T", ALT | WIN, 0x54), ("Shift+Ctrl+left", "Ctrl+Shift+Left", CTRL | SHIFT, 0x25), ("F13", "F13", 0, 0x7C), ("Win+Num5", "Win+Num5", WIN, 0x65), ("Ctrl+Alt+f24", "Ctrl+Alt+F24", CTRL | ALT, 0x87), ("Win+Alt+-", "Alt+Win+Minus", ALT | WIN, 0xBD), ("Win+Alt+,", "Alt+Win+Comma", ALT | WIN, 0xBC), ("Win+Alt+.", "Alt+Win+Period", ALT | WIN, 0xBE), ("Win+Alt+NumSubtract", "Alt+Win+NumSubtract", ALT | WIN, 0x6D), ("Win+Alt+numdecimal", "Alt+Win+NumDecimal", ALT | WIN, 0x6E)] {
             assert_eq!(Keys::parse(typed), Ok(Keys { mods, vk, text: text.into() }), "{typed}");
         }
         for bad in ["", "T", "Shift+T", "Ctrl+C", "Alt+F4", "Ctrl+Alt", "Ctrl+Alt+T+U", "Ctrl+Alt+Foo", "Ctrl+Alt+é", "F12", "F25", "Win+L", "Ctrl+Alt+Delete", "Win", "+", "Ctrl+Alt++"] {
@@ -521,6 +565,27 @@ mod tests {
         let c: Config = serde_json::from_str(r#"{"on":["pin","x"],"keys":{"pin":"Ctrl+Alt+P","mute":"alt+ctrl+p","zz":"Win+Alt+Z","centre":"C"},"gap":5000,"border_width":0}"#).unwrap();
         let c = c.clean();
         assert_eq!((c.on.len(), c.keys.len(), c.gap, c.border_width, c.opacity_step), (1, 1, 40, 1, 10));
+    }
+
+    #[test]
+    fn an_unreadable_file_is_kept_aside() {
+        let dir = std::env::temp_dir().join(format!("acerig-tools-{}", std::process::id()));
+        let path = dir.join("tools.json");
+        assert_eq!(read_saved::<Config>(&path), Ok(Config::default()));
+        let c = Config { gap: 21, ..Default::default() };
+        write_saved(&path, &c).unwrap();
+        write_saved(&path, &c).unwrap();
+        assert_eq!(read_saved::<Config>(&path), Ok(c));
+        std::fs::write(&path, b"{\"gap\": \xff oops").unwrap();
+        assert_eq!(read_saved::<Config>(&path), Ok(Config::default()));
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).collect();
+        assert_eq!(left.len(), 1);
+        assert!(left[0].to_string_lossy().contains("tools.unreadable-"));
+        assert_eq!(std::fs::read(&left[0]).unwrap(), b"{\"gap\": \xff oops");
+        // Something in the way that cannot be read is an error, not an empty file.
+        std::fs::create_dir(&path).unwrap();
+        assert!(read_saved::<Config>(&path).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

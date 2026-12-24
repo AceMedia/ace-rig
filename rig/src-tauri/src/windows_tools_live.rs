@@ -94,11 +94,16 @@ impl Drop for Own {
 
 fn engine_with(tools: &[&str]) -> Engine {
     unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-    let mut e = Engine::new();
+    let mut e = Engine::new(muted_file());
     // Not through `apply`, which would mark whatever window the owner has in front.
     e.config.on = tools.iter().map(|t| t.to_string()).collect();
     e.dim_alpha = Some(0);
     e
+}
+
+/// A list of muted programs of the tests' own, never the real one.
+fn muted_file() -> PathBuf {
+    std::env::temp_dir().join(format!("acerig-tools-muted-{}.json", std::process::id()))
 }
 
 fn pump(ms: u64, mut on_sync: impl FnMut()) {
@@ -392,40 +397,134 @@ fn a_shortcut_someone_else_has_is_refused() {
     });
 }
 
+/// Opens a sound stream that never plays anything, to have something to mute.
+fn silent_stream() -> windows::Win32::Media::Audio::IAudioClient {
+    use windows::Win32::Media::Audio::{eConsole, eRender, IAudioClient, IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_SHAREMODE_SHARED};
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED};
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).unwrap();
+        let c: IAudioClient = all.GetDefaultAudioEndpoint(eRender, eConsole).unwrap().Activate(CLSCTX_ALL, None).unwrap();
+        let format = c.GetMixFormat().unwrap();
+        c.Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 1_000_000, 0, format, None).unwrap();
+        CoTaskMemFree(Some(format as *const _));
+        c
+    }
+}
+
+/// Not a test: the program with sound that `Player` runs. It ends with its input.
+#[test]
+#[ignore]
+fn be_a_player() {
+    if std::env::var("ACE_RIG_TEST_PLAYER").is_ok() {
+        let _stream = silent_stream();
+        println!("ready");
+        let _ = std::io::stdin().read_line(&mut String::new());
+    }
+}
+
+/// This test program run again without a window, holding a stream until it is dropped.
+struct Player(std::process::Child);
+
+impl Player {
+    fn new() -> Player {
+        use std::io::{BufRead, BufReader};
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+        let mut c = Command::new(std::env::current_exe().unwrap());
+        c.args(["--ignored", "--nocapture", "--exact", "windows_tools::os::live::be_a_player"]);
+        c.env("ACE_RIG_TEST_PLAYER", "1").creation_flags(0x0800_0000).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut p = Player(c.spawn().unwrap());
+        let out = BufReader::new(p.0.stdout.take().unwrap());
+        assert!(out.lines().map_while(Result::ok).any(|l| l.contains("ready")));
+        p
+    }
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 #[test]
 fn mute_only_this_program() {
     private(|| {
-        use windows::Win32::Media::Audio::{eConsole, eRender, IAudioClient, IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_SHAREMODE_SHARED};
-        use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED};
         let own = Own::plain();
         let exe = sound::app(own.w).unwrap();
         let mut e = engine_with(&["mute"]);
         assert!(e.act("mute", own.w).unwrap_err().contains("no sound"));
-        // A silent stream, opened but never played.
-        let _client = unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).unwrap();
-            let c: IAudioClient = all.GetDefaultAudioEndpoint(eRender, eConsole).unwrap().Activate(CLSCTX_ALL, None).unwrap();
-            let format = c.GetMixFormat().unwrap();
-            c.Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 1_000_000, 0, format, None).unwrap();
-            CoTaskMemFree(Some(format as *const _));
-            c
-        };
+        let one = Player::new();
         assert_eq!(sound::states(&exe), [false]);
         e.act("mute", own.w).unwrap();
         assert_eq!(sound::states(&exe), [true]);
         e.act("mute", own.w).unwrap();
-        assert_eq!(sound::states(&exe), [false]);
+        assert_eq!((sound::states(&exe), e.muted.len()), (vec![false], 0));
+
+        // Muted by someone else, or by a run that is forgotten: the shortcut still unmutes.
         e.act("mute", own.w).unwrap();
-        e.undo_all();
+        e.muted.clear();
+        e.act("mute", own.w).unwrap();
         assert_eq!(sound::states(&exe), [false]);
+
+        // Closed while muted, then the tools stop: Windows starts it muted the next time.
+        e.act("mute", own.w).unwrap();
+        drop(one);
+        assert!(soon(|| sound::states(&exe).is_empty()));
+        e.undo_all();
+        assert_eq!((e.muted.len(), e.owed.len()), (0, 1));
+        drop(e);
+        let two = Player::new();
+        assert_eq!(sound::states(&exe), [true], "this is what has to be put right");
+        let mut e = Engine::new(muted_file());
+        assert_eq!(e.owed.len(), 1, "remembered on disk");
+        e.pay();
+        assert_eq!((sound::states(&exe), e.owed.len(), e.owed_timer), (vec![false], 0, 0));
+        assert!(Engine::new(muted_file()).owed.is_empty());
+        drop(two);
+
+        // It comes back while the tools are running, found by the timer's look.
+        e.config.on.insert("mute".into());
+        let three = Player::new();
+        e.act("mute", own.w).unwrap();
+        drop(three);
+        assert!(soon(|| sound::states(&exe).is_empty()));
+        e.undo("mute");
+        assert!(e.owed_timer != 0);
+        let _four = Player::new();
+        assert_eq!(sound::states(&exe), [true]);
+        e.pay();
+        assert_eq!((sound::states(&exe), e.owed_timer), (vec![false], 0));
+        let _ = std::fs::remove_file(muted_file());
     });
 }
 
 #[test]
+fn stuck_windows_do_not_use_up_the_time_to_stop() {
+    private(|| {
+        let mut e = engine_with(&["pin", "opacity", "snap"]);
+        let well = Own::plain();
+        let (start, ex) = (bounds(well.w).unwrap(), style(well.w).1);
+        e.act("centre", well.w).unwrap();
+        e.act("fainter", well.w).unwrap();
+        e.act("pin", well.w).unwrap();
+        let stuck: Vec<Own> = (0..8).map(|i| Own::new(0, WS_OVERLAPPEDWINDOW, (300 + i, 300, 700, 600), false)).collect();
+        for s in &stuck {
+            let snap = Snap { before: start, placement: placement(s.w).unwrap(), placed: bounds(s.w).unwrap() };
+            e.touched.insert(s.w, Touched { owner: owner(s.w), pinned: true, faded: Some((None, 50)), snap: Some(snap) });
+        }
+        let t = Instant::now();
+        e.undo_all();
+        assert!(t.elapsed() < Duration::from_millis(2500), "took {:?}", t.elapsed());
+        assert_eq!(style(well.w).1 & !WS_EX_TOPMOST, ex);
+        assert!(soon(|| bounds(well.w) == Some(start) && !on_top(well.w)));
+    });
+}
+#[test]
 fn the_thread_starts_answers_and_ends() {
     private(|| {
-        start(Config::default(), |_, _| {});
+        start_with(Config::default(), muted_file(), |_, _| {});
         let mut c = Config::default();
         c.change("gap", &json!(3)).unwrap();
         apply(c).unwrap();

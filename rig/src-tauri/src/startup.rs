@@ -144,6 +144,9 @@ fn set_with(reg: &dyn Reg, folders: &Folders, id: &str, enabled: bool, now: u64)
     }
     let key = approved_key(place);
     let old = reg.get(Root::User, &key, &name);
+    if old.as_ref().is_some_and(|d| !matches!(d, Data::Bytes(b) if !b.is_empty())) {
+        return Err("Windows keeps this entry's state in a way Ace Rig does not know.".into());
+    }
     if allowed(old.as_ref()) == enabled {
         return Ok(());
     }
@@ -387,6 +390,15 @@ mod tests {
         for id in ["machine:SecurityHealth", "machine32:Adobe", "run:Gone", "run:", "Steam", "folder:..\\x.lnk", "nope:Steam", ""] {
             assert!(set_with(&r, &Folders::default(), id, false, NOW).is_err(), "{id}");
         }
+        assert_eq!(r.all(), before);
+    }
+
+    #[test]
+    fn a_record_we_cannot_read_is_left_alone() {
+        let r = sample();
+        r.put(Root::User, &format!(r"{APPROVED}\Run"), "Steam", Data::Other);
+        let before = r.all();
+        assert!(set_with(&r, &Folders::default(), "run:Steam", false, NOW).is_err());
         assert_eq!(r.all(), before);
     }
 

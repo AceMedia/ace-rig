@@ -159,6 +159,26 @@ fn accent() -> [u8; 3] {
 
 // ---------- touching windows without waiting on them ----------
 
+/// Runs each job on a thread of its own and waits for them all together, so one that is stuck
+/// costs the others nothing. Answers, in order, with whether each was done in time.
+fn together(wait: u64, jobs: Vec<Box<dyn FnOnce() -> Result<(), String> + Send>>) -> Vec<bool> {
+    let until = Instant::now() + Duration::from_millis(wait);
+    let answers: Vec<_> = jobs
+        .into_iter()
+        .map(|job| {
+            let (done, answer) = channel();
+            std::thread::spawn(move || {
+                #[cfg(test)]
+                live::join_desktop();
+                unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+                let _ = done.send(job().is_ok());
+            });
+            answer
+        })
+        .collect();
+    answers.into_iter().map(|a| a.recv_timeout(until.saturating_duration_since(Instant::now())).unwrap_or(false)).collect()
+}
+
 /// Runs something that may never return, and gives up on it after a moment.
 fn limited<T: Send + 'static>(wait: u64, f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
     let (done, answer) = channel();
@@ -435,7 +455,9 @@ mod sound {
                     if control.GetProcessId().ok().and_then(super::sound::exe).as_deref() != Some(exe) {
                         continue;
                     }
-                    let id = control.GetSessionInstanceIdentifier()?;
+                    // The name Windows remembers the mute under, the same the next time the
+                    // program runs.
+                    let id = control.GetSessionIdentifier()?;
                     let name = id.to_string().unwrap_or_default();
                     CoTaskMemFree(Some(id.0 as *const _));
                     f(name, &control.cast()?)?;
@@ -455,27 +477,61 @@ mod sound {
         r
     }
 
-    /// Mutes a program. Answers with its streams that were muted already.
-    pub fn mute(exe: &str) -> Result<Vec<String>, String> {
-        let mut already = Vec::new();
-        let n = with_com(|| {
-            each(exe, |id, v| unsafe {
-                if v.GetMute()?.as_bool() {
-                    already.push(id);
-                    Ok(())
-                } else {
-                    v.SetMute(true, std::ptr::null())
-                }
-            })
-        })?;
-        if n == 0 {
-            return Err("That app has no sound to mute right now.".into());
-        }
-        Ok(already)
+    /// What the shortcut did: muted these streams, or made the program heard again.
+    pub enum Flipped {
+        Muted(Vec<String>),
+        Heard,
     }
 
-    pub fn unmute(exe: &str, leave: &[String]) -> Result<(), String> {
-        with_com(|| each(exe, |id, v| if leave.contains(&id) { Ok(()) } else { unsafe { v.SetMute(false, std::ptr::null()) } })).map(|_| ())
+    /// Mutes a program if any of it can be heard. If all of it is muted, whoever did that,
+    /// makes it heard: the streams in `ours` if there are any, otherwise all.
+    pub fn flip(exe: &str, ours: &[String]) -> Result<Flipped, String> {
+        with_com(|| unsafe {
+            let (mut heard, mut mine) = (false, false);
+            let n = each(exe, |id, v| {
+                heard |= !v.GetMute()?.as_bool();
+                mine |= ours.contains(&id);
+                Ok(())
+            })?;
+            if n == 0 {
+                return Ok(None);
+            }
+            if !heard {
+                each(exe, |id, v| if mine && !ours.contains(&id) { Ok(()) } else { v.SetMute(false, std::ptr::null()) })?;
+                return Ok(Some(Flipped::Heard));
+            }
+            let mut done = Vec::new();
+            each(exe, |id, v| {
+                if !v.GetMute()?.as_bool() {
+                    v.SetMute(true, std::ptr::null())?;
+                    done.push(id);
+                }
+                Ok(())
+            })?;
+            Ok(Some(Flipped::Muted(done)))
+        })?
+        .ok_or("That app has no sound to mute right now.".into())
+    }
+
+    /// Unmutes the streams we muted. Answers with the ones that are not there now, and
+    /// whether their program has any stream at all.
+    pub fn unmute(all: Muted) -> Result<Vec<(String, Vec<String>, bool)>, String> {
+        with_com(|| {
+            let mut left = Vec::new();
+            for (exe, mut ids) in all {
+                let mut found = Vec::new();
+                let n = each(&exe, |id, v| {
+                    if ids.contains(&id) {
+                        unsafe { v.SetMute(false, std::ptr::null()) }?;
+                        found.push(id);
+                    }
+                    Ok(())
+                })?;
+                ids.retain(|i| !found.contains(i));
+                left.push((exe, ids, n > 0));
+            }
+            Ok(left)
+        })
     }
 
     #[cfg(test)]
@@ -640,6 +696,14 @@ struct Touched {
     snap: Option<Snap>,
 }
 
+/// Programs, each with the names of its streams that we muted.
+type Muted = BTreeMap<String, Vec<String>>;
+
+/// How often to look for a program that closed while muted, and for how many looks to go on
+/// once it is back but some of its streams are not.
+const LOOK_EVERY: u32 = 3000;
+const LOOKS: u32 = 20;
+
 struct Mark {
     overlay: Overlay,
     drawn: Option<(i32, [u8; 3])>,
@@ -648,8 +712,15 @@ struct Mark {
 struct Engine {
     config: Config,
     touched: HashMap<Win, Touched>,
-    /// Muted programs, each with its streams that were muted before.
-    muted: HashMap<String, Vec<String>>,
+    muted: Muted,
+    /// Programs that closed before they could be unmuted. Windows remembers the mute, so they
+    /// are unmuted when they are back, in a later run of Ace Rig if need be.
+    owed: Muted,
+    /// How often each was looked for in vain since it came back. "" counts failed looks.
+    looks: HashMap<String, u32>,
+    /// Holds both lists, so not even a crash leaves an app silent for good.
+    muted_file: PathBuf,
+    owed_timer: usize,
     border: Option<Border>,
     dims: HashMap<isize, Overlay>,
     marks: HashMap<Win, Mark>,
@@ -678,11 +749,20 @@ unsafe extern "system" fn noticed(_: HWINEVENTHOOK, event: u32, w: HWND, object:
 }
 
 impl Engine {
-    fn new() -> Engine {
+    /// What an earlier run left muted is owed from the start.
+    fn new(muted_file: PathBuf) -> Engine {
+        let owed = read_saved::<Muted>(&muted_file).unwrap_or_else(|e| {
+            note(&format!("{e}"));
+            Muted::new()
+        });
         Engine {
             config: Config::default(),
             touched: HashMap::new(),
-            muted: HashMap::new(),
+            muted: Muted::new(),
+            owed,
+            looks: HashMap::new(),
+            muted_file,
+            owed_timer: 0,
             border: None,
             dims: HashMap::new(),
             marks: HashMap::new(),
@@ -748,46 +828,114 @@ impl Engine {
         Ok(problems)
     }
 
-    /// Takes back what one tool did, everywhere.
+    /// Takes back what one tool did, everywhere. Windows are seen to side by side, so a stuck
+    /// one does not use up the time of the rest.
     fn undo(&mut self, tool: &str) {
+        self.forget();
+        let mut windows = Vec::new();
+        let mut jobs: Vec<Box<dyn FnOnce() -> Result<(), String> + Send>> = Vec::new();
         for (&w, t) in self.touched.iter_mut() {
-            if owner(w) != t.owner {
-                continue;
-            }
             match tool {
                 "pin" if t.pinned => t.pinned = place(w, Some(NOTOPMOST), None).is_err(),
                 "opacity" => {
-                    // One that is stuck stays on the list, to try again when Ace Rig quits.
-                    if t.faded.is_some_and(|(before, _)| ready(w).and_then(|_| limited(700, move || unfade(w, before))).is_ok()) {
-                        t.faded = None;
+                    if let Some((before, _)) = t.faded {
+                        windows.push(w);
+                        jobs.push(Box::new(move || ready(w).and_then(|_| unfade(w, before))));
                     }
                 }
                 "snap" => {
                     // Only a window that is still where it was put. One moved since is where
                     // the user wants it.
                     if let Some(s) = t.snap.take().filter(|s| bounds(w) == Some(s.placed) && !maximised(w) && !minimised(w)) {
-                        let _ = ready(w).and_then(|_| limited(1500, move || put_back(w, s)));
+                        windows.push(w);
+                        jobs.push(Box::new(move || ready(w).and_then(|_| put_back(w, s))));
                     }
                 }
                 _ => {}
             }
         }
-        if tool == "mute" {
-            for (exe, leave) in std::mem::take(&mut self.muted) {
-                let _ = limited(1500, move || sound::unmute(&exe, &leave));
+        let done = together(if tool == "snap" { 1300 } else { 800 }, jobs);
+        if tool == "opacity" {
+            // One that is stuck stays on the list, to try again when Ace Rig quits.
+            for (w, _) in windows.iter().zip(done).filter(|(_, ok)| *ok) {
+                if let Some(t) = self.touched.get_mut(w) {
+                    t.faded = None;
+                }
             }
         }
+        if tool == "mute" && !self.muted.is_empty() {
+            for (exe, ids) in std::mem::take(&mut self.muted) {
+                Self::add(&mut self.owed, exe, ids);
+            }
+            self.pay();
+        }
         self.forget();
+    }
+
+    fn add(to: &mut Muted, exe: String, ids: Vec<String>) {
+        let have = to.entry(exe).or_default();
+        for id in ids {
+            if !have.contains(&id) {
+                have.push(id);
+            }
+        }
+    }
+
+    fn save_muted(&self) -> Result<(), String> {
+        let mut all = self.owed.clone();
+        for (exe, ids) in &self.muted {
+            Self::add(&mut all, exe.clone(), ids.clone());
+        }
+        write_saved(&self.muted_file, &all)
+    }
+
+    /// Unmutes the owed programs that are running, and looks again later for the others.
+    fn pay(&mut self) {
+        if !self.owed.is_empty() {
+            let owed = self.owed.clone();
+            match limited(1000, move || sound::unmute(owed)) {
+                Ok(left) => {
+                    let before = self.owed.len() + self.owed.values().map(Vec::len).sum::<usize>();
+                    self.owed.clear();
+                    for (exe, ids, here) in left {
+                        let looks = self.looks.entry(exe.clone()).or_default();
+                        *looks += here as u32;
+                        // Some programs never use the same name for a stream twice.
+                        if !ids.is_empty() && *looks < LOOKS {
+                            self.owed.insert(exe, ids);
+                        } else {
+                            self.looks.remove(&exe);
+                        }
+                    }
+                    if before != self.owed.len() + self.owed.values().map(Vec::len).sum::<usize>() {
+                        let _ = self.save_muted();
+                    }
+                }
+                Err(_) => *self.looks.entry(String::new()).or_default() += 1,
+            }
+        }
+        // Sound that keeps failing is left until Ace Rig starts again. The file still has it.
+        let look = !self.owed.is_empty() && self.looks.get("").is_none_or(|n| *n < 5);
+        unsafe {
+            if look && self.owed_timer == 0 {
+                self.owed_timer = SetTimer(std::ptr::null_mut(), 0, LOOK_EVERY, None);
+            } else if !look && self.owed_timer != 0 {
+                KillTimer(std::ptr::null_mut(), self.owed_timer);
+                self.owed_timer = 0;
+            }
+        }
     }
 
     fn undo_all(&mut self) {
         self.config = Config::default();
         std::mem::take(&mut self.keys).keys().for_each(|a| Self::unregister(a));
-        // The quick ones first, in case time runs out.
-        for tool in ["pin", "opacity", "mute", "snap"] {
+        // In order of the harm left behind if time runs out. Letting go of a pinned window
+        // takes no time at all, so it goes first.
+        for tool in ["pin", "opacity", "mute"] {
             self.undo(tool);
         }
         self.sync(0);
+        self.undo("snap");
     }
 
     /// Drops windows that closed, and those with nothing left to undo.
@@ -891,14 +1039,27 @@ impl Engine {
 
     fn toggle_mute(&mut self, w: Win) -> Result<(), String> {
         let exe = sound::app(w).ok_or(ADMIN)?;
-        if let Some(leave) = self.muted.get(&exe).cloned() {
-            let e = exe.clone();
-            limited(1500, move || sound::unmute(&e, &leave))?;
-            self.muted.remove(&exe);
-        } else {
-            let e = exe.clone();
-            let already = limited(1500, move || sound::mute(&e))?;
-            self.muted.insert(exe, already);
+        let mut ours = self.muted.get(&exe).cloned().unwrap_or_default();
+        ours.extend(self.owed.get(&exe).cloned().unwrap_or_default());
+        let e = exe.clone();
+        match limited(1500, move || sound::flip(&e, &ours))? {
+            sound::Flipped::Heard => {
+                self.muted.remove(&exe);
+                self.owed.remove(&exe);
+                let _ = self.save_muted();
+            }
+            sound::Flipped::Muted(ids) => {
+                // Muted on purpose now, so no longer something to put right.
+                let earlier = self.owed.remove(&exe).unwrap_or_default();
+                Self::add(&mut self.muted, exe.clone(), earlier);
+                Self::add(&mut self.muted, exe.clone(), ids.clone());
+                if let Err(e) = self.save_muted() {
+                    // Not remembered means it could stay silent for good.
+                    self.muted.remove(&exe);
+                    let _ = limited(1000, move || sound::unmute(Muted::from([(exe, ids)])));
+                    return Err(e);
+                }
+            }
         }
         Ok(())
     }
@@ -1113,15 +1274,19 @@ pub fn problems() -> BTreeMap<String, String> {
 }
 
 pub fn start(config: Config, told: impl Fn(&str, Result<(), String>) + Send + 'static) {
+    start_with(config, crate::data_dir().join("tools-muted.json"), told)
+}
+
+fn start_with(config: Config, muted_file: PathBuf, told: impl Fn(&str, Result<(), String>) + Send + 'static) {
     let (work, inbox) = channel();
     let (ready, is_ready) = channel();
-    std::thread::spawn(move || engine(config, inbox, ready, told));
+    std::thread::spawn(move || engine(config, muted_file, inbox, ready, told));
     if let Ok(thread) = is_ready.recv_timeout(Duration::from_secs(5)) {
         *LINK.lock().unwrap_or_else(|e| e.into_inner()) = Some(Link { work, thread });
     }
 }
 
-fn engine(config: Config, inbox: Receiver<Work>, ready: Sender<u32>, told: impl Fn(&str, Result<(), String>)) {
+fn engine(config: Config, muted_file: PathBuf, inbox: Receiver<Work>, ready: Sender<u32>, told: impl Fn(&str, Result<(), String>)) {
     unsafe {
         SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         // Makes the queue the messages below are posted to.
@@ -1129,10 +1294,11 @@ fn engine(config: Config, inbox: Receiver<Work>, ready: Sender<u32>, told: impl 
         PeekMessageW(&mut m, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
         let _ = ready.send(GetCurrentThreadId());
 
-        let mut e = Engine::new();
+        let mut e = Engine::new(muted_file);
         if let Ok(p) = e.apply(config, true) {
             *PROBLEMS.lock().unwrap_or_else(|e| e.into_inner()) = p;
         }
+        e.pay();
         while GetMessageW(&mut m, std::ptr::null_mut(), 0, 0) > 0 {
             match m.message {
                 WM_HOTKEY if m.hwnd.is_null() => {
@@ -1141,6 +1307,7 @@ fn engine(config: Config, inbox: Receiver<Work>, ready: Sender<u32>, told: impl 
                     }
                 }
                 WM_SYNC if m.hwnd.is_null() => e.sync(front()),
+                WM_TIMER if m.hwnd.is_null() && m.wParam == e.owed_timer => e.pay(),
                 WM_TIMER if m.hwnd.is_null() => e.sync(front()),
                 WM_WORK if m.hwnd.is_null() => {
                     while let Ok(w) = inbox.try_recv() {

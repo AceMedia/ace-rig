@@ -22,6 +22,8 @@ const DIRECTX_ALL: &str = "DirectXUserGlobalSettings";
 /// the registry leaves Explorer with the full menu.
 const MENU: &str = r"Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}";
 
+const UNKNOWN: &str = "Windows keeps this setting in a way Ace Rig does not know, so it was left alone.";
+
 const EXPLORER: &str = "File Explorer";
 const TASKBAR: &str = "Taskbar";
 const GAMING: &str = "Gaming";
@@ -294,7 +296,7 @@ impl Tweaks<'_> {
             return Err(why);
         }
         let on = || value.as_bool().ok_or("This setting is either on or off.".to_string());
-        let number = |key: &'static str, name: &'static str, n: u32| self.change(id, || Ok(self.value_now(key, name)), || self.reg.set(key, name, &Data::Num(n)));
+        let number = |key: &'static str, name: &'static str, n: u32| self.change(id, || self.value_now(key, name), || self.reg.set(key, name, &Data::Num(n)));
         match &tweak.how {
             How::Flag { key, name, on: yes, off: no, .. } => {
                 let on = on()?;
@@ -307,7 +309,7 @@ impl Tweaks<'_> {
             }
             How::Menu => {
                 let (on, key) = (on()?, format!(r"{MENU}\InprocServer32"));
-                self.change(id, || Ok(self.value_now(&key, "")), || if on { self.reg.set(&key, "", &Data::Text(String::new())) } else { self.drop_menu() })?;
+                self.change(id, || self.value_now(&key, ""), || if on { self.reg.set(&key, "", &Data::Text(String::new())) } else { self.drop_menu() })?;
             }
             How::Pointer => {
                 let on = on()?;
@@ -332,8 +334,10 @@ impl Tweaks<'_> {
     fn change(&self, id: &str, now: impl FnOnce() -> Result<Was, String>, make: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
         let mut memory = self.store.load()?;
         let first = !memory.contains_key(id);
+        // Asked every time, because it refuses a value that must not be written over.
+        let was = now()?;
         if first {
-            memory.insert(id.into(), now()?);
+            memory.insert(id.into(), was);
             self.store.save(&memory)?;
         }
         make().inspect_err(|_| {
@@ -344,14 +348,18 @@ impl Tweaks<'_> {
         })
     }
 
-    fn value_now(&self, key: &str, name: &str) -> Was {
-        Was::Value { key: key.into(), name: name.into(), data: self.reg.get(Root::User, key, name) }
+    /// Refuses what it could not put back.
+    fn value_now(&self, key: &str, name: &str) -> Result<Was, String> {
+        match self.reg.get(Root::User, key, name) {
+            Some(Data::Other) => Err(UNKNOWN.into()),
+            data => Ok(Was::Value { key: key.into(), name: name.into(), data }),
+        }
     }
 
     /// Refuses text it would not write back the same way.
     fn parts_now(&self, name: &str, of: &[&str]) -> Result<Was, String> {
         if self.reg.get(Root::User, DIRECTX, name).is_some_and(|d| d.text().is_none()) {
-            return Err("Windows keeps this setting in a way Ace Rig does not know.".into());
+            return Err(UNKNOWN.into());
         }
         let text = self.directx(name);
         Ok(Was::Parts { name: name.into(), parts: of.iter().map(|p| (p.to_string(), part(&text, p))).collect() })
@@ -617,6 +625,25 @@ mod tests {
                 assert!(t.set(id, &v).is_err(), "{id} {v}");
             }
             assert!(reg.all().is_empty());
+            assert!(t.store.load().unwrap().is_empty());
+        });
+    }
+
+    #[test]
+    fn a_value_we_could_not_put_back_is_left_alone() {
+        let reg = Fake::default();
+        reg.put(Root::User, ADVANCED, "HideFileExt", Data::Other);
+        reg.put(Root::User, ADVANCED, "LaunchTo", Data::Other);
+        reg.put(Root::User, &format!(r"{MENU}\InprocServer32"), "", Data::Other);
+        reg.put(Root::User, DIRECTX, DIRECTX_ALL, Data::Other);
+        reg.put(Root::User, DIRECTX, r"C:\a.exe", Data::Other);
+        check(reg, |t, reg, _| {
+            let before = reg.all();
+            for (id, v) in [("extensions", json!(true)), ("this_pc", json!("home")), ("classic_menu", json!(true)), ("windowed_games", json!(true)), (r"gpu:C:\a.exe", json!("high"))] {
+                assert_eq!(t.set(id, &v), Err(UNKNOWN.into()), "{id}");
+            }
+            assert_eq!(value(t, "extensions"), Value::Null);
+            assert_eq!(reg.all(), before);
             assert!(t.store.load().unwrap().is_empty());
         });
     }
