@@ -541,7 +541,7 @@ mod os {
     const BY_ITSELF: Duration = TENTH.saturating_mul(50);
     /// An Explorer that is starting has a taskbar by then.
     const STARTING: Duration = TENTH.saturating_mul(200);
-    /// The guard cannot know whether the old one has been told to close.
+    /// After an error, and for the guard, nobody knows whether the old one was told to close.
     const CLOSING: Duration = TENTH.saturating_mul(300);
 
     /// The Explorer that is to go. Its number alone could be another process's by now.
@@ -582,25 +582,34 @@ mod os {
         let pid = explorer().ok_or(NONE)?;
         let old = Old { pid, born: guard::started(pid).ok_or(NONE)? };
         let (dir, me) = (state_dir(), std::process::id());
-        std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(dir.join(RESTARTING), format!("{me} {pid} {}", old.born))).map_err(|e| format!("The restart could not be prepared: {e}"))?;
+        let (file, text) = (dir.join(RESTARTING), format!("{me} {pid} {}", old.born));
+        std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&file, &text)).map_err(|e| format!("The restart could not be prepared: {e}"))?;
         let closed = close(pid).map_err(|e| format!("Windows Explorer did not restart (error {e}). You can do it in Task Manager: choose Windows Explorer, then Restart."));
         // Also after an error, which can come when it has closed already.
-        let back = comes_back(&old, if closed.is_ok() { STARTING } else { BY_ITSELF });
-        if shell::taskbar().is_some() {
-            let _ = std::fs::remove_file(dir.join(RESTARTING));
+        let back = comes_back(&old, if closed.is_ok() { STARTING } else { CLOSING }, || false);
+        if shell::taskbar().is_some() && !replaced(&file, &text) {
+            let _ = std::fs::remove_file(file);
         }
         closed.and(back)
     }
 
+    /// Whether the note of a restart is about a later one by now.
+    fn replaced(file: &Path, text: &str) -> bool {
+        std::fs::read_to_string(file).is_ok_and(|now| now != text)
+    }
+
     /// Waits for the taskbar of another Explorer, and starts one if there is none. `patience` is
-    /// for the old one to close.
-    fn comes_back(old: &Old, patience: Duration) -> Result<(), String> {
+    /// for the old one to close. `leave` says that somebody else sees to it now.
+    fn comes_back(old: &Old, patience: Duration, leave: impl Fn() -> bool) -> Result<(), String> {
         let begun = Instant::now();
         let (mut without, mut started) = (None::<Instant>, None::<Instant>);
         loop {
             let gone = old.gone();
             let taskbar = shell::taskbar();
             if taskbar.is_some_and(|now| gone || now != old.pid) {
+                return Ok(());
+            }
+            if leave() {
                 return Ok(());
             }
             if control::shutting_down() {
@@ -629,11 +638,13 @@ mod os {
         if by != rig as u64 {
             return;
         }
-        let back = comes_back(&Old { pid: pid as u32, born }, CLOSING);
+        let back = comes_back(&Old { pid: pid as u32, born }, CLOSING, || replaced(&file, &text));
         if let Err(e) = back.or_else(|e| if shell::taskbar().is_some() { Ok(()) } else { Err(e) }) {
             note(&e);
         }
-        let _ = std::fs::remove_file(file);
+        if !replaced(&file, &text) {
+            let _ = std::fs::remove_file(file);
+        }
     }
 
     /// Windows' Restart Manager, which knows how to close Explorer and bring it back.
@@ -894,6 +905,21 @@ mod os {
             assert_eq!(came(), 1);
             drop(h);
 
+            // The same, but it takes its time to close.
+            let h = Host::new("close-late", &[]);
+            expect("new-late");
+            let late = |pid| {
+                std::thread::spawn(move || {
+                    std::thread::sleep(BY_ITSELF * 2);
+                    restart::close_and_start(pid)
+                });
+                Err(351)
+            };
+            assert!(restart_with(late).unwrap_err().contains("error 351"));
+            assert!(!noted() && explorer() != Some(h.0.id()) && shell::taskbar().is_some(), "watched to the end");
+            assert_eq!(came(), 1);
+            drop(h);
+
             // An error, and nothing has happened.
             let mut h = Host::new("stays", &[]);
             expect("never");
@@ -960,6 +986,29 @@ mod os {
             guard.join().unwrap();
             assert!(shell::taskbar().is_some() && !file.exists());
             assert_eq!(std::mem::take(&mut *lock(&shell::CAME)).len(), 1);
+            drop(h);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+
+        #[test]
+        fn the_guard_leaves_the_restart_of_the_next_ace_rig_alone() {
+            let _alone = lock(&super::super::ALONE);
+            let dir = afresh();
+            std::fs::create_dir_all(&dir).unwrap();
+            let h = Host::new("two-rigs", &[]);
+            let pid = explorer().unwrap();
+            let born = guard::started(pid).unwrap();
+            let (rig, file) = (4_000_000_001u32, dir.join(RESTARTING));
+            std::fs::write(&file, format!("{rig} {pid} {born}")).unwrap();
+            let guard = std::thread::spawn(move || finish_restart(rig));
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(!guard.is_finished());
+            let next = format!("{} {pid} {born}", rig + 1);
+            std::fs::write(&file, &next).unwrap();
+            let begun = Instant::now();
+            guard.join().unwrap();
+            assert_eq!(std::fs::read_to_string(&file).ok(), Some(next), "not the guard's to remove");
+            assert!(begun.elapsed() < BY_ITSELF, "it stops waiting: {:?}", begun.elapsed());
             drop(h);
             let _ = std::fs::remove_dir_all(dir);
         }

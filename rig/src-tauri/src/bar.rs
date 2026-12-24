@@ -596,9 +596,9 @@ pub fn hide_wanted(app: &AppHandle) -> bool {
 struct Raised<'a>(&'a AtomicBool);
 
 impl Raised<'_> {
-    fn new(flag: &AtomicBool) -> Raised<'_> {
-        flag.store(true, Ordering::SeqCst);
-        Raised(flag)
+    /// None when somebody else has raised it. Only theirs takes it down then.
+    fn new(flag: &AtomicBool) -> Option<Raised<'_>> {
+        (!flag.swap(true, Ordering::SeqCst)).then(|| Raised(flag))
     }
 }
 
@@ -612,7 +612,7 @@ impl Drop for Raised<'_> {
 fn restart_explorer(app: &AppHandle) -> Result<BarState, String> {
     let done = {
         // Cleared only after the lock is free, for `turn`.
-        let _busy = Raised::new(&RESTARTING);
+        let _busy = Raised::new(&RESTARTING).ok_or("Explorer is already being restarted.")?;
         let _one = APPLYING.lock().unwrap_or_else(|e| e.into_inner());
         if QUITTING.load(Ordering::SeqCst) {
             return Err("Ace Rig is closing.".into());
@@ -1056,6 +1056,20 @@ mod tests {
         assert_eq!(dragged(&b, Edge::Left, 2), Some(32));
     }
 
+    #[test]
+    fn a_second_restart_is_refused_and_leaves_the_first_alone() {
+        let flag = AtomicBool::new(false);
+        let first = Raised::new(&flag);
+        assert!(first.is_some());
+        for _ in 0..2 {
+            assert!(Raised::new(&flag).is_none());
+            assert!(flag.load(Ordering::SeqCst), "the first still runs");
+        }
+        drop(first);
+        assert!(!flag.load(Ordering::SeqCst));
+        assert!(Raised::new(&flag).is_some(), "and later there can be another");
+    }
+
     #[cfg(windows)]
     #[test]
     fn quitting_waits_for_a_restart_of_explorer() {
@@ -1067,7 +1081,7 @@ mod tests {
         *hook::shell::NEXT.lock().unwrap() = Some("quit-new");
         let (ready, go) = mpsc::channel();
         let work = std::thread::spawn(move || {
-            let _busy = Raised::new(&BUSY);
+            let _busy = Raised::new(&BUSY).unwrap();
             let _one = ONE.lock().unwrap();
             ready.send(()).unwrap();
             hook::restart_explorer()
