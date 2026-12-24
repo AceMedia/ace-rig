@@ -308,16 +308,18 @@ const Keep = (() => {
   function show(p) {
     if (!p) return hide();
     until = Date.now() + p.seconds_left * 1000;
-    const name = p.id + p.label;
+    // No time left and still here: the driver has not taken the earlier value back.
+    const stuck = p.seconds_left === 0;
+    const name = p.id + p.label + stuck;
     if (bar && id === name) return;
     hide();
     id = name; back = document.activeElement; total = Math.max(15, p.seconds_left);
     const undo = () => answer(API.gpuUndo, 'Put back as it was');
     const undoKey = key('Put it back', undo, 'btn-ghost'), secs = el('b', { class: 'secs', 'aria-hidden': 'true' }), fill = el('i'), says = el('span', { class: 'sr', role: 'status' });
-    bar = el('div', { class: 'keep', role: 'alertdialog', 'aria-label': 'Keep this change?', 'aria-describedby': 'keep-what', onkeydown: (e) => { if (e.key === 'Escape') undo(); } },
+    bar = el('div', { class: 'keep', role: 'alertdialog', 'aria-label': stuck ? 'Not put back yet' : 'Keep this change?', 'aria-describedby': 'keep-what', onkeydown: (e) => { if (e.key === 'Escape') undo(); } },
       secs,
-      el('div', { class: 'keep-text' }, el('b', {}, 'Keep this change?'), el('span', { id: 'keep-what' }, p.label + '. It goes back by itself if you do nothing.')),
-      cassette(undoKey, key('Keep it', () => answer(API.gpuKeep, 'Kept'))),
+      el('div', { class: 'keep-text' }, el('b', {}, stuck ? 'Not put back yet' : 'Keep this change?'), el('span', { id: 'keep-what' }, p.label + (stuck ? '. Ace Rig keeps trying.' : '. It goes back by itself if you do nothing.'))),
+      cassette(undoKey, stuck ? key('Stop trying', () => answer(API.gpuKeep, 'Left as it is')) : key('Keep it', () => answer(API.gpuKeep, 'Kept'))),
       el('span', { class: 'keep-time', 'aria-hidden': 'true' }, fill), says);
     document.body.append(bar);
     const step = () => {
