@@ -12,6 +12,7 @@ mod reg;
 mod startup;
 mod switches;
 mod taskbar;
+mod tweaks;
 mod update;
 mod wallpaper;
 mod win;
@@ -1534,7 +1535,11 @@ pub fn run() {
             bar::taskbar_reset,
             bar::open_task_manager,
             startup::startup_list,
-            startup::startup_set
+            startup::startup_set,
+            tweaks::tweaks_board,
+            tweaks::tweaks_set,
+            tweaks::tweaks_undo,
+            tweaks::tweaks_changed
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
