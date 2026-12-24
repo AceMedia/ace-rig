@@ -774,6 +774,12 @@ mod os {
         unsafe { SetWindowPos(w, null_mut(), 0, 0, 0, 0, flags) };
     }
 
+    /// Hides a taskbar at the given place, in one step so it is never seen there. Like `show`,
+    /// without asking Explorer: told by ShowWindow, it was seen taking its strip back twice.
+    fn hide_at(w: HWND, r: Rect) {
+        move_to(w, r, null_mut(), SWP_NOZORDER | SWP_HIDEWINDOW);
+    }
+
     /// Explorer drops its taskbar behind windows that cover the whole monitor, and maximised
     /// ones now do.
     fn raise(bar: &Bar) {
@@ -951,7 +957,7 @@ mod os {
                         show(w);
                         raise(bar);
                     } else {
-                        unsafe { ShowWindowAsync(w, SW_HIDE) };
+                        hide_at(w, bar.home);
                     }
                     return;
                 }
@@ -996,8 +1002,7 @@ mod os {
             self.done = (self.done + if want { part } else { -part }).clamp(0.0, 1.0);
 
             if self.done <= 0.0 && !want {
-                unsafe { ShowWindowAsync(w, SW_HIDE) };
-                move_to(w, home, null_mut(), SWP_NOZORDER);
+                hide_at(w, home);
                 (s.asked, s.at, s.leaving) = (home, now, true);
                 return;
             }
@@ -1035,6 +1040,8 @@ mod os {
         pointer: (i32, i32),
         /// Nothing shows, slides or waits, so a glance at the pointer is enough.
         resting: bool,
+        /// Explorer may take its strip back until about then, so there is no resting yet.
+        settled_at: u64,
         front: isize,
         win_key_at: Option<u64>,
         /// The taskbar has the keyboard (Win+T, Win+B): where the pointer was then.
@@ -1142,19 +1149,20 @@ mod os {
                 // goes. Explorer takes the strip back now and then: after a display change, a
                 // move to another edge, or a restart.
                 let work = monitors.iter().find(|m| m.rect == screen).map_or(bar.monitor.work, |m| m.work);
-                let mut area = claim(work, bar.edge, screen);
+                let area = claim(work, bar.edge, screen);
+                let mut ours = true;
                 if area != work {
-                    // Explorer may insist on its strip. Then it keeps it for a while: windows
-                    // that change their size all the time are worse than a strip.
+                    // Explorer may insist on its strip. Then it keeps it for a while, and the
+                    // windows are left as they are instead of changing size with it.
                     if track.claiming.again(now) {
                         desk.set_work(area);
                         claimed = true;
                     } else {
-                        area = work;
+                        ours = false;
                     }
                 }
                 // A running full-screen game is not disturbed; the next look comes after it.
-                if !full {
+                if !full && ours {
                     areas.push((screen, bar.edge, area));
                 }
             }
@@ -1164,7 +1172,10 @@ mod os {
                 self.fit_at = now + if claimed { FIT_MS / 3 } else { FIT_MS };
             }
             let sliding = self.tracks.values().any(|t| t.slide.is_some());
-            self.resting = !sliding && bars.iter().all(|b| !b.visible) && self.tracks.values().all(|t| t.reveal.touched.is_none());
+            if sliding {
+                self.settled_at = now + 600;
+            }
+            self.resting = !sliding && now >= self.settled_at && bars.iter().all(|b| !b.visible) && self.tracks.values().all(|t| t.reveal.touched.is_none());
             match (sliding, self.resting) {
                 (true, _) => Pace::Frame,
                 (_, false) => Pace::Quick,
