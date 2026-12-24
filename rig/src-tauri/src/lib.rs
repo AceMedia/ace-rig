@@ -5,6 +5,7 @@ mod icons;
 mod live;
 mod perf;
 mod switches;
+mod taskbar;
 mod win;
 mod wsl;
 
@@ -401,8 +402,16 @@ fn get_switches() -> switches::Board {
 
 /// Flips one switch and returns the board as Windows now reports it.
 #[tauri::command]
-async fn set_switch(id: String, on: bool) -> Result<switches::Board, String> {
+async fn set_switch(app: AppHandle, id: String, on: bool) -> Result<switches::Board, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        if id == "taskbar_hide" {
+            // The taskbar stays on screen while the tray menu is open.
+            taskbar::set_hidden(on, move || app.get_webview_window("popup").and_then(|w| w.is_visible().ok()).unwrap_or(false));
+            if !on {
+                taskbar::restore();
+            }
+            return Ok(switches::board());
+        }
         switches::set(&id, on)?;
         Ok(switches::board())
     })
@@ -1353,6 +1362,7 @@ fn sampler(app: AppHandle) {
 pub fn run() {
     let settings = load_settings();
     let (show_cpu, show_mem) = (settings.show_cpu_icon, settings.show_mem_icon);
+    taskbar::recover();
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main(app.clone(), None);
@@ -1464,8 +1474,16 @@ pub fn run() {
             }
             _ => {}
         })
-        .run(tauri::generate_context!())
-        .expect("error while running Ace Rig");
+        .build(tauri::generate_context!())
+        .expect("error while running Ace Rig")
+        .run(|_app, event| {
+            // Never leave the taskbar hidden behind us.
+            if let tauri::RunEvent::Exit = event {
+                if taskbar::hidden() {
+                    taskbar::restore();
+                }
+            }
+        });
 }
 
 #[cfg(test)]
