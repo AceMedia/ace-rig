@@ -7,6 +7,9 @@ let built = '';
 let note = null;
 // Which section of the tray menu is showing; kept while the app runs.
 let menuTab = 'limits';
+// The quick switches as Windows last reported them; read again each time the tab opens.
+let board = null;
+async function loadBoard() { try { board = await invoke('get_switches'); } catch { board = null; } built = ''; build(); }
 
 const kv = (v, k) => el('div', { class: 'kv' }, el('b', {}, v), el('span', {}, k));
 const item = (label, onclick, hint, disabled) => el('button', { type: 'button', onclick, disabled: !!disabled }, el('span', {}, label), hint ? el('small', {}, hint) : null);
@@ -66,20 +69,22 @@ function build() {
   if (!s) return;
   if (mode === 'menu') {
     const shown = ['cpu', 'mem', 'gpu'].filter((k) => !METRICS[k].seen || METRICS[k].seen(s));
-    const sig = 'menu' + menuTab + s.wsl_running + s.limit_mem_gb + s.limit_cpus + shown + JSON.stringify(settings?.presets);
+    const sig = 'menu' + menuTab + JSON.stringify(menuTab === 'switches' ? board : 0) + s.wsl_running + s.limit_mem_gb + s.limit_cpus + shown + JSON.stringify(settings?.presets);
     if (built !== sig) {
       built = sig;
-      const tab = (id, label) => el('button', { type: 'button', role: 'tab', 'aria-selected': String(menuTab === id), tabindex: menuTab === id ? 0 : -1, onclick: () => { menuTab = id; built = ''; build(); $('.pop-tabs [aria-selected=true]', pop)?.focus(); } }, label);
+      const tab = (id, label) => el('button', { type: 'button', role: 'tab', 'aria-selected': String(menuTab === id), tabindex: menuTab === id ? 0 : -1, onclick: () => { menuTab = id; if (id === 'switches') loadBoard(); built = ''; build(); $('.pop-tabs [aria-selected=true]', pop)?.focus(); } }, label);
       const body = menuTab === 'charts'
         ? el('div', { class: 'pop-charts', role: 'tabpanel' },
           ...shown.map((k) => el('section', {},
             el('div', { class: 'chart-head' }, el('span', { class: 'pixel muted' }, METRICS[k].title), el('b', { id: 'pc-big-' + k }), el('small', { class: 'muted', id: 'pc-sub-' + k })),
             el('canvas', { id: 'pc-' + k, 'aria-label': METRICS[k].title + ' history' }))),
           el('div', { class: 'legend' }, el('span', {}, el('i', { class: 'w' }), 'WSL'), el('span', {}, el('i', {}), 'Whole PC')))
-        : el('div', { role: 'tabpanel' }, limitsPanel(s));
+        : menuTab === 'switches'
+          ? el('div', { class: 'ace-controls pop-switches', role: 'tabpanel' }, board ? switchRows(board, (b) => { board = b; built = ''; build(); }, true) : el('p', { class: 'muted' }, 'Reading Windows settings...'))
+          : el('div', { role: 'tabpanel' }, limitsPanel(s));
       pop.replaceChildren(
         el('header', {}, wordmark(), el('span', { class: 'muted', id: 'p-state' })),
-        el('div', { class: 'pop-tabs', role: 'tablist', 'aria-label': 'Tray menu sections' }, tab('limits', 'Limits'), tab('charts', 'Charts')),
+        el('div', { class: 'pop-tabs', role: 'tablist', 'aria-label': 'Tray menu sections' }, tab('limits', 'Limits'), tab('charts', 'Charts'), tab('switches', 'Switches')),
         body,
         el('div', { class: 'menu', role: 'menu' },
           el('hr'),
@@ -158,7 +163,7 @@ function build() {
 // app's own theme.
 async function matchTaskbar() {
   const root = document.documentElement;
-  if (mode === 'game') { root.style.removeProperty('--taskbar'); document.body.classList.remove('on-accent'); applyTheme(settings.theme); return; }
+  if (mode === 'game' || settings?.match_taskbar === false) { root.style.removeProperty('--taskbar'); document.body.classList.remove('on-accent'); applyTheme(settings.theme); return; }
   let look = null;
   try { look = await invoke('taskbar_look'); } catch { /* keep the app theme */ }
   if (!look) { applyTheme(settings.theme); return; }
@@ -172,7 +177,7 @@ async function matchTaskbar() {
   applyTheme(settings.theme);
   mode = await invoke('popup_mode');
   // --popup charts opens the menu on its Charts section.
-  if (mode === 'charts') { menuTab = 'charts'; mode = 'menu'; }
+  if (mode === 'charts' || mode === 'switches') { menuTab = mode; mode = 'menu'; if (menuTab === 'switches') loadBoard(); }
   if (mode === 'game') note = await invoke('get_game_note');
   await matchTaskbar();
   snap = await invoke('get_snapshot');
@@ -180,7 +185,7 @@ async function matchTaskbar() {
   build();
   listen('snapshot', (e) => { snap = e.payload; pushSnap(snap); build(); });
   listen('settings', async (e) => { settings = e.payload; await matchTaskbar(); built = ''; build(); });
-  listen('popup-mode', async (e) => { if (e.payload === 'charts') menuTab = 'charts'; mode = METRICS[e.payload] || e.payload === 'game' ? e.payload : 'menu'; if (mode === 'game') note = await invoke('get_game_note'); await matchTaskbar(); built = ''; build(); if (mode === 'game') return; const f = $('.menu button, .btn', pop); if (f) f.focus(); });
+  listen('popup-mode', async (e) => { if (e.payload === 'charts' || e.payload === 'switches') menuTab = e.payload; if (menuTab === 'switches') loadBoard(); mode = METRICS[e.payload] || e.payload === 'game' ? e.payload : 'menu'; if (mode === 'game') note = await invoke('get_game_note'); await matchTaskbar(); built = ''; build(); if (mode === 'game') return; const f = $('.menu button, .btn', pop); if (f) f.focus(); });
   // Tell the core when the pointer is over the menu, so a hover-opened menu stays while in use.
   document.documentElement.addEventListener('mouseenter', () => invoke('popup_hover', { over: true }));
   document.documentElement.addEventListener('mouseleave', () => invoke('popup_hover', { over: false }));
@@ -189,7 +194,7 @@ async function matchTaskbar() {
   addEventListener('keydown', (e) => {
     if (e.key === 'Escape') { if (mode === 'game') invoke('game_choice', { choice: 'leave' }); else invoke('hide_popup'); }
     if (mode === 'game' && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { const items = $$('.menu button', pop); const i = items.indexOf(document.activeElement); items[(i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus(); e.preventDefault(); }
-    if (mode === 'menu' && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && document.activeElement?.getAttribute('role') === 'tab') { menuTab = menuTab === 'limits' ? 'charts' : 'limits'; built = ''; build(); $('.pop-tabs [aria-selected=true]', pop)?.focus(); e.preventDefault(); }
+    if (mode === 'menu' && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && document.activeElement?.getAttribute('role') === 'tab') { { const order = ['limits', 'charts', 'switches']; menuTab = order[(order.indexOf(menuTab) + (e.key === 'ArrowRight' ? 1 : -1) + order.length) % order.length]; if (menuTab === 'switches') loadBoard(); } built = ''; build(); $('.pop-tabs [aria-selected=true]', pop)?.focus(); e.preventDefault(); }
     if (mode === 'menu' && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
       const items = $$('.menu button:not([disabled])', pop);
       const i = items.indexOf(document.activeElement);

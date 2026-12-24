@@ -40,6 +40,28 @@ function applyTheme(theme) {
 }
 const cssVar = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 
+// Quick switches, shared by the main window's page and the tray menu's tab. `onBoard` gets
+// the fresh board after every change. `compact` leaves out the help text.
+function switchRows(board, onBoard, compact) {
+  const groups = [];
+  for (const g of [...board.switches, ...board.links].map((x) => x.group)) if (!groups.includes(g)) groups.push(g);
+  return groups.map((g) => {
+    const toggles = board.switches.filter((s) => s.group === g).map((s) => {
+      const input = el('input', { type: 'checkbox', 'data-ace': 'switch', role: 'switch', 'aria-label': s.label });
+      input.checked = s.on;
+      input.onchange = async () => {
+        input.disabled = true;
+        try { onBoard(await invoke('set_switch', { id: s.id, on: input.checked })); }
+        catch (e) { input.checked = !input.checked; input.disabled = false; toast(e, true); }
+      };
+      return el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, s.label), compact ? null : el('div', { class: 'help' }, s.help)), el('label', {}, input));
+    });
+    const links = board.links.filter((l) => l.group === g).map((l) =>
+      el('button', { type: 'button', class: 'settings-link', title: 'Opens this page in Windows Settings', onclick: () => invoke('open_settings', { id: l.id }).catch((e) => toast(e, true)) }, el('span', {}, l.label), el('small', {}, 'Settings')));
+    return el('section', { class: 'switch-group' }, el('h2', { class: 'group' }, g), el('div', { class: compact ? 'switch-list' : 'card switch-list' }, toggles, links.length ? el('div', { class: 'settings-links' }, links) : null));
+  });
+}
+
 // History of snapshots, newest last.
 const HISTORY = 120;
 const history = [];

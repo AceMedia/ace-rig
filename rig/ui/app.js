@@ -93,6 +93,15 @@ const pages = {
     try { const plans = await invoke('get_power_plans'); if (tab === 'power') show(plans); } catch (e) { body.replaceChildren(el('p', { class: 'muted' }, String(e))); }
   },
 
+  async switches() {
+    const body = el('div', {}, el('div', { class: 'card' }, el('p', { class: 'muted' }, 'Reading Windows settings...')));
+    page.replaceChildren(
+      el('header', {}, el('div', {}, el('h1', {}, 'Quick switches'), el('p', {}, 'The Windows settings you flip most, in one place. Each switch shows what Windows has now; the Settings keys open the page for things Windows only lets you change there.'))),
+      body);
+    const show = (board) => { if (tab === 'switches') body.replaceChildren(...switchRows(board, show, false)); };
+    try { show(await invoke('get_switches')); } catch (e) { body.replaceChildren(el('p', { class: 'muted' }, String(e))); }
+  },
+
   distros() {
     page.replaceChildren(
       el('header', {}, el('div', {}, el('h1', {}, 'Distros'), el('p', {}, 'Every Linux distribution registered with WSL on this PC.'))),
@@ -285,6 +294,8 @@ const pages = {
       el('div', { class: 'card' },
         sw('close_to_tray', 'Close button keeps Ace Rig in the tray', 'Off: the close button quits Ace Rig.'),
         sw('confirm_shutdown', 'Ask before shutting WSL down', 'Shows what is running first.'),
+        sw('hover_open', 'Open the tray menu on hover', 'Resting the pointer on a tray icon opens the menu. Off: it opens on a click only.'),
+        sw('match_taskbar', 'Tray menu matches the taskbar', 'The tray menu takes the taskbar\'s colour. Off: it uses the Ace Rig theme.'),
         sw('run_hooks', 'Run Ace WSL hooks', 'Stop the keep-alive programs and run the after-restore commands set up for the original Ace WSL script.')));
   },
 

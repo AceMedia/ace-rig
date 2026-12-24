@@ -264,3 +264,18 @@ body.glitching .wordmark .g-m { animation: gl-m .9s steps(1) infinite; }
 body.popup { background: var(--taskbar, var(--bg)); }
 body.popup .frame { border-color: color-mix(in srgb, var(--ink) 14%, transparent); }
 body.popup.on-accent { --muted: color-mix(in srgb, var(--ink) 72%, transparent); --hairline: color-mix(in srgb, var(--ink) 22%, transparent); }
+/* Quick switches. */
+.switch-group + .switch-group { margin-top: 4px; }
+.settings-links { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 10px; }
+.settings-link { all: unset; display: inline-flex; align-items: baseline; gap: 8px; padding: 7px 11px; cursor: pointer; font-weight: 600; background: var(--bg-3); border: 1px solid var(--hairline); }
+.settings-link:hover, .settings-link:focus-visible { box-shadow: inset 0 -2px 0 var(--accent); }
+.settings-link small { color: var(--muted); font-weight: 400; font-size: 12px; }
+.pop-switches { padding: 0 10px; display: flex; flex-direction: column; gap: 2px; max-height: 318px; overflow-y: auto; }
+.pop-switches .field label { font-size: 10.5px; }
+.pop-switches .field { display: flex; align-items: center; justify-content: space-between; }
+.pop-switches h2.group { margin: 6px 0 2px; font-size: 9px; }
+.pop-switches .field { padding: 3px 0; border: 0; min-height: 0; }
+.pop-switches .field .name { font-size: 14px; }
+.pop-switches .settings-links { gap: 5px; padding-top: 4px; }
+.pop-switches .settings-link { padding: 4px 8px; font-size: 12.5px; background: color-mix(in srgb, var(--ink) 9%, transparent); }
+.pop-switches .settings-link small { display: none; }
