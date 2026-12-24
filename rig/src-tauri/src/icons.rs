@@ -176,9 +176,42 @@ pub fn chart(hist: &[(f32, f32)], accent: [u8; 3]) -> Vec<u8> {
     b
 }
 
+/// `#rrggbb` (or `rrggbb`) as a colour.
+pub fn parse_hex(s: &str) -> Option<[u8; 3]> {
+    let h = s.trim().trim_start_matches('#');
+    if h.len() != 6 || !h.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let p = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok();
+    Some([p(0)?, p(2)?, p(4)?])
+}
+
+/// Recolour a mark: every pixel takes the colour, keeping its own light and shade.
+pub fn tint(rgba: &mut [u8], rgb: [u8; 3]) {
+    for px in rgba.chunks_exact_mut(4) {
+        if px[3] == 0 {
+            continue;
+        }
+        let lum = (0.30 * px[0] as f32 + 0.59 * px[1] as f32 + 0.11 * px[2] as f32) / 255.0;
+        let k = 0.5 + 0.5 * lum;
+        for c in 0..3 {
+            px[c] = (rgb[c] as f32 * k).round().min(255.0) as u8;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tint_recolours_and_keeps_alpha() {
+        assert_eq!(parse_hex("#ff4fd8"), Some([0xff, 0x4f, 0xd8]));
+        assert_eq!(parse_hex("pink"), None);
+        let mut px = vec![255, 255, 255, 200, 0, 0, 0, 0];
+        tint(&mut px, [10, 200, 30]);
+        assert_eq!(px, vec![10, 200, 30, 200, 0, 0, 0, 0]);
+    }
 
     /// With ACE_RIG_DUMP set, writes a raw RGBA strip (clean, stopped, five glitch frames,
     /// one chart) there so the tray artwork can be looked at.

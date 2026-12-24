@@ -173,11 +173,16 @@ body.glitching .wordmark .g-m { animation: gl-m .9s steps(1) infinite; }
 :is(.demo-cassette, .ace-cassette) > .cassette-aperture > .btn:focus-visible { outline: none !important; }
 input:focus-visible, select:focus-visible { outline: none; border-color: var(--accent); }
 
-/* Window keys: the gap between keys equals the rim around them. */
-.titlebar .winbtns { --cassette-rim: 3px; }
-.titlebar .winbtns > .cassette-aperture { gap: 3px; padding-inline: 0; }
-.ace-cassette > .cassette-aperture { gap: 4px; }
-.titlebar .winbtns.ace-cassette > .cassette-aperture { gap: 3px; }
+/* Window keys and glyphs, as in the Ace Controls app kit (ace-app.css 2026.12.24):
+   a reduced-depth cassette whose keys sit one rim width apart. */
+.titlebar .winbtns > .cassette-aperture { gap: var(--cassette-rim); }
+.titlebar .winbtns .btn { min-width: 0; width: auto; padding-inline: 12px; }
+.ace-cassette.ace-tight > .cassette-aperture { gap: var(--cassette-rim); }
+.ace-glyph { display: inline-block; flex: none; width: 14px; height: 14px; background: currentColor; -webkit-mask: var(--ace-glyph) center / contain no-repeat; mask: var(--ace-glyph) center / contain no-repeat; image-rendering: pixelated; }
+.ace-glyph[data-glyph="close"] { --ace-glyph: url(vendor/ace-controls/glyphs/close.svg); }
+.ace-glyph[data-glyph="minimize"] { --ace-glyph: url(vendor/ace-controls/glyphs/minimize.svg); }
+.ace-glyph[data-glyph="maximize"] { --ace-glyph: url(vendor/ace-controls/glyphs/maximize.svg); }
+.ace-glyph[data-glyph="restore"] { --ace-glyph: url(vendor/ace-controls/glyphs/restore.svg); }
 
 /* Sidebar sections, Specs and Power. */
 .nav { overflow-y: auto; }

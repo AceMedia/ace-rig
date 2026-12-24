@@ -200,6 +200,8 @@ const pages = {
         sel('theme', 'Theme', 'Follow Windows, or always dark or light.', [['system', 'Follow Windows'], ['dark', 'Dark'], ['light', 'Light']])),
       el('h2', { class: 'group' }, 'Tray'),
       el('div', { class: 'card' },
+        sel('tray_icon', 'Tray mark', 'Which Ace mark sits in the tray. Changes at once.', [['spliced', 'Spliced A (Ace Pixel and Host)'], ['combined', 'Combined glitch A'], ['acemedia', 'Ace Media A'], ['host', 'AceMedia Host pixel A']]),
+        sel('tray_tint', 'Tray mark colour', 'Keep the mark\'s own colours or recolour it.', [['', 'Its own colours'], ['#eeeef0', 'White'], ['#ff4fd8', 'Pink'], ['#f39510', 'Orange'], ['#3a86ff', 'Blue'], ['#4ade80', 'Green'], ['#ffc23d', 'Gold']]),
         sw('show_cpu_icon', 'CPU chart icon', 'A tray icon charting WSL\'s share of the PC\'s processor. Click it for detail.'),
         sw('show_mem_icon', 'Memory chart icon', 'A tray icon charting WSL\'s share of the PC\'s memory. Click it for detail.'),
         sw('glitch', 'Glitch when WSL is busy', 'The tray glyph glitches while WSL starts, stops or works hard.'),

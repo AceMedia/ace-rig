@@ -143,6 +143,13 @@ Vendor sensor APIs (temperature, power draw), GPU power limits in profiles, then
 
 Order across the whole plan: Phase W1, then Phase 1 (the WSL release), Phase 2, W2, W3, Phase 3, W4, with Phase 4 (Boot Studio writer) running alongside in its own repository.
 
+### Decisions taken without a poll (24 December 2026)
+
+- **Tray mark:** Options offers four marks (spliced A, combined glitch A, Ace Media A, AceMedia Host pixel A) and a colour, applied live. None is approved as final; each is one PNG in `rig/src-tauri/icons`.
+- **Login start:** the old script keeps the Startup shortcut until Ace Rig can import its settings (issue 9). Ace Rig does not start at login yet, so the two never start together. Ace Rig already refuses a second copy of itself.
+- **Button kit:** Ace Rig keeps its vendored Ace Controls CSS and takes the app kit's window-key rules and pixel glyphs. The full move to the kit's newer Buttons package is issue 5; its script sets cassettes up once at page load, and Ace Rig builds its cassettes later, so that needs care.
+- **Codex review:** not run. No Codex CLI is installed in Windows or WSL.
+
 ## Open items
 
 - Ace Rig accent colour.

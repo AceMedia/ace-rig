@@ -45,6 +45,10 @@ pub struct Settings {
     confirm_shutdown: bool,
     run_hooks: bool,
     presets: Vec<Preset>,
+    /// Which mark the tray shows: spliced, combined, acemedia or host.
+    tray_icon: String,
+    /// #rrggbb to recolour the mark, or empty for its own colours.
+    tray_tint: String,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -59,6 +63,8 @@ impl Default for Settings {
             confirm_shutdown: true,
             run_hooks: true,
             presets: Vec::new(),
+            tray_icon: "spliced".into(),
+            tray_tint: String::new(),
         }
     }
 }
@@ -398,25 +404,34 @@ fn icon(rgba: Vec<u8>) -> Image<'static> {
     Image::new_owned(rgba, icons::SIZE as u32, icons::SIZE as u32)
 }
 
-/// Real artwork wins if supplied: glyph.png beside the exe or in %LOCALAPPDATA%\AceRig.
-fn load_glyph() -> Vec<u8> {
-    const BUILT_IN: &[u8] = include_bytes!("../icons/glyph.png");
-    let mut candidates = vec![data_dir().join("glyph.png")];
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("glyph.png"));
-            candidates.push(dir.join("assets").join("glyph.png"));
+/// The chosen built-in mark, optionally recoloured. A glyph.png in %LOCALAPPDATA%\AceRig or
+/// beside the exe still wins over the built-in "spliced" mark.
+fn load_glyph(name: &str, tint: &str) -> Vec<u8> {
+    let built_in: &[u8] = match name {
+        "combined" => include_bytes!("../icons/glyph-combined.png"),
+        "acemedia" => include_bytes!("../icons/glyph-acemedia.png"),
+        "host" => include_bytes!("../icons/glyph-host.png"),
+        _ => include_bytes!("../icons/glyph.png"),
+    };
+    let mut base = None;
+    if name == "spliced" || name.is_empty() {
+        let mut candidates = vec![data_dir().join("glyph.png")];
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                candidates.push(dir.join("glyph.png"));
+                candidates.push(dir.join("assets").join("glyph.png"));
+            }
         }
+        base = candidates.iter().find_map(|p| Image::from_path(p).ok()).map(|img| icons::fit(img.rgba(), img.width() as usize, img.height() as usize));
     }
-    for p in candidates {
-        if let Ok(img) = Image::from_path(&p) {
-            return icons::fit(img.rgba(), img.width() as usize, img.height() as usize);
-        }
-    }
-    match Image::from_bytes(BUILT_IN) {
+    let mut base = base.unwrap_or_else(|| match Image::from_bytes(built_in) {
         Ok(img) => icons::fit(img.rgba(), img.width() as usize, img.height() as usize),
         Err(_) => icons::standin(ACCENT),
+    });
+    if let Some(rgb) = icons::parse_hex(tint) {
+        icons::tint(&mut base, rgb);
     }
+    base
 }
 
 fn show_popup(app: &AppHandle, mode: &str, at: PhysicalPosition<f64>) {
@@ -470,7 +485,8 @@ fn build_tray(app: &AppHandle, id: &'static str, tip: &str, rgba: Vec<u8>) -> ta
 // ---------- sampler ----------
 
 fn sampler(app: AppHandle) {
-    let glyph_base = load_glyph();
+    let mut glyph_key = (String::new(), String::from("?"));
+    let mut glyph_base = Vec::new();
     let mut sys = System::new();
     let mut nets = Networks::new_with_refreshed_list();
     let mut disks = Disks::new_with_refreshed_list();
@@ -621,6 +637,11 @@ fn sampler(app: AppHandle) {
             }
         }
 
+        if glyph_key.0 != settings.tray_icon || glyph_key.1 != settings.tray_tint {
+            glyph_key = (settings.tray_icon.clone(), settings.tray_tint.clone());
+            glyph_base = load_glyph(&glyph_key.0, &glyph_key.1);
+            last_glyph = (false, false, u32::MAX);
+        }
         let glitching = active && settings.glitch;
         if glitching {
             frame = frame.wrapping_add(1);
@@ -678,7 +699,7 @@ pub fn run() {
             let blank = icons::chart(&[], ACCENT);
             build_tray(&handle, "mem", "Memory", blank.clone())?;
             build_tray(&handle, "cpu", "CPU", blank)?;
-            build_tray(&handle, "rig", "Ace Rig", icons::glyph(&load_glyph(), 0, false, false))?;
+            build_tray(&handle, "rig", "Ace Rig", icons::glyph(&load_glyph("spliced", ""), 0, false, false))?;
             if let Some(t) = handle.tray_by_id("cpu") {
                 let _ = t.set_visible(show_cpu);
             }
