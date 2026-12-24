@@ -10,7 +10,7 @@ use std::sync::{mpsc, OnceLock};
 use std::time::{Duration, Instant};
 use taskbar_hook::control::{Event, Options, Refusal, Session, Target};
 use taskbar_hook::geom::Rect;
-use taskbar_hook::proto::{stop_event, wide, Config, Messages};
+use taskbar_hook::proto::{open_of, stop_event, wide, Block, Config, Messages};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::Threading::SetEvent;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -23,7 +23,7 @@ fn dll() -> PathBuf {
     BUILT
         .get_or_init(|| {
             let mut c = Command::new(env!("CARGO"));
-            c.args(["build", "-q", "-j", "5", "-p", "ace-taskbar-hook"]).current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/.."));
+            c.args(["build", "-q", "-j", "4", "-p", "ace-taskbar-hook"]).current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/.."));
             if !cfg!(debug_assertions) {
                 c.arg("--release");
             }
@@ -82,7 +82,7 @@ impl Host {
         Target::StandIn { class: self.class.clone(), pid: self.child.id(), screen: SCREEN }
     }
     fn options(&self) -> Options {
-        Options { dir: self.dir.clone(), dll: dll(), healthy: Duration::from_millis(400), hang: Duration::from_secs(20) }
+        Options { dir: self.dir.clone(), dll: dll(), healthy: Duration::from_millis(400), hang: Duration::from_secs(20), after: Duration::from_millis(700) }
     }
     fn load(&self, config: Config) -> (Session, mpsc::Receiver<Event>) {
         let (tx, rx) = mpsc::channel();
@@ -157,8 +157,11 @@ fn loads_changes_and_puts_everything_back() {
     s.apply(thick(100)).unwrap();
     h.until("wider", |h| h.rect() == WIDE);
     s.stop().unwrap();
+    assert!(h.has_file("attempt"), "watched a little longer");
     assert_eq!(h.rect(), NATIVE);
-    assert_eq!((h.ask("hooked"), h.ask("loaded")), ("false".into(), "false".into()));
+    h.until("out", |h| (h.ask("hooked"), h.ask("loaded")) == ("false".into(), "false".into()));
+    h.until("the watch ends", |h| !h.has_file("attempt"));
+    assert!(!h.has_file("tripped"));
     let (s, _rx) = h.load(thick(100));
     h.until("wider again", |h| h.rect() == WIDE);
     s.stop().unwrap();
@@ -182,6 +185,56 @@ fn dying_during_the_load_trips_the_guard() {
     let opt = Options { dir: h.dir.clone(), ..again.options() };
     assert!(matches!(Session::start(&again.target(), &opt, thick(100), |_| {}), Err(Refusal::Tripped(_))), "it stays off");
     assert_eq!(again.ask("loaded"), "false");
+}
+
+#[test]
+fn a_slow_death_or_a_hang_during_the_load_trips_the_guard() {
+    for how in ["--die-slowly", "--hang-on-attach"] {
+        let h = Host::new("right", &[how]);
+        let begun = Instant::now();
+        let Err(Refusal::Tripped(why)) = Session::start(&h.target(), &h.options(), thick(100), |_| {}) else { panic!("{how}") };
+        assert!(why.contains("stopped responding") && begun.elapsed() < Duration::from_secs(6), "{how}: {why}");
+        assert!(h.has_file("tripped"), "{how}");
+        // Ace Rig starts again, and finds a healthy taskbar.
+        let mut next = Host::new("right", &[]);
+        let opt = Options { dir: h.dir.clone(), ..next.options() };
+        assert!(matches!(Session::start(&next.target(), &opt, thick(100), |_| {}), Err(Refusal::Tripped(_))), "{how}: it stays off");
+        assert_eq!(next.ask("loaded"), "false");
+    }
+}
+
+#[test]
+fn a_load_that_was_given_up_does_not_start_later() {
+    let mut h = Host::new("right", &[]);
+    std::fs::write(h.dir.join("TEST-SLOW-START"), "").unwrap();
+    assert!(matches!(Session::start(&h.target(), &h.options(), thick(100), |_| {}), Err(Refusal::Tripped(_))));
+    // The answer comes once the library has got to its check.
+    assert_eq!((h.ask("hooked"), h.rect()), ("false".into(), NATIVE));
+    h.until("out", |h| h.ask("loaded") == "false");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!((h.ask("hooked"), h.rect()), ("false".into(), NATIVE));
+}
+
+#[test]
+fn a_crash_just_after_leaving_trips_the_guard() {
+    let mut h = Host::new("right", &[]);
+    let (s, rx) = h.load(thick(100));
+    wait_for(&rx, |e| *e == Event::Healthy);
+    assert!(!h.has_file("attempt"));
+    s.stop().unwrap();
+    h.say("exit 1");
+    assert!(matches!(wait_for(&rx, |_| true), Event::Tripped(_)));
+    assert!(h.has_file("tripped"));
+
+    // And during it: the taskbar goes away while it is asked to put everything back.
+    let mut h = Host::new("right", &[]);
+    let (s, rx) = h.load(thick(100));
+    wait_for(&rx, |e| *e == Event::Healthy);
+    h.say("hang 700");
+    h.say("exit 1");
+    let _ = s.stop();
+    assert!(matches!(wait_for(&rx, |_| true), Event::Tripped(_)));
+    assert!(h.has_file("tripped"));
 }
 
 #[test]
@@ -227,18 +280,172 @@ fn kill_switches_work() {
     assert!(matches!(Session::start(&h.target(), &h.options(), thick(100), |_| {}), Err(Refusal::Tripped(_))));
 }
 
+/// Ace Rig as a process of its own, and a view of its load that outlives it.
+struct Rig {
+    child: Child,
+    view: Block,
+}
+
+#[link(name = "ntdll")]
+extern "system" {
+    fn NtSuspendProcess(process: HANDLE) -> i32;
+}
+
+impl Rig {
+    fn new(h: &Host, more: &[&str]) -> Rig {
+        let mut child = Command::new(HOST).arg("owner").arg(&h.class).arg(h.child.id().to_string()).arg(&h.dir).arg(dll()).args(more).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        let number = line.trim().strip_prefix("loaded ").unwrap_or_else(|| panic!("{line}")).parse().unwrap();
+        Rig { child, view: open_of(h.child.id(), number).unwrap() }
+    }
+    fn kill(&mut self) {
+        self.child.kill().unwrap();
+        self.child.wait().unwrap();
+    }
+    fn freeze(&self) {
+        use std::os::windows::io::AsRawHandle;
+        assert_eq!(unsafe { NtSuspendProcess(self.child.as_raw_handle() as HANDLE) }, 0);
+    }
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 #[test]
 fn ace_rig_being_killed_puts_the_bar_back() {
     let mut h = Host::new("right", &[]);
-    let mut rig = Command::new(HOST).arg("owner").arg(&h.class).arg(h.child.id().to_string()).arg(&h.dir).arg(dll()).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
-    let mut line = String::new();
-    BufReader::new(rig.stdout.take().unwrap()).read_line(&mut line).unwrap();
-    assert_eq!(line.trim(), "loaded");
+    let mut rig = Rig::new(&h, &[]);
     h.until("wider", |h| h.rect() == WIDE);
-    rig.kill().unwrap();
-    rig.wait().unwrap();
+    eventually("the work area follows", || rig.view.work() == h.work(100));
+    rig.kill();
     h.until("out", |h| h.ask("loaded") == "false");
     assert_eq!(h.rect(), NATIVE);
+    assert_eq!(rig.view.work(), h.work(48));
+}
+
+#[test]
+fn a_taskbar_that_a_dead_ace_rig_had_hidden_comes_back() {
+    // At rest it is a hidden window in its place; caught sliding, it is off its place.
+    for slid in [None, Some(2520), Some(2560)] {
+        let mut h = Host::new("right", &[]);
+        let mut rig = Rig::new(&h, &[]);
+        eventually("the work area follows", || rig.view.work() == h.work(100));
+        h.ask("correcting 0");
+        match slid {
+            Some(x) => slide(&h, x, SWP_NOSENDCHANGING),
+            None => drop(h.ask("show 0")),
+        }
+        rig.view.set_work(SCREEN);
+        std::thread::sleep(Duration::from_millis(1200));
+        assert_eq!(rig.view.work(), SCREEN);
+        rig.kill();
+        h.until("out", |h| h.ask("loaded") == "false");
+        assert_eq!((h.rect(), h.ask("visible")), (NATIVE, "true".into()), "{slid:?}");
+        assert_eq!(rig.view.work(), h.work(48), "{slid:?}");
+    }
+    // Asked to leave by an Ace Rig that is there, it stays as Ace Rig has it.
+    let mut h = Host::new("right", &[]);
+    let (s, _rx) = h.load(thick(100));
+    h.ask("show 0");
+    s.stop().unwrap();
+    assert_eq!(h.ask("visible"), "false");
+}
+
+/// What Ace Rig's own guard process does may come first. The end is the same.
+#[test]
+fn it_agrees_with_the_guard_that_was_quicker() {
+    let mut h = Host::new("right", &[]);
+    let mut rig = Rig::new(&h, &[]);
+    eventually("the work area follows", || rig.view.work() == h.work(100));
+    h.ask("show 0");
+    rig.view.set_work(SCREEN);
+    // Busy, so that the library cannot act yet.
+    h.say("hang 1500");
+    std::thread::sleep(Duration::from_millis(100));
+    rig.kill();
+    // The guard shows the taskbar and keeps free what it measures now.
+    unsafe { ShowWindowAsync(h.window(), SW_SHOWNA) };
+    rig.view.set_work(h.work(100));
+    assert_eq!(h.read(), "ok");
+    h.until("out", |h| h.ask("loaded") == "false");
+    assert_eq!((h.rect(), h.ask("visible"), rig.view.work()), (NATIVE, "true".into(), h.work(48)));
+}
+
+#[test]
+fn the_kill_switches_need_no_ace_rig() {
+    for file in [true, false] {
+        // Frozen: it neither acts nor ends.
+        let mut h = Host::new("right", &[]);
+        let rig = Rig::new(&h, &[]);
+        h.until("wider", |h| h.rect() == WIDE);
+        rig.freeze();
+        h.ask("show 0");
+        let stop = stop_event(h.child.id()).unwrap();
+        if file {
+            std::fs::write(h.dir.join("OFF"), "").unwrap();
+        } else {
+            unsafe { SetEvent(stop.0) };
+        }
+        h.until("out", |h| h.ask("loaded") == "false");
+        assert_eq!((h.rect(), h.ask("visible")), (NATIVE, "true".into()), "file: {file}");
+
+        // Gone, while the taskbar was busy; then both say the same.
+        let mut h = Host::new("right", &[]);
+        let mut rig = Rig::new(&h, &[]);
+        h.until("wider", |h| h.rect() == WIDE);
+        h.say("hang 1500");
+        rig.kill();
+        let stop = stop_event(h.child.id()).unwrap();
+        if file {
+            std::fs::write(h.dir.join("OFF"), "").unwrap();
+        } else {
+            unsafe { SetEvent(stop.0) };
+        }
+        assert_eq!(h.read(), "ok");
+        h.until("out", |h| h.ask("loaded") == "false");
+        assert_eq!(h.rect(), NATIVE);
+        if file {
+            assert!(matches!(Session::start(&h.target(), &h.options(), thick(100), |_| {}), Err(Refusal::Tripped(_))));
+        }
+    }
+}
+
+#[test]
+fn it_does_not_fight_for_the_work_area_for_ever() {
+    let h = Host::new("right", &[]);
+    let (s, _rx) = h.load(thick(100));
+    let mut taken = 0;
+    let mut quiet_since = Instant::now();
+    let end = Instant::now() + Duration::from_secs(40);
+    while quiet_since.elapsed() < Duration::from_secs(3) {
+        assert!(Instant::now() < end, "still fighting after {taken}");
+        if s.work_area() == h.work(100) {
+            taken += 1;
+            s.set_work_area(h.work(48));
+            quiet_since = Instant::now();
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!((5..=12).contains(&taken), "{taken}");
+    // A change of ours is a new start.
+    s.apply(thick(120)).unwrap();
+    eventually("the work area follows", || s.work_area() == h.work(120));
+    s.stop().unwrap();
+    assert_eq!(place_of(&h), NATIVE);
+}
+
+fn place_of(h: &Host) -> Rect {
+    let r = unsafe {
+        let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        GetWindowRect(h.window(), &mut r);
+        r
+    };
+    Rect::new(r.left - SCREEN.l, r.top - SCREEN.t, r.right - SCREEN.l, r.bottom - SCREEN.t)
 }
 
 #[test]
@@ -540,12 +747,13 @@ const ALL: u32 = CAP_MENU | CAP_ALIGN | CAP_DOCK;
 #[test]
 fn right_click_on_empty_space_only() {
     let mut h = Host::new("right", &["--xaml"]);
-    let (s, rx) = h.load(Config::default());
+    let ours = Config { claim: true, ..Config::default() };
+    let (s, rx) = h.load(ours);
     known(&s, ALL);
-    s.apply(thick(100)).unwrap();
+    s.apply(Config { claim: true, ..thick(100) }).unwrap();
     let width = |h: &mut Host| h.look("Taskbar_TaskbarFrame").0[2];
     h.until("the elements fill a wider bar", |h| width(h) == 100 && h.look("SystemTray_SystemTrayFrame").0[2] == 100);
-    s.apply(Config::default()).unwrap();
+    s.apply(ours).unwrap();
     h.until("and a narrow one again", |h| width(h) == 48 && h.rect() == NATIVE);
     let click = |h: &mut Host, x: i32, y: i32| {
         h.input(WM_POINTERDOWN, RIGHT | 9, x, y);
@@ -562,6 +770,25 @@ fn right_click_on_empty_space_only() {
     h.ask("shift 1");
     assert_eq!(click(&mut h, 2530, 200), None, "with Shift it is Windows' own menu");
     h.ask("shift 0");
+    // The taskbar's own menu is asked for by an event inside XAML, after the click.
+    let contexts = |h: &mut Host, y: i32| {
+        let before: i32 = h.ask("contexts").parse().unwrap();
+        for (m, wp) in [(WM_POINTERDOWN, RIGHT | 9), (WM_POINTERUP, 9)] {
+            h.input(m, wp, 2530, y);
+        }
+        assert_eq!(h.ask("context RootGrid"), "ok");
+        h.ask("contexts").parse::<i32>().unwrap() - before
+    };
+    assert_eq!(contexts(&mut h, 200), 0, "ours: the taskbar is not asked");
+    assert_eq!(contexts(&mut h, 720), 1, "an icon's");
+    h.ask("shift 1");
+    assert_eq!(contexts(&mut h, 200), 1, "with Shift");
+    h.ask("shift 0");
+    s.apply(Config::default()).unwrap();
+    assert_eq!(contexts(&mut h, 200), 1, "only watched");
+    while rx.recv_timeout(Duration::from_millis(300)).is_ok() {}
+    assert_eq!(click(&mut h, 2530, 200), menu(2530, 200), "but still told");
+    s.apply(ours).unwrap();
     // The same for ordinary mouse messages, where it can be seen that they get through.
     let w = h.window();
     let send = |m: u32, y: i32| unsafe { SendMessageW(w, m, 0, point(20, y)) };
@@ -571,12 +798,133 @@ fn right_click_on_empty_space_only() {
     send(WM_RBUTTONDOWN, 720);
     send(WM_RBUTTONUP, 720);
     assert_eq!(h.ask("clicks"), "1");
-    s.apply(Config { menu: false, ..Config::default() }).unwrap();
+    s.apply(Config::default()).unwrap();
     h.ask("rect");
     send(WM_RBUTTONDOWN, 200);
     send(WM_RBUTTONUP, 200);
-    assert_eq!(h.ask("clicks"), "2", "switched off");
+    assert_eq!(h.ask("clicks"), "2", "only watched, so the taskbar gets it too");
+    s.apply(Config { menu: false, ..ours }).unwrap();
+    h.ask("rect");
+    while rx.recv_timeout(Duration::from_millis(300)).is_ok() {}
+    send(WM_RBUTTONDOWN, 200);
+    send(WM_RBUTTONUP, 200);
+    assert_eq!(h.ask("clicks"), "3", "switched off");
+    assert!(rx.recv_timeout(Duration::from_millis(400)).is_err());
     s.stop().unwrap();
+    assert_eq!(h.ask("context RootGrid"), "ok");
+}
+
+const PARTS: [&str; 6] = ["Taskbar_TaskbarFrame", "RootGrid", "TaskbarFrameRepeater", "SystemTray_SystemTrayFrame", "BackgroundFill", "Icon2"];
+
+fn everything(h: &mut Host) -> String {
+    let mut all: Vec<String> = ["rect", "bridge-at", "region", "visible", "moves"].iter().map(|q| h.ask(q)).collect();
+    all.extend(PARTS.iter().map(|p| format!("{:?}", h.look(p))));
+    all.join("; ")
+}
+
+#[test]
+fn with_the_defaults_a_load_changes_nothing() {
+    for edge in ["right", "bottom"] {
+        let mut h = Host::new(edge, &["--xaml"]);
+        // Its XAML window is not where one would expect it.
+        h.ask("odd");
+        std::thread::sleep(Duration::from_millis(300));
+        let before = everything(&mut h);
+        let (s, _rx) = h.load(Config::default());
+        known(&s, ALL);
+        let work = s.work_area();
+        std::thread::sleep(Duration::from_millis(2500));
+        assert_eq!(everything(&mut h), before, "{edge}, loaded");
+        assert_eq!(s.work_area(), work);
+        s.stop().unwrap();
+        assert_eq!(everything(&mut h), before, "{edge}, and gone");
+        // A change of ours puts the odd place back as well.
+        let at = h.ask("bridge-at");
+        let (s, _rx) = h.load(thick(100));
+        h.until("the XAML fills it", |h| h.ask("bridge-at") == if edge == "right" { "0 0 100 1440" } else { "0 0 2560 100" });
+        s.apply(Config::default()).unwrap();
+        h.until("back", |h| h.ask("bridge-at") == at);
+        s.apply(thick(100)).unwrap();
+        h.until("and again", |h| h.ask("bridge-at") != at);
+        s.stop().unwrap();
+        assert_eq!(h.ask("bridge-at"), at, "{edge}");
+    }
+}
+
+#[test]
+fn one_step_that_fails_does_not_keep_the_others_from_it() {
+    let mut h = Host::new("right", &["--xaml"]);
+    let before: Vec<_> = PARTS.iter().map(|p| h.look(p)).collect();
+    let (s, rx) = h.load(Config { dock: true, opacity: Some(40), align: 0, ..thick(80) });
+    known(&s, ALL);
+    h.until("a dock", |h| h.ask("region") != "none" && h.look("BackgroundFill").1 == 0.4);
+    let tick = Messages::register().tick;
+    // Dressing fails once: nothing may stay cut away.
+    unsafe { SendMessageW(h.window(), tick, 0xDEAB, 0) };
+    h.until("a dock again", |h| h.ask("region") != "none");
+    unsafe { SendMessageW(h.window(), tick, 0xDEAC, 0) };
+    s.stop().unwrap();
+    assert_eq!((h.rect(), h.ask("region")), (NATIVE, "none".into()));
+    let mut wrong = 0;
+    std::thread::sleep(Duration::from_millis(300));
+    for (p, was) in PARTS.iter().zip(&before) {
+        wrong += (h.look(p) != *was) as i32;
+    }
+    assert!(wrong <= 2, "only the one property that failed, and what is inside it: {wrong}");
+    assert!(matches!(wait_for(&rx, |e| *e != Event::Healthy), Event::Tripped(_)), "and it is on record");
+    assert!(h.has_file("tripped"));
+}
+
+#[test]
+fn a_failed_dressing_shows_all_of_the_window() {
+    let mut h = Host::new("right", &["--xaml"]);
+    let (s, _rx) = h.load(Config { dock: true, ..thick(80) });
+    known(&s, ALL);
+    h.until("a dock", |h| h.ask("region") != "none");
+    let tick = Messages::register().tick;
+    let mut open = false;
+    for _ in 0..5 {
+        unsafe { SendMessageW(h.window(), tick, 0xDEAB, 0) };
+        open |= h.ask("region") == "none";
+        h.until("a dock again", |h| h.ask("region") != "none");
+    }
+    assert!(open);
+    s.stop().unwrap();
+}
+
+#[test]
+fn a_stuck_search_does_not_hold_up_the_kill_switch() {
+    let mut h = Host::new("right", &["--xaml"]);
+    std::fs::write(h.dir.join("TEST-SLOW-XAML"), "").unwrap();
+    let (s, _rx) = h.load(thick(100));
+    h.until("wider", |h| h.rect() == WIDE);
+    let begun = Instant::now();
+    unsafe { SetEvent(stop_event(h.child.id()).unwrap().0) };
+    h.until("back", |h| h.rect() == NATIVE && h.ask("hooked") == "false");
+    assert!(begun.elapsed() < Duration::from_secs(2), "{:?}", begun.elapsed());
+    std::thread::sleep(Duration::from_millis(3500).saturating_sub(begun.elapsed()));
+    assert_eq!(h.ask("loaded"), "true", "the search is still in its code");
+    drop(s);
+    std::fs::remove_file(h.dir.join("TEST-SLOW-XAML")).unwrap();
+    // Once it is back a new load works, whether or not the library had left.
+    std::thread::sleep(Duration::from_secs(5));
+    let (s, _rx) = h.load(Config { align: 0, ..thick(100) });
+    known(&s, ALL);
+    s.stop().unwrap();
+    assert_eq!(h.rect(), NATIVE);
+}
+
+#[test]
+fn ace_rig_being_killed_undoes_the_xaml_too() {
+    let mut h = Host::new("right", &["--xaml"]);
+    let before: Vec<_> = PARTS.iter().map(|p| h.look(p)).collect();
+    let mut rig = Rig::new(&h, &["dock"]);
+    h.until("a dock", |h| h.ask("region") != "none");
+    h.input(WM_POINTERUPDATE, 1, 2530, 720);
+    rig.kill();
+    h.until("unhooked", |h| h.ask("hooked") == "false");
+    assert_eq!((h.rect(), h.ask("region")), (NATIVE, "none".into()));
+    h.until("everything as it was", |h| PARTS.iter().map(|p| h.look(p)).collect::<Vec<_>>() == before);
 }
 
 #[test]
@@ -693,7 +1041,7 @@ fn a_file_keeps_it_out_of_the_xaml() {
 }
 
 #[test]
-fn killing_ace_rig_undoes_the_xaml_too_and_reloads_do_not_leak() {
+fn many_loads_with_xaml_leak_nothing() {
     let mut h = Host::new("right", &["--xaml"]);
     let before = h.look("TaskbarFrameRepeater");
     let cycle = |h: &mut Host| {
@@ -701,7 +1049,7 @@ fn killing_ace_rig_undoes_the_xaml_too_and_reloads_do_not_leak() {
         known(&s, ALL);
         h.until("a dock", |h| h.ask("region") != "none");
         s.stop().unwrap();
-        assert_eq!(h.look("TaskbarFrameRepeater"), before);
+        h.until("laid out as before", |h| h.look("TaskbarFrameRepeater") == before);
     };
     for _ in 0..5 {
         cycle(&mut h);

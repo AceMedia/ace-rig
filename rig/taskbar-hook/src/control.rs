@@ -4,7 +4,7 @@
 //! deliver one message. The library then holds itself in and the hook is removed.
 
 use crate::geom::Rect;
-use crate::guard::Guard;
+use crate::guard::{Guard, Mark};
 use crate::proto::{self, wide, Block, Config, Handle, Messages, Setup};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::*};
@@ -47,6 +47,8 @@ pub struct Options {
     pub healthy: Duration,
     /// How long the taskbar's thread may be silent before the library is told to leave.
     pub hang: Duration,
+    /// How long a crash still counts as ours after the library has left.
+    pub after: Duration,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -149,6 +151,11 @@ pub fn check(target: &Target) -> Result<(), Refusal> {
     find(target).map(|_| ())
 }
 
+/// The process that shows the real taskbar. Looks only.
+pub fn taskbar_process() -> Option<u32> {
+    windows_of_class(std::ptr::null_mut(), proto::LIVE_CLASS).first().map(|&w| owner_of(w).0)
+}
+
 struct Loaded {
     window: usize,
     block: Block,
@@ -158,12 +165,37 @@ struct Loaded {
     /// Set by `stop`, so that the watcher does not report what was asked for.
     leaving: AtomicBool,
     done: AtomicBool,
+    pid: u32,
+    number: u64,
+    guard: Guard,
+    /// The crash guard's marker, while there is one of ours.
+    mark: Mutex<Option<Mark>>,
+}
+
+impl Loaded {
+    fn mark(&self) -> std::sync::MutexGuard<'_, Option<Mark>> {
+        self.mark.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    /// From here until some time after it has left, a crash counts as ours again.
+    fn mark_leaving(&self) {
+        if let Some(new) = self.guard.begin_leaving(self.pid) {
+            *self.mark() = Some(new);
+        }
+    }
+    /// It went well.
+    fn unmark(&self) {
+        if let Some(m) = self.mark().take() {
+            self.guard.end(&m);
+        }
+    }
+    fn out(&self) -> bool {
+        self.block.out.load(Acquire) == 1
+    }
 }
 
 /// The library at work in one process.
 pub struct Session {
     loaded: Arc<Loaded>,
-    guard: Arc<Mutex<Guard>>,
     watcher: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -175,31 +207,52 @@ fn nonce() -> u64 {
     h.finish() | 1
 }
 
-/// Delivers the one message that makes the library attach.
-fn deliver(dll: &Path, window: HWND, thread: u32, attach: u32, nonce: u64) -> Result<(), String> {
-    let path = wide(&dll.to_string_lossy());
-    unsafe {
-        let module = LoadLibraryExW(path.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if module.is_null() {
-            return Err(proto::last("Loading the taskbar library"));
+/// The library, loaded into this process so that its hook procedure can be named.
+struct Library {
+    module: HMODULE,
+    proc: HOOKPROC,
+}
+
+impl Library {
+    fn load(dll: &Path) -> Result<Self, String> {
+        let path = wide(&dll.to_string_lossy());
+        unsafe {
+            let module = LoadLibraryExW(path.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+            if module.is_null() {
+                return Err(proto::last("Loading the taskbar library"));
+            }
+            let mut l = Library { module, proc: None };
+            let proc = GetProcAddress(module, format!("{EXPORT}\0").as_ptr()).ok_or("The taskbar library is not the right one.")?;
+            l.proc = Some(std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "system" fn(i32, WPARAM, LPARAM) -> LRESULT>(proc));
+            Ok(l)
         }
-        let result = (|| {
-            let name = format!("{EXPORT}\0");
-            let proc = GetProcAddress(module, name.as_ptr()).ok_or("The taskbar library is not the right one.")?;
-            let proc: HOOKPROC = Some(std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "system" fn(i32, WPARAM, LPARAM) -> LRESULT>(proc));
-            let hook = SetWindowsHookExW(WH_CALLWNDPROC, proc, module, thread);
+    }
+
+    /// Delivers the one message that makes the library attach. None when nothing could be sent.
+    fn deliver(&self, window: HWND, thread: u32, attach: u32, nonce: u64) -> Option<Result<(), String>> {
+        unsafe {
+            let hook = SetWindowsHookExW(WH_CALLWNDPROC, self.proc, self.module, thread);
             if hook.is_null() {
-                return Err(proto::last("SetWindowsHookEx"));
+                return None;
             }
             let mut answer = 0;
             let sent = SendMessageTimeoutW(window, attach, nonce as WPARAM, 0, SMTO_ABORTIFHUNG, 4000, &mut answer);
             let failure = (sent == 0).then(|| proto::last("Reaching the taskbar"));
             UnhookWindowsHookEx(hook);
-            failure.map_or(Ok(()), Err)
-        })();
-        FreeLibrary(module);
-        result
+            Some(failure.map_or(Ok(()), Err))
+        }
     }
+}
+
+impl Drop for Library {
+    fn drop(&mut self) {
+        unsafe { FreeLibrary(self.module) };
+    }
+}
+
+/// Windows is signing out or shutting down, so Explorer closes too.
+fn shutting_down() -> bool {
+    unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 }
 }
 
 impl Session {
@@ -231,40 +284,57 @@ impl Session {
         let block = proto::create(number, &setup).map_err(fail)?;
         let messages = Messages::register();
 
-        guard.begin(pid).map_err(fail)?;
-        // The library itself refuses while an earlier copy is still leaving, so a signal
-        // left over from that copy is cleared by the library, not here.
-        if let Err(e) = deliver(&opt.dll, window, thread, messages.attach, number) {
+        let library = Library::load(&opt.dll).map_err(fail)?;
+
+        let mark = guard.begin(pid).map_err(fail)?;
+        // From here on only a refusal, which changed nothing, takes the marker away. Anything
+        // else may be the start of a hang, or of a crash that takes its time.
+        let given_up = |why: &str| {
+            // Before the event, so that a library that attaches late sees one or the other.
+            block.cancel();
             unsafe { SetEvent(stop.0) };
             unsafe { WaitForSingleObject(process.0, 300) };
-            if gone(&process) {
-                let why = "Windows Explorer closed while the taskbar part was being loaded.";
-                guard.trip(why);
-                return Err(Refusal::Tripped(why.into()));
-            }
-            // The message may still arrive later; the library looks at this first.
-            block.cancel();
-            guard.end();
-            return Err(fail(e));
+            let why = if gone(&process) { "Windows Explorer closed while the taskbar part was being loaded." } else { why };
+            guard.trip(why);
+            Refusal::Tripped(why.into())
+        };
+        // The library itself refuses while an earlier copy is still leaving, so a signal
+        // left over from that copy is cleared by the library, not here.
+        match library.deliver(window, thread, messages.attach, number) {
+            Some(Ok(())) => {}
+            Some(Err(_)) => return Err(given_up("The taskbar stopped responding while the taskbar part was being loaded.")),
+            None => return Err(fail(proto::last("SetWindowsHookEx"))),
         }
         match block.state.load(Acquire) {
-            proto::STATE_ON => {}
+            proto::STATE_NEW => return Err(given_up("The taskbar part did not answer after it was loaded.")),
             proto::STATE_REFUSED => {
-                guard.end();
+                guard.end(&mark);
                 return Err(Refusal::Unsupported(block.reason()));
             }
-            _ => {
-                unsafe { SetEvent(stop.0) };
-                block.cancel();
-                guard.end();
-                return Err(fail("The taskbar library did not answer.".into()));
-            }
+            // If it has ended already, the watcher sees that.
+            _ => {}
         }
-        let loaded = Arc::new(Loaded { window: window as usize, block, stop, process, messages, leaving: AtomicBool::new(false), done: AtomicBool::new(false) });
-        let guard = Arc::new(Mutex::new(guard));
-        let (l, g, o) = (loaded.clone(), guard.clone(), opt.clone());
-        let watcher = std::thread::spawn(move || watch(&l, &g, &o, &on_event));
-        Ok(Session { loaded, guard, watcher: Some(watcher) })
+        let loaded = Arc::new(Loaded {
+            window: window as usize,
+            block,
+            stop,
+            process,
+            messages,
+            leaving: AtomicBool::new(false),
+            done: AtomicBool::new(false),
+            pid,
+            number,
+            guard,
+            mark: Mutex::new(Some(mark)),
+        });
+        let (l, o) = (loaded.clone(), opt.clone());
+        let watcher = std::thread::spawn(move || watch(&l, &o, &on_event));
+        Ok(Session { loaded, watcher: Some(watcher) })
+    }
+
+    /// For tests: finds this load's shared memory with `proto::open_of`.
+    pub fn number(&self) -> u64 {
+        self.loaded.number
     }
 
     pub fn running(&self) -> bool {
@@ -309,46 +379,39 @@ impl Session {
         self.loaded.block.set_work(r);
     }
 
-    /// Asks the library to put everything back and leave, and waits for it.
+    /// Asks the library to put everything back and leave, and waits for that. A crash shortly
+    /// afterwards is still noticed: the watcher stays a little longer, and the marker tells the
+    /// next start if Ace Rig closes before that.
     pub fn stop(mut self) -> Result<(), String> {
         self.leave()
     }
 
     fn leave(&mut self) -> Result<(), String> {
+        if self.watcher.take().is_none() {
+            return Ok(());
+        }
         let l = &self.loaded;
-        let over = l.done.load(Acquire);
+        if l.done.load(Acquire) {
+            return Ok(()); // It had already ended by itself, and the watcher deals with that.
+        }
+        l.mark_leaving();
+        l.block.asked.store(1, Release);
         l.leaving.store(true, Release);
         unsafe { SetEvent(l.stop.0) };
-        let left = || l.block.out.load(Acquire) == 1 || gone(&l.process);
+        let left = || l.out() || gone(&l.process);
         let until = Instant::now() + Duration::from_secs(8);
         while !left() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(10));
         }
         let ok = left();
         l.done.store(true, Release);
-        if let Some(w) = self.watcher.take() {
-            // The listener may itself be what is calling this.
-            if w.thread().id() != std::thread::current().id() {
-                let _ = w.join();
-            }
-        }
-        if ok {
-            // When it had already ended by itself, the watcher dealt with the marker.
-            if !over {
-                self.guard.lock().unwrap_or_else(|e| e.into_inner()).end();
-            }
-            Ok(())
-        } else {
-            Err("The taskbar has not answered yet. It is put back as soon as it does.".into())
-        }
+        ok.then_some(()).ok_or_else(|| "The taskbar has not answered yet. It is put back as soon as it does.".into())
     }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        if self.watcher.is_some() {
-            let _ = self.leave();
-        }
+        let _ = self.leave();
     }
 }
 
@@ -356,8 +419,8 @@ fn gone(process: &Handle) -> bool {
     unsafe { WaitForSingleObject(process.0, 0) == WAIT_OBJECT_0 }
 }
 
-fn watch(l: &Loaded, guard: &Mutex<Guard>, opt: &Options, on_event: &dyn Fn(Event)) {
-    let guard = || guard.lock().unwrap_or_else(|e| e.into_inner());
+/// Follows one load to its end, and Explorer for a little longer.
+fn watch(l: &Loaded, opt: &Options, on_event: &dyn Fn(Event)) {
     let begun = Instant::now();
     let mut healthy = false;
     let mut seen = 0;
@@ -366,41 +429,50 @@ fn watch(l: &Loaded, guard: &Mutex<Guard>, opt: &Options, on_event: &dyn Fn(Even
         l.done.store(true, Release);
         on_event(e);
     };
-    while !l.done.load(Acquire) {
+    let tripped = |why: &str| {
+        l.guard.trip(why);
+        end(Event::Tripped(why.into()));
+    };
+    let crashed = || {
+        let mut code = 0;
+        unsafe { GetExitCodeProcess(l.process.0, &mut code) };
+        // An NTSTATUS error code.
+        code >= 0xC000_0000
+    };
+    loop {
         unsafe { WaitForSingleObject(l.process.0, 50) };
-        for (kind, a, b) in l.block.receive(&mut seen) {
-            match kind {
-                proto::EV_RESIZED if (crate::geom::MIN_THICKNESS..=crate::geom::MAX_THICKNESS).contains(&a) => on_event(Event::Resized(a)),
-                proto::EV_MENU => on_event(Event::Menu { x: a as i32, y: b as i32 }),
-                _ => {}
+        let leaving = l.leaving.load(Acquire);
+        if !leaving {
+            for (kind, a, b) in l.block.receive(&mut seen) {
+                match kind {
+                    proto::EV_RESIZED if (crate::geom::MIN_THICKNESS..=crate::geom::MAX_THICKNESS).contains(&a) => on_event(Event::Resized(a)),
+                    proto::EV_MENU => on_event(Event::Menu { x: a as i32, y: b as i32 }),
+                    _ => {}
+                }
             }
         }
         if gone(&l.process) {
-            let mut code = 0;
-            unsafe { GetExitCodeProcess(l.process.0, &mut code) };
-            // An NTSTATUS error code means it crashed, however long it had been running.
-            if !healthy || code >= 0xC000_0000 {
-                let why = "Windows Explorer closed or restarted while the taskbar part was loaded.";
-                guard().trip(why);
-                return end(Event::Tripped(why.into()));
+            // However long it had been running, a crash is a crash.
+            if !crashed() && (shutting_down() || (healthy && !leaving)) {
+                l.unmark();
+                return end(Event::Closed);
             }
-            guard().end();
-            return end(Event::Closed);
+            return tripped(if leaving {
+                "Windows Explorer closed or restarted while the taskbar part was being taken out."
+            } else {
+                "Windows Explorer closed or restarted while the taskbar part was loaded."
+            });
         }
-        if l.leaving.load(Acquire) {
-            std::thread::sleep(Duration::from_millis(5));
-            continue;
+        if leaving {
+            break;
         }
         match l.block.state.load(Acquire) {
             proto::STATE_OFF => {
-                guard().end();
-                return end(Event::Left(l.block.reason()));
+                l.mark_leaving();
+                end(Event::Left(l.block.reason()));
+                break;
             }
-            proto::STATE_FAULT => {
-                let why = l.block.reason();
-                guard().trip(&why);
-                return end(Event::Tripped(why));
-            }
+            proto::STATE_FAULT => return tripped(&l.block.reason()),
             _ => {}
         }
         let now = l.block.beat.load(Relaxed);
@@ -408,14 +480,30 @@ fn watch(l: &Loaded, guard: &Mutex<Guard>, opt: &Options, on_event: &dyn Fn(Even
             (beat, beat_at) = (now, Instant::now());
         } else if beat_at.elapsed() > opt.hang {
             unsafe { SetEvent(l.stop.0) };
-            let why = "The taskbar stopped responding while the taskbar part was loaded.";
-            guard().trip(why);
-            return end(Event::Tripped(why.into()));
+            return tripped("The taskbar stopped responding while the taskbar part was loaded.");
         }
         if !healthy && begun.elapsed() > opt.healthy {
             healthy = true;
-            guard().end();
+            l.unmark();
             on_event(Event::Healthy);
         }
     }
+    // It is leaving, or has just left. What was called last may still go wrong.
+    let mut out_at: Option<Instant> = None;
+    while out_at.is_none_or(|t| t.elapsed() < opt.after) {
+        unsafe { WaitForSingleObject(l.process.0, 50) };
+        if gone(&l.process) {
+            if !crashed() && shutting_down() {
+                break;
+            }
+            return tripped("Windows Explorer closed or restarted while the taskbar part was being taken out, or just after.");
+        }
+        if out_at.is_none() && l.out() {
+            if l.block.state.load(Acquire) == proto::STATE_FAULT {
+                return tripped(&l.block.reason());
+            }
+            out_at = Some(Instant::now());
+        }
+    }
+    l.unmark();
 }

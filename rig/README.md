@@ -72,7 +72,9 @@ To release: raise `version` in `tauri.conf.json`, `Cargo.toml` and `package.json
 
 Windows 11 refuses to resize its taskbar from outside, so `taskbar-hook/dll` is loaded into Explorer to do it. `src-tauri/build.rs` builds it into `src-tauri/hook/`; Tauri puts it next to `ace-rig.exe` in `target/` and in the installer. Ace Rig loads a copy from `%LOCALAPPDATA%\AceRig\hook`, so an update can replace the installed file.
 
-It only touches the real taskbar when a file named `ALLOW-LIVE` is in that folder. To take it out at any time, also with Ace Rig closed, make a file or folder named `OFF` there. A file named `NO-XAML` leaves only sizing and dragging. If Explorer dies soon after a load, a `tripped` file keeps it off until it is turned on again.
+It only touches the real taskbar when a file named `ALLOW-LIVE` is in that folder. To take it out at any time, also with Ace Rig closed, make a file or folder named `OFF` there. A file named `NO-XAML` leaves only sizing and dragging. If Explorer dies or hangs soon after a load, or dies just after the library was taken out, a `tripped` file keeps it off until it is turned on again.
+
+A right-click on an empty part is only watched for now: Ace Rig's menu opens, and so does Windows' own. A file named `TAKE-MENU` asks the taskbar not to open its own. That is proven on the stand-in only, so it is not the default yet.
 
 Tests: `cargo test` in `taskbar-hook/host`. They use a stand-in taskbar, never the real one.
 

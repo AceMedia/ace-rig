@@ -463,6 +463,9 @@ pub fn ran_as_guard() -> bool {
     }
     if let Some(pid) = args.next().and_then(|a| a.parse::<u32>().ok()) {
         os::wait_for_exit(pid);
+        // The part inside Explorer notices the end too. It puts back the taskbar's own size
+        // first, so that what is measured here is what stays.
+        crate::hook::wait_until_out();
         // Leaves it alone if Ace Rig has already been started again and is hiding it.
         recover();
         // Time for the requests this posted, and the thread that tells Explorer.
@@ -1677,6 +1680,7 @@ mod os {
 
         #[test]
         fn comes_and_goes_quickly_in_real_time() {
+            let _quiet = crate::hook::ALONE.lock().unwrap_or_else(|e| e.into_inner());
             on_private_desktop("time", |all| {
                 for snap in [None, Some(700), Some(20)] {
                     let (first, full, gone, frames) = time_a_visit(all, snap);

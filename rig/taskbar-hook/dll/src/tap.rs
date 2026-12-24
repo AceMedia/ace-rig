@@ -75,9 +75,9 @@ unsafe trait IXamlDiagnostics: IUnknown {
 
 /// COM objects of ours that someone still holds.
 pub static OBJECTS: AtomicI32 = AtomicI32::new(0);
-struct Counted;
+pub struct Counted;
 impl Counted {
-    fn new() -> Self {
+    pub fn new() -> Self {
         OBJECTS.fetch_add(1, SeqCst);
         Counted
     }
@@ -180,7 +180,7 @@ pub extern "system" fn DllCanUnloadNow() -> HRESULT {
 
 type Initialize = unsafe extern "system" fn(*const u16, u32, *const u16, *const u16, GUID, *const u16) -> HRESULT;
 
-/// Connects to the XAML of this process. Called on the worker thread.
+/// Connects to the XAML of this process. Called on the scout's thread, and may hang.
 pub fn connect(module: *mut c_void) -> Result<(), String> {
     unsafe {
         let xaml = GetModuleHandleW(wide("Windows.UI.Xaml.dll").as_ptr());
@@ -231,7 +231,7 @@ pub fn disconnect() {
     drop(s);
 }
 
-/// The handles of all elements there are now. Called on the worker thread.
+/// The handles of all elements there are now. Called on the scout's thread, and may hang.
 pub fn elements() -> Result<Vec<u64>, String> {
     let service: IVisualTreeService = site().ok_or("Not connected.")?.cast().map_err(|e| e.to_string())?;
     let listener = ComObject::new(Listener { seen: Mutex::default(), _count: Counted::new() });
@@ -239,8 +239,7 @@ pub fn elements() -> Result<Vec<u64>, String> {
     unsafe {
         // Answers with every element that exists before it returns.
         let r = service.AdviseVisualTreeChange(callback.as_raw());
-        Sleep(300);
-        windows_sys::Win32::System::Threading::Sleep(300);
+        Sleep(600);
         let _ = service.UnadviseVisualTreeChange(callback.as_raw());
         r.ok().map_err(|e| e.to_string())?;
     }

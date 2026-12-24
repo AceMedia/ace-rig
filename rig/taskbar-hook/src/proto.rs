@@ -15,7 +15,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::RegisterWindowMessageW;
 
 pub const MAGIC: u32 = u32::from_le_bytes(*b"AceT");
 /// Raise this whenever `Shared` or the meaning of a field changes.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// The class of the real taskbar. Anything of this class counts as live.
 pub const LIVE_CLASS: &str = "Shell_TrayWnd";
@@ -42,7 +42,7 @@ pub const EV_RESIZED: u32 = 1;
 pub const EV_MENU: u32 = 2;
 
 const EVENTS: usize = 64;
-const CONFIG: usize = 9;
+const CONFIG: usize = 10;
 const REASON: usize = 600;
 const CLASS: usize = 64;
 const DIR: usize = 400;
@@ -73,6 +73,9 @@ pub struct Shared {
     config: [AtomicU32; CONFIG],
     /// See `control::Session::hold_hidden`.
     pub hold: AtomicU32,
+    /// 1 when Ace Rig itself asks the library to leave. Without it something has gone wrong,
+    /// and a taskbar that Ace Rig had hidden is shown.
+    pub asked: AtomicU32,
 
     pub state: AtomicU32,
     /// 1 once everything was put back and no window of the taskbar leads to the library.
@@ -99,12 +102,15 @@ pub struct Config {
     pub magnify: u32,
     pub opacity: Option<u32>,
     pub drag: bool,
+    /// Report a right-click on an empty part.
     pub menu: bool,
+    /// Also ask the taskbar not to open its own menu there. Off: the click is only watched.
+    pub claim: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { thickness: 0, align: 3, dock: false, gap: 8, radius: 16, magnify: 100, opacity: None, drag: true, menu: true }
+        Config { thickness: 0, align: 3, dock: false, gap: 8, radius: 16, magnify: 100, opacity: None, drag: true, menu: true, claim: false }
     }
 }
 
@@ -133,6 +139,7 @@ impl Config {
             self.opacity.unwrap_or(u32::MAX),
             self.drag as u32,
             self.menu as u32,
+            self.claim as u32,
         ]
     }
 
@@ -149,6 +156,7 @@ impl Config {
             opacity: (v[6] != u32::MAX).then_some(v[6]),
             drag: flag(v[7])?,
             menu: flag(v[8])?,
+            claim: flag(v[9])?,
         };
         (c == c.tidy()).then_some(c)
     }
@@ -183,6 +191,10 @@ impl Shared {
     /// Makes the block unusable, for a load that was given up.
     pub fn cancel(&self) {
         self.magic.store(0, Release);
+    }
+    /// False once the load was given up.
+    pub fn valid(&self) -> bool {
+        self.magic.load(Acquire) == MAGIC
     }
     pub fn live(&self) -> bool {
         self.flags.load(Relaxed) & FLAG_LIVE != 0
@@ -410,7 +422,16 @@ pub fn create(nonce: u64, s: &Setup) -> Result<Block, String> {
 /// The library's side: opens the block and checks that it was meant for this process and
 /// this window, by this version.
 pub fn open(nonce: u64, window: u32) -> Result<Block, String> {
-    let me = unsafe { GetCurrentProcessId() };
+    let b = open_of(unsafe { GetCurrentProcessId() }, nonce)?;
+    if b.window.load(Relaxed) == window {
+        Ok(b)
+    } else {
+        Err("The shared memory is for another window.".into())
+    }
+}
+
+/// The block of a load in process `me`.
+pub fn open_of(me: u32, nonce: u64) -> Result<Block, String> {
     let size = std::mem::size_of::<Shared>();
     unsafe {
         let file = OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, 0, block_name(me, nonce).as_ptr());
@@ -429,7 +450,6 @@ pub fn open(nonce: u64, window: u32) -> Result<Block, String> {
             && b.size.load(Relaxed) as usize == size
             && b.nonce.load(Relaxed) == nonce
             && b.target_pid.load(Relaxed) == me
-            && b.window.load(Relaxed) == window
             && b.owner_pid.load(Relaxed) != 0;
         if ok {
             Ok(b)
@@ -442,6 +462,12 @@ pub fn open(nonce: u64, window: u32) -> Result<Block, String> {
 /// Windows lets no program post pointer messages. In the stand-in, each has a substitute this
 /// much higher. The library only knows them there.
 pub const STAND_IN_POINTER: u32 = 0x8200;
+
+/// Whether anyone still holds the kill switch of process `pid`. The library in it does until it
+/// has put everything back.
+pub fn loaded_in(pid: u32) -> bool {
+    !Handle(unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, 0, wide(&stop_event_name(pid)).as_ptr()) }).0.is_null()
+}
 
 /// Creates or opens the kill switch of process `pid`.
 pub fn stop_event(pid: u32) -> Result<Handle, String> {

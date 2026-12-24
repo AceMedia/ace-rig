@@ -101,9 +101,21 @@ pub fn listen(on_event: impl Fn(HookEvent) + Send + Sync + 'static) {
 }
 
 /// Loads the library and applies `config`; applies `config` again if it is already loaded.
-/// Only called because the user asked, so it also clears an earlier trip.
+/// Only for the user's own click on the switch: it also clears an earlier trip.
 pub fn enable(config: &HookConfig) -> Result<(), String> {
     os::enable(config)
+}
+
+/// The same for every other occasion, such as the start of Ace Rig or a changed setting. After
+/// a trip, also one before a restart of Ace Rig, it refuses and loads nothing.
+pub fn resume(config: &HookConfig) -> Result<(), String> {
+    os::resume(config)
+}
+
+/// Waits a few seconds at most until the library that an ended Ace Rig had loaded has put the
+/// taskbar back and left. Returns at once when there is none.
+pub fn wait_until_out() {
+    os::wait_until_out();
 }
 
 /// Puts the taskbar back as Windows draws it and takes the library out of Explorer. Safe to
@@ -133,6 +145,10 @@ mod os {
     pub fn enable(_: &HookConfig) -> Result<(), String> {
         Err("This needs Windows.".into())
     }
+    pub fn resume(_: &HookConfig) -> Result<(), String> {
+        Err("This needs Windows.".into())
+    }
+    pub fn wait_until_out() {}
     pub fn disable() -> Result<(), String> {
         Ok(())
     }
@@ -146,9 +162,13 @@ mod os {
     use std::time::{Duration, Instant};
     use taskbar_hook::control::{self, Event, LiveConsent, Options, Refusal, Session, Target, LIVE_FILE};
     use taskbar_hook::guard::Guard;
-    use taskbar_hook::proto::Config;
+    use taskbar_hook::proto::{self, Config};
 
     const LIBRARY: &str = "ace_taskbar_hook.dll";
+    /// With this file in the state folder, Windows' own menu stays closed after a right-click on
+    /// an empty part of the taskbar. Without it such a click is only watched, and both open. It
+    /// becomes the usual way once it has been seen to work on a real taskbar.
+    const TAKE_MENU_FILES: [&str; 2] = ["TAKE-MENU", "TAKE-MENU.txt"];
     /// After this many ordinary Explorer restarts in ten minutes it is not loaded again.
     const RESTARTS: usize = 3;
 
@@ -168,8 +188,13 @@ mod os {
             opacity: c.look.opacity,
             drag: c.drag_resize,
             menu: c.context_menu,
+            claim: false,
         }
         .tidy()
+    }
+
+    fn settings(dir: &Path, c: &HookConfig) -> Config {
+        Config { claim: TAKE_MENU_FILES.iter().any(|f| dir.join(f).exists()), ..config(c) }
     }
 
     /// The crash guard's marker, the kill switch file and the copy of the library in use.
@@ -180,8 +205,16 @@ mod os {
         PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("AceRig").join("hook")
     }
 
+    /// The stand-in taskbar and the library that a test uses.
+    #[cfg(test)]
+    static STAND_IN: Mutex<Option<(Target, PathBuf)>> = Mutex::new(None);
+
     /// The real taskbar, if the owner has agreed to that. Tests never get it.
     fn target(dir: &Path) -> Result<Target, String> {
+        #[cfg(test)]
+        if let Some((t @ Target::StandIn { .. }, _)) = &*lock(&STAND_IN) {
+            return Ok(t.clone());
+        }
         match LiveConsent::from_file(dir) {
             Some(yes) if !cfg!(test) => Ok(Target::Live(yes)),
             _ => Err(format!("Changing the Windows taskbar from inside Explorer has not been allowed on this PC yet (no {LIVE_FILE} file in {}).", dir.display())),
@@ -191,8 +224,10 @@ mod os {
     /// Explorer keeps the file it loaded open, so it gets a copy: an update can then replace
     /// the installed one. The copy is named after its content and checked every time.
     fn library(dir: &Path) -> Result<PathBuf, String> {
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let bytes = std::fs::read(exe.with_file_name(LIBRARY)).map_err(|_| "The taskbar library is missing from this installation.")?;
+        let from = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name(LIBRARY);
+        #[cfg(test)]
+        let from = lock(&STAND_IN).as_ref().map_or(from, |s| s.1.clone());
+        let bytes = std::fs::read(from).map_err(|_| "The taskbar library is missing from this installation.")?;
         let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3));
         let to = dir.join(format!("ace_taskbar_hook-{hash:016x}.dll"));
         if std::fs::read(&to).ok().as_deref() != Some(&bytes) {
@@ -311,9 +346,9 @@ mod os {
         w.config = c.clone();
         let result = target(dir).map_err(Refusal::Unsupported).and_then(|t| {
             let dll = library(dir).map_err(Refusal::Failed)?;
-            let opt = Options { dir: dir.into(), dll, healthy: Duration::from_secs(20), hang: Duration::from_secs(8) };
+            let opt = Options { dir: dir.into(), dll, healthy: Duration::from_secs(20), hang: Duration::from_secs(8), after: Duration::from_secs(5) };
             let events = lock(&hub().events).clone();
-            Session::start(&t, &opt, config(c), move |e| drop(events.send((turn, e))))
+            Session::start(&t, &opt, settings(dir, c), move |e| drop(events.send((turn, e))))
         });
         let (status, answer) = match result {
             Ok(s) => {
@@ -349,18 +384,38 @@ mod os {
     }
 
     pub fn enable(c: &HookConfig) -> Result<(), String> {
+        start(c, true)
+    }
+
+    pub fn resume(c: &HookConfig) -> Result<(), String> {
+        start(c, false)
+    }
+
+    /// `clicked`: the user has just turned it on. Nothing else may undo a trip.
+    fn start(c: &HookConfig, clicked: bool) -> Result<(), String> {
         let mut w = lock(&hub().work);
+        let dir = state_dir();
         if let Some(s) = w.session.as_ref().filter(|s| s.running()) {
-            s.apply(config(c))?;
+            s.apply(settings(&dir, c))?;
             w.config = c.clone();
             return Ok(());
         }
-        let dir = state_dir();
         let guard = Guard::new(&dir);
-        let _ = guard.tripped(); // Turns a marker left by a crash into a trip first.
-        guard.clear_trip();
-        w.restarts.clear();
+        if clicked {
+            guard.clear_trip();
+            w.restarts.clear();
+        } else if let Some(reason) = guard.tripped() {
+            *lock(&hub().status) = Some(HookStatus::Tripped { reason: reason.clone() });
+            return Err(reason);
+        }
         load(&mut w, &dir, c)
+    }
+
+    pub fn wait_until_out() {
+        let begun = Instant::now();
+        while control::taskbar_process().is_some_and(proto::loaded_in) && begun.elapsed() < Duration::from_secs(4) {
+            std::thread::sleep(Duration::from_millis(30));
+        }
     }
 
     pub fn disable() -> Result<(), String> {
@@ -381,13 +436,131 @@ mod os {
     mod tests {
         use super::*;
 
+        use std::io::{BufRead, BufReader, Write};
+        use std::process::{Child, Command, Stdio};
+        use taskbar_hook::geom::Rect;
+
+        /// The stand-in taskbar of `../taskbar-hook`, as a process of its own.
+        struct Host(Child, BufReader<std::process::ChildStdout>);
+
+        impl Host {
+            fn new(name: &str, more: &[&str]) -> Host {
+                let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../taskbar-hook");
+                let built = Command::new(env!("CARGO")).args(["build", "-q", "-j", "4", "--locked", "-p", "taskbar-host", "-p", "ace-taskbar-hook"]).current_dir(&root).status().unwrap();
+                assert!(built.success());
+                let dir = root.join("target/debug");
+                let class = format!("AceRigTest.Rig.{}.{name}", std::process::id());
+                let mut child = Command::new(dir.join("taskbar-host.exe")).args(["bar", &class, "right"]).args(more).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+                let mut from = BufReader::new(child.stdout.take().unwrap());
+                let mut line = String::new();
+                from.read_line(&mut line).unwrap();
+                assert!(line.starts_with("ready"), "{line}");
+                let target = Target::StandIn { class, pid: child.id(), screen: Rect::new(-12000, -9000, -9440, -7560) };
+                *lock(&STAND_IN) = Some((target, dir.join(LIBRARY)));
+                Host(child, from)
+            }
+            fn say(&mut self, what: &str) {
+                writeln!(self.0.stdin.as_mut().unwrap(), "{what}").unwrap();
+            }
+            fn ask(&mut self, what: &str) -> String {
+                self.say(what);
+                let mut line = String::new();
+                self.1.read_line(&mut line).unwrap();
+                line.trim().into()
+            }
+        }
+
+        impl Drop for Host {
+            fn drop(&mut self) {
+                *lock(&STAND_IN) = None;
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+
+        fn until(what: &str, mut f: impl FnMut() -> bool) {
+            let begun = Instant::now();
+            while !f() {
+                assert!(begun.elapsed() < Duration::from_secs(12), "waited in vain: {what}");
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        }
+
+        #[test]
+        fn only_a_click_loads_it_again_after_a_trip() {
+            let _alone = lock(&super::super::ALONE);
+            let dir = state_dir();
+            let wide = HookConfig { thickness: 100, ..HookConfig::default() };
+            let trip = |s: HookStatus| matches!(s, HookStatus::Tripped { .. });
+
+            let mut h = Host::new("a", &[]);
+            assert_eq!(resume(&wide), Ok(()), "nothing is wrong yet");
+            until("wider", || h.ask("bridge") == "100 1440");
+            assert_eq!(status(), HookStatus::On);
+            h.say("crash");
+            until("noticed", || trip(status()));
+            drop(h);
+
+            // The taskbar is well again, but nobody has asked.
+            let mut h = Host::new("b", &[]);
+            assert!(resume(&wide).is_err());
+            // After a restart of Ace Rig only the files know.
+            *lock(&hub().status) = None;
+            lock(&hub().work).session = None;
+            assert!(resume(&wide).is_err() && trip(status()));
+            assert_eq!(h.ask("loaded"), "false");
+            assert_eq!(enable(&wide), Ok(()), "a click");
+            until("wider", || h.ask("bridge") == "100 1440");
+            assert_eq!(resume(&HookConfig { thickness: 120, ..wide.clone() }), Ok(()), "a setting while it is on");
+            until("wider still", || h.ask("bridge") == "120 1440");
+            assert_eq!(disable(), Ok(()));
+            assert_eq!((h.ask("bridge"), status()), ("48 1440".into(), HookStatus::Off));
+            // A crash that comes a little after the library has left still counts.
+            h.say("crash");
+            until("noticed", || trip(status()));
+            assert!(resume(&wide).is_err());
+            drop(h);
+
+            // One that never answers, or takes its time to crash.
+            for how in ["--hang-on-attach", "--die-slowly"] {
+                let h = Host::new(how, &[how]);
+                assert!(enable(&wide).is_err() && trip(status()), "{how}");
+                assert!(resume(&wide).is_err() && Guard::new(&dir).tripped().is_some(), "{how}");
+                drop(h);
+            }
+
+            // A trip that Ace Rig did not live to see: the marker is all there is.
+            let mut h = Host::new("c", &[]);
+            Guard::new(&dir).clear_trip();
+            *lock(&hub().status) = None;
+            std::fs::write(dir.join("attempt"), format!("{} 12345 1 loading", std::process::id())).unwrap();
+            assert!(resume(&wide).is_err() && trip(status()));
+            assert_eq!(h.ask("loaded"), "false");
+            drop(h);
+            *lock(&hub().status) = None;
+            let _ = std::fs::remove_dir_all(dir);
+        }
+
+        #[test]
+        fn the_menu_is_only_taken_when_that_is_asked_for() {
+            let dir = std::env::temp_dir().join(format!("ace-hook-menu-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let claim = || settings(&dir, &HookConfig::default()).claim;
+            assert!(!claim());
+            std::fs::write(dir.join("TAKE-MENU.txt"), "").unwrap();
+            assert!(claim());
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+
         #[test]
         fn a_trip_stays_until_it_is_turned_on_again() {
+            let _alone = lock(&super::super::ALONE);
             let dir = state_dir();
             let guard = Guard::new(&dir);
             guard.trip("because");
             assert_eq!(disable(), Ok(()), "always called at exit");
             assert_eq!(status(), HookStatus::Tripped { reason: "because".into() });
+            assert_eq!(resume(&HookConfig::default()), Err("because".into()), "not by itself");
             assert!(enable(&HookConfig::default()).is_err(), "not allowed in a test");
             assert_eq!(guard.tripped(), None, "but the user asked, so the trip is cleared");
             assert!(matches!(status(), HookStatus::Unsupported { .. }));
@@ -406,6 +579,7 @@ mod os {
 
         #[test]
         fn a_test_can_never_reach_the_real_taskbar() {
+            let _alone = lock(&super::super::ALONE);
             let dir = std::env::temp_dir().join(format!("ace-hook-{}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join(LIVE_FILE), "").unwrap();
@@ -414,6 +588,11 @@ mod os {
         }
     }
 }
+
+/// Tests that use the one hub or the stand-in taskbar take turns, and so does one that takes
+/// the time: the stand-in is built by its test, which keeps the PC busy.
+#[cfg(test)]
+pub static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 mod tests {
@@ -431,6 +610,7 @@ mod tests {
 
     #[test]
     fn disable_is_safe_when_nothing_is_loaded() {
+        let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
         for _ in 0..3 {
             assert_eq!(disable(), Ok(()));
         }

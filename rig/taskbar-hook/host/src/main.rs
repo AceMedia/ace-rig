@@ -4,6 +4,7 @@
 //!
 //! `taskbar-host bar <class> <edge>` is the taskbar.
 //! `taskbar-host owner <class> <pid> <dir> <dll>` plays Ace Rig, so that a test can kill it.
+//! It answers with the number of its load.
 
 mod island;
 
@@ -32,7 +33,13 @@ thread_local! {
     static STUBBORN: Cell<bool> = const { Cell::new(false) };
     /// Refuses moves from outside, as the real one does.
     static CORRECTING: Cell<bool> = const { Cell::new(true) };
+    /// Its XAML window does not quite fill it.
+    static ODD: Cell<bool> = const { Cell::new(false) };
 }
+/// How often anything asked for a move of the bar or of what is in it.
+static MOVES: AtomicU32 = AtomicU32::new(0);
+/// What happens on the message `DIE_ON`: 0 a sudden end, 1 a slow crash, 2 a hang.
+static DIE_HOW: AtomicU32 = AtomicU32::new(0);
 static BRIDGE: AtomicUsize = AtomicUsize::new(0);
 static DIE_ON: AtomicU32 = AtomicU32::new(0);
 /// Messages that got through to the taskbar itself.
@@ -58,10 +65,19 @@ fn go_home(w: HWND, more: u32) {
 
 unsafe extern "system" fn tray_proc(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if m != 0 && m == DIE_ON.load(Relaxed) {
-        TerminateProcess(GetCurrentProcess(), 1);
+        match DIE_HOW.load(Relaxed) {
+            0 => drop(TerminateProcess(GetCurrentProcess(), 1)),
+            // As with error reporting, which first writes the whole process to disk.
+            1 => {
+                std::thread::sleep(Duration::from_secs(7));
+                TerminateProcess(GetCurrentProcess(), 0xC000_0005);
+            }
+            _ => std::thread::sleep(Duration::from_secs(600)),
+        }
     }
     match m {
         WM_WINDOWPOSCHANGING => {
+            MOVES.fetch_add(1, Relaxed);
             // Whatever is asked, the taskbar answers with its own rectangle.
             let p = &mut *(lp as *mut WINDOWPOS);
             let n = NATIVE.get();
@@ -73,7 +89,7 @@ unsafe extern "system" fn tray_proc(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
         WM_WINDOWPOSCHANGED => {
             // It lays its XAML out for the size it believes it has.
             let n = NATIVE.get();
-            SetWindowPos(BRIDGE.load(Relaxed) as HWND, std::ptr::null_mut(), 0, 0, n.w(), n.h(), SWP_NOZORDER | SWP_NOACTIVATE);
+            lay(n);
             if STUBBORN.get() && rect_of(w) != n {
                 go_home(w, SWP_NOSENDCHANGING);
             }
@@ -104,7 +120,16 @@ unsafe extern "system" fn tray_proc(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
     DefWindowProcW(w, m, wp, lp)
 }
 
+/// Puts the XAML window into a bar of this size.
+fn lay(n: Rect) {
+    let odd = ODD.get() as i32;
+    unsafe { SetWindowPos(BRIDGE.load(Relaxed) as HWND, std::ptr::null_mut(), 0, odd, n.w(), n.h() - odd, SWP_NOZORDER | SWP_NOACTIVATE) };
+}
+
 unsafe extern "system" fn plain(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if m == WM_WINDOWPOSCHANGING {
+        MOVES.fetch_add(1, Relaxed);
+    }
     DefWindowProcW(w, m, wp, lp)
 }
 
@@ -134,6 +159,19 @@ fn obey(w: HWND, line: &str) -> String {
                 let r = rect_of(BRIDGE.load(Relaxed) as HWND);
                 format!("{} {}", r.w(), r.h())
             }
+            "bridge-at" => {
+                let (r, bar) = (rect_of(BRIDGE.load(Relaxed) as HWND), rect_of(w));
+                format!("{} {} {} {}", r.l - bar.l, r.t - bar.t, r.w(), r.h())
+            }
+            "odd" => {
+                ODD.set(true);
+                lay(NATIVE.get());
+                "ok".into()
+            }
+            "moves" => MOVES.load(Relaxed).to_string(),
+            "visible" => (IsWindowVisible(w) != 0).to_string(),
+            "context" => island::context(line.split_whitespace().nth(1).unwrap_or("")).map_or_else(|e| format!("error {e}"), |_| "ok".into()),
+            "contexts" => island::CONTEXTS.load(Relaxed).to_string(),
             // Explorer's own moves: whole, and without a size.
             "home" => {
                 go_home(w, 0);
@@ -275,8 +313,11 @@ fn bar(name: &str, edge: &str) {
         ShowWindow(w, SW_SHOWNA);
         SetTimer(w, 1, 300, None);
     }
-    if std::env::args().any(|a| a == "--die-on-attach") {
-        DIE_ON.store(Messages::register().attach, Relaxed);
+    for (how, flag) in (0..).zip(["--die-on-attach", "--die-slowly", "--hang-on-attach"]) {
+        if std::env::args().any(|a| a == flag) {
+            DIE_HOW.store(how, Relaxed);
+            DIE_ON.store(Messages::register().attach, Relaxed);
+        }
     }
     let to = w as usize;
     std::thread::spawn(move || {
@@ -297,9 +338,15 @@ fn bar(name: &str, edge: &str) {
 
 fn owner(args: &[String]) {
     let target = Target::StandIn { class: args[0].clone(), pid: args[1].parse().unwrap(), screen: SCREEN };
-    let opt = Options { dir: args[2].clone().into(), dll: args[3].clone().into(), healthy: Duration::from_millis(300), hang: Duration::from_secs(5) };
+    let opt = Options { dir: args[2].clone().into(), dll: args[3].clone().into(), healthy: Duration::from_millis(300), hang: Duration::from_secs(5), after: Duration::from_secs(1) };
     let s = Session::start(&target, &opt, Config { thickness: 100, dock: args.len() > 4, magnify: 150, ..Default::default() }, |_| {});
-    println!("{}", if s.is_ok() { "loaded" } else { "failed" });
+    match &s {
+        Ok(s) => {
+            s.set_work_area(Rect { r: SCREEN.r - 48, ..SCREEN });
+            println!("loaded {}", s.number());
+        }
+        Err(e) => println!("failed {e:?}"),
+    }
     let _ = std::io::stdin().lock().lines().next();
 }
 
