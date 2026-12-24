@@ -741,6 +741,8 @@ async function go(name) {
   listen('settings', (e) => { const was = settings?.backdrop; settings = e.payload; applyTheme(settings.theme); if (was !== settings.backdrop) Backdrop.set(settings.backdrop); });
   listen('goto', (e) => go(e.payload));
   listen('taskbar', (e) => drawTaskbar(e.payload));
+  // A window tool's shortcut was pressed. Only a failure needs saying.
+  listen('tools', (e) => { if (e.payload?.error) toast(e.payload.error, true); });
   listen('wallpaper-error', (e) => toast(e.payload, true));
   // A test hook: shows a scene without saving it as the setting.
   listen('backdrop', (e) => Backdrop.set(e.payload));

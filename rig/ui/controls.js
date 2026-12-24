@@ -80,7 +80,7 @@ function controlRow(c, ctx) {
   const notes = [];
   if (off) notes.push(el('p', { class: 'note lock' }, c.locked));
   else {
-    if (c.value == null && c.kind !== 'action') notes.push(el('p', { class: 'note' }, 'What it is set to now could not be read.'));
+    if (c.value == null && c.kind !== 'action') notes.push(el('p', { class: 'note' }, ctx.unset || 'What it is set to now could not be read.'));
     if (NEEDS[c.needs]) notes.push(el('p', { class: 'note' }, NEEDS[c.needs]));
     if (c.confirm) notes.push(el('p', { class: 'note' }, 'Goes back by itself unless you choose to keep it.'));
   }

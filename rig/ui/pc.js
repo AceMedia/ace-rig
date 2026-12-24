@@ -6,7 +6,7 @@ const reading = (text) => el('div', { class: 'card' }, el('p', { class: 'muted' 
 
 // A page whose settings come from one command. `load`, `set`, `undo` and `run` each answer with
 // the whole list, which is what is shown next.
-function settingsPage(name, { load, set, undo, changed, run, pick = (list) => list, waiting, missing, empty, quiet }) {
+function settingsPage(name, { load, set, undo, changed, run, pick = (list) => list, waiting, missing, empty, unset, quiet }) {
   const body = el('div', { class: 'settings-body' }, reading(waiting));
   let list = [], ids = null, waitingToDraw = 0;
   const mine = new Set(); // changed here, for a core that does not keep count
@@ -21,7 +21,7 @@ function settingsPage(name, { load, set, undo, changed, run, pick = (list) => li
   };
   const take = async (next) => { if (Array.isArray(next)) list = next; if (changed) ids = await changed(); };
   const ctx = {
-    key: name, redraw: draw,
+    key: name, redraw: draw, unset,
     set: async (c, v) => { const next = await set(c.id, v); mine.add(c.id); await take(next); },
     undo: undo && (async (c) => { const next = await undo(c.id); mine.delete(c.id); await take(next); }),
     canUndo: (c) => (ids ? ids.includes(c.id) : mine.has(c.id)),
@@ -44,7 +44,7 @@ function settingsPage(name, { load, set, undo, changed, run, pick = (list) => li
 // so a group added to the core later always appears somewhere.
 const tweakPage = (c) => (/taskbar/i.test(c.group) ? 'taskbar' : /gam|mouse|input|latency|performance|fps|graphics/i.test(c.group) ? 'gaming' : 'desktop');
 const tweaksFor = (name, more) => settingsPage(name, {
-  load: API.tweaks, set: API.tweaksSet, undo: API.tweaksUndo, changed: API.tweaksChanged, pick: (l) => l.filter((c) => tweakPage(c) === name), waiting: 'Reading Windows settings...', ...more,
+  load: API.tweaks, set: API.tweaksSet, undo: API.tweaksUndo, changed: API.tweaksChanged, unset: 'Nothing is chosen, so Windows decides.', pick: (l) => l.filter((c) => tweakPage(c) === name), waiting: 'Reading Windows settings...', ...more,
 });
 
 // A Windows switch from the Quick switches list, shown where it also belongs.
@@ -55,6 +55,14 @@ async function switchCard(ids, box, title) {
     const some = { switches: board.switches.filter((s) => ids.includes(s.id)).map((s) => ({ ...s, group: title })), links: [] };
     if (some.switches.length) box.replaceChildren(...switchRows(some, again));
   } catch { box.replaceChildren(); }
+}
+
+// Gives an app its own line under Gaming, for the graphics card it should use.
+async function addCardChoice() {
+  const v = await formBox('Add an app', 'The app gets the faster graphics card. You can change that afterwards in the list on this page.', [
+    { id: 'path', label: 'Program file', value: '', help: 'The full path, such as D:\\Games\\Name\\game.exe.' }], 'Add');
+  if (!v?.path) return;
+  try { await API.tweaksSet('gpu:' + v.path.replace(/^"|"$/g, ''), 'high'); toast('Added'); if (tab === 'gaming') systemPages.gaming(); } catch (e) { toast(e?.message ?? e, true); }
 }
 
 const systemPages = {
@@ -78,6 +86,7 @@ const systemPages = {
           return some;
         },
       }),
+      el('div', { class: 'card linkrow' }, el('p', { class: 'muted' }, 'Choose which graphics card a game or app should use.'), key('Add an app', addCardChoice, 'btn-ghost')),
       el('h2', { class: 'group' }, 'When a game starts'),
       el('div', { class: 'card linkrow' }, el('p', { class: 'muted' }, hasWsl(snap) ? 'A rule can shrink WSL or shut it down when a game starts, and put it back afterwards.' : 'Rules act on WSL, which is not installed here.'), key('Profiles and rules', () => go('rules'), 'btn-ghost')));
     switchCard(['game_mode'], mode, 'Windows');
@@ -266,7 +275,7 @@ const Gpu = (() => {
     if (settingsDrawn === sig || inUse(root)) return;
     settingsDrawn = sig;
     const reset = async () => {
-      if (!(await confirmBox('Put this card back to standard?', `Every setting on this page for ${a.name} goes back to what its maker set.`, 'Put it back'))) return;
+      if (!(await confirmBox('Put this card back to standard?', `Every setting on this page for ${a.name} goes back to what its maker set. Clock, voltage and memory changes made in the maker's own program are cleared too.`, 'Put it back'))) return;
       try { const next = await API.gpuReset(a.id); drafts.clear(); settingsDrawn = ''; take(next); toast('The card is back to standard'); } catch (e) { toast(e?.message ?? e, true); }
     };
     const top = page.scrollTop, resetKey = key('Put this card back to standard', reset, 'btn-ghost');
