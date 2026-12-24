@@ -36,7 +36,6 @@ pub trait Reg {
     fn get(&self, root: Root, key: &str, name: &str) -> Option<Data>;
     /// Every value of a key, by name. Empty when the key is missing.
     fn values(&self, root: Root, key: &str) -> Vec<(String, Data)>;
-    fn has_key(&self, root: Root, key: &str) -> bool;
     /// Creates the key when it is missing.
     fn set(&self, key: &str, name: &str, data: &Data) -> Result<(), String>;
     fn remove(&self, key: &str, name: &str) -> Result<(), String>;
@@ -99,9 +98,6 @@ mod os {
             let Ok(k) = root_key(root).open_subkey_with_flags(key, KEY_READ) else { return Vec::new() };
             k.enum_values().flatten().filter_map(|(n, v)| Some((n, data(&v)?))).collect()
         }
-        fn has_key(&self, root: Root, key: &str) -> bool {
-            root_key(root).open_subkey_with_flags(key, KEY_READ).is_ok()
-        }
         fn set(&self, key: &str, name: &str, d: &Data) -> Result<(), String> {
             let (k, _) = root_key(Root::User).create_subkey_with_flags(key, KEY_SET_VALUE).map_err(explain)?;
             match d {
@@ -151,6 +147,10 @@ pub mod fake {
         pub fn put(&self, root: Root, key: &str, name: &str, d: Data) {
             self.keys.borrow_mut().entry((root, key.to_lowercase())).or_default().insert(name.to_lowercase(), (name.into(), d));
         }
+        pub fn has_key(&self, root: Root, key: &str) -> bool {
+            let (exact, inside) = (key.to_lowercase(), format!("{}\\", key.to_lowercase()));
+            self.keys.borrow().keys().any(|(r, k)| *r == root && (*k == exact || k.starts_with(&inside)))
+        }
         pub fn all(&self) -> Vec<(Root, String, String, Data)> {
             self.keys.borrow().iter().flat_map(|((r, k), vs)| vs.values().map(move |(n, d)| (*r, k.clone(), n.clone(), d.clone()))).collect()
         }
@@ -162,10 +162,6 @@ pub mod fake {
         }
         fn values(&self, root: Root, key: &str) -> Vec<(String, Data)> {
             self.keys.borrow().get(&(root, key.to_lowercase())).map(|k| k.values().cloned().collect()).unwrap_or_default()
-        }
-        fn has_key(&self, root: Root, key: &str) -> bool {
-            let (exact, inside) = (key.to_lowercase(), format!("{}\\", key.to_lowercase()));
-            self.keys.borrow().keys().any(|(r, k)| *r == root && (*k == exact || k.starts_with(&inside)))
         }
         fn set(&self, key: &str, name: &str, d: &Data) -> Result<(), String> {
             if self.refuse.is_some_and(|r| r == name) {
