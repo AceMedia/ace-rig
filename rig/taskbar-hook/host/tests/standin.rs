@@ -1066,6 +1066,39 @@ fn a_hidden_window_keeps_the_whole_screen_free() {
     s.stop().unwrap();
 }
 
+/// Without Ace Rig's help: shown with the size Explorer read while the library was there.
+#[test]
+fn shown_while_it_leaves_the_bar_does_not_get_our_size_again() {
+    for edge in ["left", "top", "right", "bottom"] {
+        for way in ["stop", "event", "OFF", "panic", "withdrawn"] {
+            let mut h = Host::new(edge, &[]);
+            let own = h.rect();
+            let (s, _rx) = h.load(thick(100));
+            h.until("wider", |h| h.rect() != own);
+            h.ask("correcting 0");
+            h.ask("remembers 1");
+            h.ask("show 0");
+            let mut s = Some(s);
+            match way {
+                "stop" => s.take().unwrap().stop().unwrap(),
+                "event" => drop(unsafe { SetEvent(stop_event(h.child.id()).unwrap().0) }),
+                "OFF" => std::fs::write(h.dir.join("OFF"), "").unwrap(),
+                "panic" => drop(unsafe { PostMessageW(h.window(), Messages::register().tick, 0xDEAD, 0) }),
+                _ => s.as_ref().unwrap().apply(thick(0)).unwrap(),
+            }
+            if way != "stop" {
+                h.ask("show 1");
+            }
+            if way != "withdrawn" {
+                h.until("unhooked", |h| h.ask("hooked") == "false");
+            }
+            h.until("its own size", |h| h.rect() == own);
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(h.rect(), own, "{edge}, {way}");
+        }
+    }
+}
+
 // ---- 4 to 6. What is inside the bar, on a real XAML island
 
 use taskbar_hook::proto::{CAP_ALIGN, CAP_DOCK, CAP_KNOWN, CAP_MENU};

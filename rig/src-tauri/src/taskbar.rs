@@ -635,6 +635,10 @@ mod os {
             });
             answer.recv_timeout(Duration::from_millis(300)).unwrap_or(false)
         }
+        /// See `hook::left_behind`.
+        fn left_behind(&self) -> Option<(i32, i32)> {
+            crate::hook::left_behind()
+        }
         /// Asks Explorer to lay its taskbar out again.
         fn nudge(&self) {
             nudge()
@@ -757,6 +761,43 @@ mod os {
         }
     }
 
+    /// Shows a taskbar as it is. With ShowWindow Explorer is asked first, and may answer with a
+    /// size it remembers from before the part inside it left.
+    fn show(w: HWND) {
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSENDCHANGING | SWP_ASYNCWINDOWPOS | SWP_SHOWWINDOW;
+        unsafe { SetWindowPos(w, null_mut(), 0, 0, 0, 0, flags) };
+    }
+
+    /// Where the main taskbar belongs when it has the size that the part inside Explorer gave
+    /// it, although that part has left, or the place that went with that size.
+    fn mended(bar: &Bar, left: Option<(i32, i32)>) -> Option<Rect> {
+        let (own, ours) = left.filter(|_| bar.main && bar.place != Place::Tucked)?;
+        let (h, s) = (bar.home, bar.monitor.rect);
+        let upright = matches!(bar.edge, Edge::Left | Edge::Right);
+        let thick = if upright { size(h).0 } else { size(h).1 };
+        let gap = match bar.edge {
+            Edge::Left => h.0 - s.0,
+            Edge::Right => s.2 - h.2,
+            Edge::Top => h.1 - s.1,
+            Edge::Bottom => s.3 - h.3,
+        };
+        if thick != ours && !(thick == own && gap != 0 && gap == ours - own) {
+            return None;
+        }
+        Some(match bar.edge {
+            Edge::Left => (s.0, h.1, s.0 + own, h.3),
+            Edge::Right => (s.2 - own, h.1, s.2, h.3),
+            Edge::Top => (h.0, s.1, h.2, s.1 + own),
+            Edge::Bottom => (h.0, s.3 - own, h.2, s.3),
+        })
+    }
+
+    /// Gives a taskbar that size and place, without asking Explorer.
+    fn resize_to(w: HWND, r: Rect) {
+        let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSENDCHANGING | SWP_ASYNCWINDOWPOS;
+        unsafe { SetWindowPos(w, null_mut(), r.0, r.1, r.2 - r.0, r.3 - r.1, flags) };
+    }
+
     /// Explorer drops its taskbar behind windows that cover the whole monitor, and maximised
     /// ones now do.
     fn raise(bar: &Bar) {
@@ -838,6 +879,9 @@ mod os {
         /// Slides in a row that Explorer spoiled, and until when not to try another.
         spoiled: u32,
         plain_until: u64,
+        /// How often in a row its size was put right, and when last.
+        mended: u32,
+        mended_at: u64,
     }
 
     impl Track {
@@ -864,7 +908,7 @@ mod os {
                 if slide_ms == 0 {
                     if want {
                         bring_home(bar);
-                        unsafe { ShowWindowAsync(w, SW_SHOWNA) };
+                        show(w);
                         raise(bar);
                     } else {
                         unsafe { ShowWindowAsync(w, SW_HIDE) };
@@ -1022,12 +1066,30 @@ mod os {
                     })
             };
 
+            let left = desk.left_behind();
             let mut areas = Vec::new();
             let mut claimed = false;
             self.strips.clear();
             for found in &bars {
                 let id = found.window as isize;
                 let track = self.tracks.entry(id).or_default();
+                let mut found = *found;
+                match mended(&found, left) {
+                    None => track.mended = 0,
+                    // Not for ever, should something insist.
+                    Some(to) if track.mended < 30 => {
+                        if track.mended == 0 || now >= track.mended_at + 100 {
+                            (track.mended, track.mended_at) = (track.mended + 1, now);
+                            if track.slide.is_some() {
+                                track.finish(found.window);
+                            }
+                            resize_to(found.window, to);
+                        }
+                        (found.home, found.place) = (to, Place::Docked);
+                    }
+                    Some(_) => {}
+                }
+                let found = &found;
                 // Midway, its position does not say where it belongs.
                 let bar = &Bar { visible: found.visible, ..track.slide.as_ref().map_or(*found, |s| s.bar) };
                 let screen = bar.monitor.rect;
@@ -1124,7 +1186,13 @@ mod os {
         let mut areas = Vec::new();
         let auto_hide = desk.auto_hide();
         let (mut changed, mut lost) = (false, false);
+        let left = desk.left_behind();
         for mut bar in find_bars(desk) {
+            if let Some(to) = mended(&bar, left) {
+                sliding().retain(|s| s.0 != bar.window as isize);
+                resize_to(bar.window, to);
+                (bar.home, bar.place) = (to, Place::Docked);
+            }
             let mut midway = sliding();
             if let Some(i) = midway.iter().position(|s| s.0 == bar.window as isize) {
                 // Not lost, only caught sliding. Its size may be another by now.
@@ -1146,7 +1214,7 @@ mod os {
             bring_home(&bar);
             lost |= bar.place == Place::Lost;
             // Even if it looks visible: a request to hide it may still be on its way.
-            unsafe { ShowWindowAsync(bar.window, SW_SHOWNA) };
+            show(bar.window);
             let area = if auto_hide { bar.monitor.work } else { give_back(bar.monitor.work, bar.home, bar.edge) };
             if area != bar.monitor.work {
                 desk.set_work(area);
@@ -1922,6 +1990,76 @@ mod os {
             p.pass(900);
             assert!(!visible(p.window));
             p.come(48);
+            p.quit();
+        }
+
+        /// Explorer shows a hidden bar at the size it had when it was last in view, which was
+        /// ours. The pointer brings the bar out while the library leaves, and again later.
+        #[test]
+        fn brought_out_after_the_library_left_it_has_windows_size() {
+            use taskbar_hook::proto::{stop_event, Messages};
+            use windows_sys::Win32::System::Threading::SetEvent;
+            let _alone = crate::hook::ALONE.lock().unwrap_or_else(|e| e.into_inner());
+            let _px = RealPixels::new();
+            for way in ["OFF", "event", "trip", "disable", "withdrawn"] {
+                for at_once in [true, false] {
+                    let what = format!("{way}, at once: {at_once}");
+                    let mut p = Pair::new(&format!("out-{way}-{at_once}"), 100);
+                    assert_eq!(p.host.ask("remembers 1"), "ok");
+                    p.go();
+                    if at_once {
+                        p.both.desk.pointer.set(EDGE);
+                    }
+                    match way {
+                        "OFF" => crate::hook::off_file(true),
+                        "event" => assert!(unsafe { SetEvent(stop_event(pid_of(p.window)).unwrap().0) } != 0),
+                        "trip" => assert!(unsafe { PostMessageW(p.window, Messages::register().tick, 0xDEAD, 0) } != 0),
+                        "disable" => crate::hook::disable().unwrap(),
+                        _ => p.wear(0),
+                    }
+                    let start = Instant::now();
+                    while way != "withdrawn" && p.host.ask("hooked") == "true" {
+                        assert!(start.elapsed() < Duration::from_secs(8), "{what}");
+                        p.pass(10);
+                    }
+                    p.both.desk.pointer.set(EDGE);
+                    for _ in 0..90 {
+                        p.pass(10);
+                        assert!(!visible(p.window) || p.at().1 == 48, "{what}: {:?}", p.at());
+                    }
+                    assert_eq!((p.at(), visible(p.window)), ((48, 48), true), "{what}");
+                    p.go();
+                    p.come(48);
+                    crate::hook::off_file(false);
+                    if way == "trip" {
+                        restore(&p.both);
+                        crate::hook::forget_trip();
+                    } else {
+                        p.quit();
+                    }
+                }
+            }
+        }
+
+        /// Even if Explorer uses our size again without asking anyone, and long afterwards.
+        #[test]
+        fn a_size_that_comes_back_later_is_put_right() {
+            let _alone = crate::hook::ALONE.lock().unwrap_or_else(|e| e.into_inner());
+            let _px = RealPixels::new();
+            let mut p = Pair::new("later", 100);
+            p.go();
+            crate::hook::disable().unwrap();
+            p.come(48);
+            for (x, thick) in [(FAR.2 - 100, 100), (FAR.2 - 100, 48)] {
+                resize_to(p.window, (x, FAR.1, x + thick, FAR.3));
+                std::thread::sleep(Duration::from_millis(50));
+                assert_eq!(p.at(), (100, thick));
+                p.pass(300);
+                assert_eq!((p.at(), visible(p.window)), ((48, 48), true));
+            }
+            // Nobody hides it any more: the last repair sees to it too.
+            resize_to(p.window, (FAR.2 - 100, FAR.1, FAR.2, FAR.3));
+            soon("wide again", || p.at() == (100, 100));
             p.quit();
         }
 

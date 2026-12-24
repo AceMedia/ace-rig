@@ -4,7 +4,7 @@
 use crate::xaml::{Around, Shown, Xaml};
 use crate::{guarded, queue_hook, tap, window_proc, Core};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering::*;
 use taskbar_hook::geom::{self, Edge, Rect};
 use taskbar_hook::proto::{self, Block, Config};
@@ -159,6 +159,13 @@ pub struct Bar {
     tug: Cell<(u64, u32)>,
     /// Asked to leave this many times.
     asked_out: Cell<u32>,
+    /// When the bar last got a size of ours again although it was no longer to have one.
+    strayed: Cell<u64>,
+    left_at: Cell<u64>,
+    /// Thicknesses of ours that Explorer may have read from the window, and will use again.
+    used: RefCell<HashSet<i32>>,
+    /// For how many ticks the bar has been in view at the right size.
+    calm: Cell<u32>,
     /// The pointer whose right button went down on an empty part.
     right: Cell<Option<u32>>,
     /// When the last such click ended.
@@ -239,6 +246,10 @@ impl Bar {
             cutting: Cell::default(),
             tug: Cell::default(),
             asked_out: Cell::default(),
+            strayed: Cell::default(),
+            left_at: Cell::default(),
+            used: RefCell::default(),
+            calm: Cell::default(),
             right: Cell::default(),
             clicked: Cell::default(),
             touched: Cell::default(),
@@ -264,6 +275,11 @@ impl Bar {
         block.native.store(geom::unscale(thick, dpi), Relaxed);
         b.clip();
         Ok(b)
+    }
+
+    /// Everything has been put back. For the worker, which may read it a moment late.
+    pub fn leaving(&self) -> bool {
+        self.asked_out.get() > 0
     }
 
     /// May be called from the worker as well.
@@ -419,6 +435,7 @@ impl Bar {
         // Windows' own auto-hide leaves a sliver, and is right to.
         let hidden = unsafe { IsWindowVisible(self.tray) } == 0;
         let rescue = rescue && away && (hidden || !geom::tucked(now, screen, edge));
+        self.remember_ours();
         if !self.changed() && !self.touched.get() && !rescue {
             self.fit_children();
             return self.dress();
@@ -438,6 +455,34 @@ impl Bar {
         self.touched.set(self.changed());
         self.fit_children();
         self.dress();
+    }
+
+    /// Explorer reads its own size from the window, now or when it next shows it.
+    fn remember_ours(&self) {
+        if self.changed() {
+            let ours = self.thickness();
+            self.used.borrow_mut().insert(ours);
+            if let Some(c) = crate::core() {
+                c.block.own_px.store(self.native_thickness(), Release);
+                c.block.our_px.store(ours, Release);
+            }
+        }
+    }
+
+    /// Whether this thickness is one Explorer got from us, not one of its own.
+    fn is_ours(&self, thick: i32) -> bool {
+        thick != self.native_thickness() && self.used.borrow().contains(&thick)
+    }
+
+    /// Once the bar has been in view for a while, Explorer has seen the size it has now, and an
+    /// earlier one means nothing any more.
+    fn forget_ours(&self) {
+        let right = self.in_view() && geom::thickness_of(rect_of(self.tray), self.edge()) == self.thickness();
+        self.calm.set(if right { self.calm.get() + 1 } else { 0 });
+        if self.calm.get() == 12 {
+            self.used.borrow_mut().clear();
+            self.remember_ours();
+        }
     }
 
     fn apply(&self, c: &Core) {
@@ -934,6 +979,7 @@ impl Bar {
             }
             c.block.beat.fetch_add(1, AcqRel);
             if !self.leaving.get() {
+                self.forget_ours();
                 self.find_children();
                 if self.drag.get().is_none() {
                     let could = self.can_size.get();
@@ -1039,12 +1085,10 @@ impl Bar {
         if let Some(r) = self.exact.get() {
             return put(p, r);
         }
-        if self.leaving.get() {
-            return;
-        }
+        let leaving = self.leaving.get();
         let now = rect_of(self.tray);
         let (screen, edge) = (self.screen(), self.edge());
-        let hold = c.block.hold.load(Acquire) == 1;
+        let hold = !leaving && c.block.hold.load(Acquire) == 1;
         let outside = from_outside();
         let size = (now.w(), now.h());
         if outside {
@@ -1076,18 +1120,29 @@ impl Bar {
         (wanted.r, wanted.b) = (wanted.l + cx, wanted.t + cy);
         let Some(to_edge) = geom::edge_of(wanted, screen) else { return };
         let hidden = geom::slid_away(wanted, screen, to_edge);
+        // A size that is ours is only Windows repeating what it once read from the window. It
+        // does so even after the bar has gone back, above all when a hidden bar is shown.
+        let ours = self.is_ours(geom::thickness_of(wanted, to_edge));
+        let as_own = if ours { geom::place(wanted, screen, to_edge, own) } else { wanted };
+        if leaving {
+            if ours {
+                self.strayed.set(unsafe { GetTickCount64() });
+                put(p, as_own);
+            }
+            return;
+        }
         if !outside && hold && geom::slid_away(now, screen, edge) && !hidden {
             return put(p, now);
         }
-        // Remember where Windows wants it, as that is what it goes back to. A size that is
-        // ours is only Windows repeating what it read from the window.
-        let ours = self.changed() && geom::thickness_of(wanted, to_edge) == self.thickness();
+        // Remember where Windows wants it, as that is what it goes back to.
         if !outside && !hidden && (!ours || to_edge != edge) {
-            self.native.set(wanted);
+            self.native.set(as_own);
         }
         if self.changed() {
             self.touched.set(true);
             put(p, self.target(wanted));
+        } else if ours {
+            put(p, as_own);
         }
     }
 
@@ -1126,11 +1181,25 @@ impl Bar {
                     ShowWindow(self.tray, SW_SHOWNA);
                 }
             });
+        } else if self.is_ours(geom::thickness_of(rect_of(self.tray), self.edge())) {
+            // Explorer has given it our size again, without asking.
+            self.strayed.set(unsafe { GetTickCount64() });
+            self.touched.set(true);
+            guarded(|| self.place(false));
         }
         guarded(|| self.clip());
         // The worker asks again in a moment. What Explorer still had on its way when the bar
         // went back, and may have cut it to a size that is gone, has come by then.
-        if self.asked_out.replace(self.asked_out.get() + 1) == 0 {
+        let asked = self.asked_out.replace(self.asked_out.get() + 1);
+        if asked == 0 {
+            self.left_at.set(unsafe { GetTickCount64() });
+            return;
+        }
+        // If the size had been ours, a little longer: until Explorer has not used it for some
+        // time, but not for ever.
+        let now = unsafe { GetTickCount64() };
+        let since = now - self.left_at.get();
+        if !self.used.borrow().is_empty() && since < 1500 && now - self.strayed.get().max(self.left_at.get()) < 250 {
             return;
         }
         if self.unhook() {

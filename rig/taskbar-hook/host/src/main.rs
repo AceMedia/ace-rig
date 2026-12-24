@@ -42,6 +42,9 @@ thread_local! {
     /// It does so a moment late, for the size the window had before.
     static LATE: Cell<bool> = const { Cell::new(false) };
     static LAST: Cell<Rect> = const { Cell::new(Rect::new(0, 0, 0, 0)) };
+    /// The thickness it had when it was last in view. When it is shown it takes that again, as
+    /// Explorer was seen to do. 0: it always knows better.
+    static MEMORY: Cell<i32> = const { Cell::new(0) };
     /// It keeps giving its contents their own thickness.
     static INSISTS: Cell<bool> = const { Cell::new(false) };
     /// It takes its contents away just before the library's message for new findings comes, and
@@ -86,6 +89,17 @@ fn band(at: Rect) -> HRGN {
     unsafe { CreateRectRgn(l, t, r.max(l), b.max(t)) }
 }
 
+/// Its place at the thickness it remembers.
+fn remembered() -> Rect {
+    let (mut r, m) = (NATIVE.get(), MEMORY.get());
+    if m > 0 && r.h() > r.w() {
+        if r.l == SCREEN.l { r.r = r.l + m } else { r.l = r.r - m }
+    } else if m > 0 {
+        if r.t == SCREEN.t { r.b = r.t + m } else { r.t = r.b - m }
+    }
+    r
+}
+
 fn cut(w: HWND) {
     let r = rect_of(w);
     LAST.set(r);
@@ -116,9 +130,12 @@ unsafe extern "system" fn tray_proc(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
             MOVES.fetch_add(1, Relaxed);
             // Whatever is asked, the taskbar answers with its own rectangle.
             let p = &mut *(lp as *mut WINDOWPOS);
-            let n = NATIVE.get();
+            let n = remembered();
             if p.flags & (SWP_NOSIZE | SWP_NOMOVE) != SWP_NOSIZE | SWP_NOMOVE {
                 (p.x, p.y, p.cx, p.cy) = (n.l, n.t, n.w(), n.h());
+            } else if MEMORY.get() > 0 && p.flags & SWP_SHOWWINDOW != 0 {
+                (p.x, p.y, p.cx, p.cy) = (n.l, n.t, n.w(), n.h());
+                p.flags &= !(SWP_NOSIZE | SWP_NOMOVE);
             }
             return 0;
         }
@@ -127,6 +144,9 @@ unsafe extern "system" fn tray_proc(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
             let n = NATIVE.get();
             lay(n);
             let r = rect_of(w);
+            if MEMORY.get() > 0 && IsWindowVisible(w) != 0 {
+                MEMORY.set(r.w().min(r.h()));
+            }
             let before = LAST.get();
             if CUTS.get() && r != before {
                 LAST.set(r);
@@ -305,6 +325,11 @@ fn obey(w: HWND, line: &str) -> String {
             "fixed" => island::fixed().unwrap_or_else(|e| format!("error {e}")),
             "renewing" => {
                 RENEWS.set(arg(0) == 1);
+                "ok".into()
+            }
+            "remembers" => {
+                let r = rect_of(w);
+                MEMORY.set(if arg(0) == 1 { r.w().min(r.h()) } else { 0 });
                 "ok".into()
             }
             "insist" => {

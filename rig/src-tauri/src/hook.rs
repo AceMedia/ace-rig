@@ -133,6 +133,12 @@ pub fn shortfall() -> Option<String> {
     os::shortfall()
 }
 
+/// Once the library has left: Windows' own thickness of the main taskbar, and the last one the
+/// library gave it, in real pixels. Explorer may use the latter again. None while it is loaded.
+pub fn left_behind() -> Option<(i32, i32)> {
+    os::left_behind()
+}
+
 /// Why it was not loaded when `wait_until_ready` waited in vain.
 pub const TOO_BUSY: &str = "The Windows taskbar was too busy after the start. Turn this off and on again to try once more.";
 
@@ -177,6 +183,9 @@ mod os {
         true
     }
     pub fn shortfall() -> Option<String> {
+        None
+    }
+    pub fn left_behind() -> Option<(i32, i32)> {
         None
     }
     pub fn follow(_: u32) -> Box<dyn FnOnce()> {
@@ -286,6 +295,8 @@ mod os {
         unable: Option<String>,
         /// Explorer was restarted, and its taskbar did not get ready in time.
         too_busy: bool,
+        /// See `left_behind`.
+        left: Option<(i32, i32)>,
     }
 
     struct Hub {
@@ -441,7 +452,18 @@ mod os {
         }
     }
 
+    pub fn left_behind() -> Option<(i32, i32)> {
+        // Busy: it is being loaded or taken out, and sees to it itself.
+        let w = hub().work.try_lock().ok()?;
+        match &w.session {
+            Some(s) if s.running() => None,
+            Some(s) => s.thicknesses().or(w.left),
+            None => w.left,
+        }
+    }
+
     fn load(w: &mut Work, dir: &Path, c: &HookConfig) -> Result<(), String> {
+        w.left = w.session.as_ref().and_then(Session::thicknesses).or(w.left);
         w.session = None;
         w.unable = None;
         w.too_busy = false;
@@ -542,6 +564,7 @@ mod os {
         w.turn += 1;
         w.too_busy = false;
         let Some(s) = w.session.take() else { return Ok(()) };
+        w.left = s.thicknesses().or(w.left);
         if s.running() {
             *lock(&hub().status) = Some(HookStatus::Off);
         }
@@ -560,6 +583,14 @@ mod os {
         } else {
             let _ = std::fs::remove_file(file);
         }
+    }
+
+    /// After a trip that was meant.
+    #[cfg(test)]
+    pub fn forget_trip() {
+        lock(&hub().work).session = None;
+        *lock(&hub().status) = None;
+        let _ = std::fs::remove_dir_all(state_dir());
     }
 
     #[cfg(test)]
@@ -820,7 +851,7 @@ mod os {
 }
 
 #[cfg(all(test, windows))]
-pub use os::{off_file, tests::Host};
+pub use os::{forget_trip, off_file, tests::Host};
 
 /// Tests that use the one hub or the stand-in taskbar take turns, and so does one that takes
 /// the time: the stand-in is built by its test, which keeps the PC busy.
