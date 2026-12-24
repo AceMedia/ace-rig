@@ -252,7 +252,7 @@
       return face([P(a, B, z), P(A, B, z), P(A, B, t), P(a, B, t)], extra) + face([P(A, b, z), P(A, B, z), P(A, B, t), P(A, b, t)], extra) + face([P(a, b, t), P(A, b, t), P(A, B, t), P(a, B, t)], extra); };
     const mark = (pts, close = ' Z') => `<path class="ink" d="M${pts.join(' L')}${close}" stroke="var(--accent)" pathLength="1"/>`;
     const ring = (cx, r, z) => mark(Array.from({ length: 16 }, (_, i) => P(cx + r * Math.cos(i * Math.PI / 8), r * Math.sin(i * Math.PI / 8), z)));
-    const U = 46, OX = 96, OY = 44, S = (x, y) => [OX + (x - y) * U, OY + (x + y) * U / 2];
+    const U = 46, OX = 68, OY = 44, S = (x, y) => [OX + (x - y) * U, OY + (x + y) * U / 2];
     const line = pts => 'M' + pts.map(([x, y]) => S(x, y).map(v => +v.toFixed(1)).join(' ')).join(' L');
     const node = (x, y, role, inner) => { const [sx, sy] = S(x, y); return [x + y, `<g data-role="${role}" transform="translate(${sx.toFixed(1)} ${sy.toFixed(1)})">${inner}</g>`]; };
     const HUB = [9.5, 1.5], ins = [-1.5, .5, 2.5, 4.5], outs = [-6, -3, 0];
@@ -275,7 +275,7 @@
     map.innerHTML = `<svg viewBox="0 0 1100 470" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linejoin="round" stroke-linecap="round">
       ${flow(inRuns)}${flow([you])}${flow(outRuns.slice(1))}${flow(outRuns.slice(0, 1), ' rare')}${joints}${nodes}
       ${inRuns.map((r, i) => pkt(r, 3.6 + i * .4, -i * 1.3, 'currentColor')).join('')}${pkt(you, 2.6, -.4, 'currentColor')}${outRuns.map((r, i) => pkt(r, 4.2 + i * .6, -i * 1.7)).join('')}
-      ${tag(4, -1.5, 52, 'Processor')}${tag(4, .5, 50, 'Memory')}${tag(4, 2.5, 52, 'Graphics')}${tag(4, 4.5, 46, 'Drives')}${tag(...HUB, 62, 'Ace Rig')}${tag(9.5, -3.6, 48, 'Window and tray')}${tag(14.75, 0, 60, 'Windows')}${tag(14.75, -3, 58, 'Your windows')}${tag(14.75, -6, 48, 'Linux')}
+      ${tag(4, -1.5, 52, 'Processor')}${tag(4, .5, 50, 'Memory')}${tag(4, 2.5, 52, 'Graphics')}${tag(4, 4.5, 46, 'Drives')}${tag(...HUB, 62, 'Ace Rig')}${tag(9.5, -3.6, 48, 'Window and tray')}${tag(14.75, 0, 60, 'Windows settings')}${tag(14.75, -3, 58, 'Open windows')}${tag(14.75, -6, 48, 'Linux')}
     </svg>`;
   }
 

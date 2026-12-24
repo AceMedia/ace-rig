@@ -1268,6 +1268,8 @@ a.suite-tile:hover .suite-g { transform: translateY(-2px); } a.suite-tile:active
 @media (min-width: 561px) and (max-width: 1420px) { .nav .mark .wordmark { transform: translateY(calc(-2.25px * var(--k))); } }
 
 /* ---- Ace Rig ---- */
+.btn:not(.btn-ghost) { --hi: color-mix(in srgb, var(--accent) 55%, #fff); --lo: color-mix(in srgb, var(--accent) 74%, #000); --lip: color-mix(in srgb, #5e606b 78%, var(--accent)); --line: #0c0c0f; }
+.steps code { font: 400 .92em/1 var(--mono); font-variant-ligatures: none; }
 .mark { --k: 1; gap: 11px; }
 .mark .rig-mark, .foot .mark .rig-mark { display: block; width: 36px; height: 36px; margin: 0; color: var(--ink); flex: none; }
 .mark .wordmark, .nav .mark .wordmark { display: block; width: 91px; height: 36px; margin: 0; transform: none; background: var(--ink); -webkit-mask-image: url(img/ace-rig-wordmark.svg); mask-image: url(img/ace-rig-wordmark.svg); }
