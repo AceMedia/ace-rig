@@ -1611,6 +1611,7 @@ fn a_size_withdrawn_during_a_drag_goes_when_it_ends() {
         unsafe { SendMessageW(h.window(), WM_NCLBUTTONDOWN, HTLEFT as WPARAM, point(SCREEN.l + 2498, SCREEN.t + 700)) };
         drag(&mut h, WM_MOUSEMOVE, 2472, 700);
         assert_eq!(h.rect().w(), 90);
+        h.ask("correcting 0");
         // Held still, until Explorer does something that makes the library look.
         std::thread::sleep(Duration::from_millis(3300));
         h.ask("cut");
@@ -1646,6 +1647,22 @@ fn elements_that_are_gone_again_are_not_taken() {
         assert_eq!((h.rect(), h.ask("fixed")), (NATIVE, fixed));
     }
     assert!(told > 2, "{told}");
+
+    // Away at the very moment the answer comes.
+    let mut h = Host::new("right", &["--xaml"]);
+    let fixed = h.ask("fixed");
+    h.ask("renewing 1");
+    let (s, _rx) = h.load(thick(80));
+    let end = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < end {
+        assert_eq!((s.caps() & CAP_KNOWN, h.rect()), (0, NATIVE), "taken before it was loaded");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    println!("{}", s.remark());
+    h.ask("renewing 0");
+    h.until("found", |h| h.rect().w() == 80 && h.is_filled());
+    s.stop().unwrap();
+    assert_eq!((h.rect(), h.ask("fixed")), (NATIVE, fixed));
 }
 
 /// A long drag never gives the elements time to follow.

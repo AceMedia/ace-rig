@@ -678,6 +678,7 @@ mod os {
             disable().unwrap();
             assert_eq!(shortfall(), None, "turned off, so nothing is wrong");
             drop(h);
+            *lock(&hub().status) = None;
             let _ = std::fs::remove_dir_all(state_dir());
         }
 
