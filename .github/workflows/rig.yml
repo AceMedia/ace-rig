@@ -1,0 +1,119 @@
+name: Ace Rig
+
+# Pull requests and pushes to main: test, build the installer, keep it as a workflow artifact.
+# A version tag (v0.2.0, v0.2.0-alpha.2, ...) also attaches it to a draft GitHub release.
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rig-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Test and build installer
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: rig
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: rig/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: 'rig/src-tauri -> target'
+
+      - name: Install the Tauri CLI
+        run: npm ci
+
+      - name: Test
+        working-directory: rig/src-tauri
+        run: cargo test --lib
+
+      # With the signing key set as a repository secret, the build also writes the signature
+      # the updater checks (-setup.exe.sig). Without it (no secret yet, or a pull request from
+      # a fork) the installer is built unsigned and the updater parts are skipped.
+      - name: Build installer
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if ($env:TAURI_SIGNING_PRIVATE_KEY) {
+            Write-Host 'Signing key found: building with updater artifacts.'
+            npx tauri build --config src-tauri/tauri.updater.conf.json
+          } else {
+            Write-Host '::notice::No TAURI_SIGNING_PRIVATE_KEY secret: installer built without an update signature.'
+            Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY, Env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD -ErrorAction SilentlyContinue
+            npx tauri build
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ace-rig-installer
+          path: |
+            rig/src-tauri/target/release/bundle/nsis/*-setup.exe
+            rig/src-tauri/target/release/bundle/nsis/*-setup.exe.sig
+          if-no-files-found: error
+
+  release:
+    name: Draft release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: ace-rig-installer
+          path: dist
+
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version=$(jq -r .version rig/src-tauri/tauri.conf.json)
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::Tag $TAG does not match version $version in rig/src-tauri/tauri.conf.json"
+            exit 1
+          fi
+
+          # GitHub turns spaces in asset names into dots; do it first so latest.json can name the URL.
+          installer="Ace.Rig_${version}_x64-setup.exe"
+          mv dist/*-setup.exe "dist/$installer"
+          files=("dist/$installer")
+
+          if sig=$(ls dist/*-setup.exe.sig 2>/dev/null); then
+            mv "$sig" "dist/$installer.sig"
+            jq -n --arg version "$version" \
+                  --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+                  --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$installer" \
+                  --rawfile sig "dist/$installer.sig" \
+              '{version: $version, pub_date: $date, platforms: {"windows-x86_64": {signature: ($sig | rtrimstr("\n")), url: $url}}}' \
+              > dist/latest.json
+            files+=("dist/$installer.sig" dist/latest.json)
+          else
+            echo "::warning::No update signature: this release has no latest.json, so installed copies will not be offered it."
+          fi
+
+          gh release create "$TAG" --draft --verify-tag --title "Ace Rig $version" --generate-notes "${files[@]}"
