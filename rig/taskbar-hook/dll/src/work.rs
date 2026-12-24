@@ -92,7 +92,7 @@ pub fn probe(c: &Core, told: bool, mut stopped: impl FnMut() -> bool) -> Belief 
         }
         let (now, at) = (unsafe { GetTickCount64() }, geom::inset(current(c), screen, edge));
         strip |= at != 0 && [native, ours].contains(&at);
-        if at == ours || w.asked_ours.load(SeqCst) > 0 {
+        if (ours != 0 && at == ours) || w.asked_ours.load(SeqCst) > 0 {
             break Belief::Ours;
         }
         if at == native || w.asked_own.load(SeqCst) > 0 {

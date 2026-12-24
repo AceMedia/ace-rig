@@ -501,6 +501,8 @@ impl Bar {
             _ => {}
         }
         self.fit_children();
+        // Explorer may have cut it for the size in between.
+        self.shaping.set(true);
         self.dress();
     }
 
@@ -509,7 +511,9 @@ impl Bar {
         self.same_scaling();
         if self.changed() {
             let ours = self.thickness();
-            self.used.borrow_mut().insert(ours);
+            if ours != self.native_thickness() {
+                self.used.borrow_mut().insert(ours);
+            }
             self.tired.set(false);
             if let Some(c) = crate::core() {
                 c.work.ours.store(if ours == self.native_thickness() { 0 } else { ours }, SeqCst);

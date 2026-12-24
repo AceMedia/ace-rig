@@ -1923,6 +1923,7 @@ fn many_loads_with_xaml_leak_nothing() {
     }
     std::thread::sleep(Duration::from_millis(500));
     let after: i32 = h.ask("handles").parse().unwrap();
-    assert!((after - count).abs() <= 5, "{count} handles became {after}; still loaded: {}", h.ask("loaded"));
+    // Fewer is fine: Windows ends threads of its own after a minute.
+    assert!(after - count <= 5, "{count} handles became {after}; still loaded: {}", h.ask("loaded"));
     println!("handles {count} -> {after}, still loaded: {}", h.ask("loaded"));
 }
