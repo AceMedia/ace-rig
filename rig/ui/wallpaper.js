@@ -3,6 +3,15 @@
 const { invoke, convertFileSrc } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 const video = document.getElementById('video');
+let paused = false;
+
+// Held still by a pause rule: the scene keeps its frame and the video stops where it is.
+function hold(on) {
+  paused = !!on;
+  Backdrop.hold(paused);
+  if (video.hidden) return;
+  if (paused) video.pause(); else video.play().catch(() => {});
+}
 
 function show(wp) {
   const isVideo = wp.kind === 'video' && wp.video;
@@ -11,7 +20,7 @@ function show(wp) {
     Backdrop.set('none');
     const src = convertFileSrc(wp.video);
     if (video.dataset.path !== wp.video) { video.dataset.path = wp.video; video.src = src; }
-    video.play().catch(() => {});
+    if (!paused) video.play().catch(() => {});
   } else {
     video.pause(); video.removeAttribute('src'); video.dataset.path = ''; video.load();
     Backdrop.set(wp.kind === 'scene' ? wp.scene : 'none');
@@ -19,5 +28,7 @@ function show(wp) {
 }
 
 listen('wallpaper', (e) => show(e.payload));
+listen('wallpaper-pause', (e) => hold(e.payload));
+invoke('wallpaper_paused').then(hold);
 listen('snapshot', (e) => Backdrop.setLoad(e.payload.host_cpu / 100));
 invoke('wallpaper_get').then(show);
