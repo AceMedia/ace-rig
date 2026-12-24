@@ -307,3 +307,29 @@ body.has-backdrop .card { background: color-mix(in srgb, var(--bg-2) 84%, transp
 body.popup ::-webkit-scrollbar { width: 8px; }
 body.popup ::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--accent) 45%, transparent); }
 body.popup ::-webkit-scrollbar-track { background: var(--below); }
+/* Desktop wallpaper picker. */
+.row-input { display: flex; gap: 10px; align-items: center; }
+.row-input input { flex: 1 1 auto; min-width: 0; }
+.video-prev { display: grid; place-items: center; color: var(--accent); font-size: 18px; }
+
+/* Tray menu profile keys: all one kind of key. Up keys are plain; the held-down (active) key
+   takes a deep accent instead of the kit's bright face, with a quiet rim and a readable label. */
+.pop-limits .ace-cassette > .cassette-aperture > .btn:not(.arc-key-down, :active) {
+  --face: color-mix(in srgb, var(--ink) 20%, var(--bg));
+  --hi: color-mix(in srgb, var(--ink) 40%, var(--bg));
+  --lo: color-mix(in srgb, var(--ink) 12%, var(--bg));
+  color: var(--ink);
+}
+.pop-limits .ace-cassette > .cassette-aperture > .btn:is(.arc-key-down, :active) {
+  --face: color-mix(in srgb, var(--accent) 46%, var(--bg));
+  --hi: color-mix(in srgb, var(--accent) 58%, var(--bg));
+  --lo: color-mix(in srgb, var(--accent) 34%, var(--bg));
+  color: var(--ink);
+}
+.pop-limits .ace-cassette > .cassette-aperture > .btn:is(.arc-key-down, :active) > .btn-text { clip-path: none; }
+/* The kit trims the first and last key's lower lip at the cassette floor but not the middle
+   keys', so only middle keys showed the dithered lip. Here every key shows it. */
+:root body .pop-limits .ace-cassette > .cassette-aperture > .btn.btn.btn.btn:is(:first-child, :last-child):has(> .arc-recess-socket)::after { --cassette-layer-floor: 100%; }
+/* Same trim on the held-down key's face: without this a pressed first or last key shows only
+   a sliver of face with its label hanging below. */
+:root body .pop-limits .ace-cassette > .cassette-aperture > .btn.btn.btn.btn:is(:first-child, :last-child):is(.arc-key-down, :active)::before { --cassette-layer-floor: 100%; }
