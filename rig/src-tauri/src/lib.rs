@@ -4,6 +4,7 @@ mod bar;
 #[allow(dead_code)]
 mod controls;
 mod game;
+mod gpu;
 mod hook;
 mod icons;
 mod live;
@@ -1530,7 +1531,12 @@ pub fn run() {
             bar::taskbar_state,
             bar::taskbar_change,
             bar::taskbar_reset,
-            bar::open_task_manager
+            bar::open_task_manager,
+            gpu::gpu_state,
+            gpu::gpu_set,
+            gpu::gpu_keep,
+            gpu::gpu_undo,
+            gpu::gpu_reset
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
