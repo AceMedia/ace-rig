@@ -1,0 +1,897 @@
+//! Ace Rig: tray power tool for WSL. Phase 0/1 core.
+
+mod game;
+mod icons;
+mod perf;
+mod win;
+mod wsl;
+
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use sysinfo::{Disks, Networks, ProcessRefreshKind, ProcessesToUpdate, System};
+use tauri::image::Image;
+use tauri::tray::{MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, State, WindowEvent};
+
+/// Provisional accent; the plan leaves the final Ace Rig colour open.
+const ACCENT: [u8; 3] = [0xff, 0x4f, 0xd8];
+const HISTORY: usize = 32;
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct Preset {
+    name: String,
+    memory_gb: u32,
+    processors: u32,
+}
+impl Default for Preset {
+    fn default() -> Self {
+        Preset { name: String::new(), memory_gb: 8, processors: 4 }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct Settings {
+    theme: String,
+    show_cpu_icon: bool,
+    show_mem_icon: bool,
+    glitch: bool,
+    glitch_cpu_percent: f32,
+    sample_ms: u64,
+    close_to_tray: bool,
+    confirm_shutdown: bool,
+    run_hooks: bool,
+    presets: Vec<Preset>,
+    /// Which mark the tray shows: spliced, combined, acemedia or host.
+    tray_icon: String,
+    /// #rrggbb to recolour the mark, or empty for its own colours.
+    tray_tint: String,
+    /// Ask what to do with WSL when a listed game starts.
+    game_watch: bool,
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            theme: "system".into(),
+            show_cpu_icon: true,
+            show_mem_icon: true,
+            glitch: true,
+            glitch_cpu_percent: 5.0,
+            sample_ms: 1000,
+            close_to_tray: true,
+            confirm_shutdown: true,
+            run_hooks: true,
+            presets: Vec::new(),
+            tray_icon: "spliced".into(),
+            tray_tint: String::new(),
+            game_watch: true,
+        }
+    }
+}
+
+#[derive(Serialize, Clone, Default, Debug)]
+pub struct Snapshot {
+    cores: u32,
+    host_cpu: f32,
+    host_mem_total: u64,
+    host_mem_used: u64,
+    host_disk_total: u64,
+    host_disk_used: u64,
+    host_net_rx: f64,
+    host_net_tx: f64,
+    wsl_running: bool,
+    wsl_cpu: f32,
+    wsl_mem: u64,
+    wsl_disk: u64,
+    wsl_net_rx: f64,
+    wsl_net_tx: f64,
+    gpu_seen: bool,
+    gpu_load: f32,
+    gpu_mem: u64,
+    limit_mem_gb: Option<f64>,
+    limit_cpus: Option<u32>,
+    config_pending: bool,
+    active: bool,
+    distros: Vec<wsl::Distro>,
+}
+
+struct AppState {
+    snap: Mutex<Snapshot>,
+    settings: Mutex<Settings>,
+    popup_mode: Mutex<String>,
+    busy_until: Mutex<Instant>,
+    /// .wslconfig as it was when WSL was last seen starting; None if it was already running
+    /// when Ace Rig started, in which case pending state cannot be known.
+    applied_cfg: Mutex<Option<String>>,
+    game: Mutex<Game>,
+}
+
+/// What the game popup is showing: a question when a game starts, or a note when it closes.
+#[derive(Serialize, Clone, Debug)]
+struct GameNote {
+    kind: String,
+    game: String,
+    used_gb: f64,
+    limit: String,
+    low_gb: u32,
+    wsl_running: bool,
+}
+
+#[derive(Default)]
+struct Game {
+    running: Option<String>,
+    /// Raw `memory` and `processors` values from before a game changed them.
+    saved: Option<(Option<String>, Option<String>)>,
+    note: Option<GameNote>,
+}
+
+fn data_dir() -> PathBuf {
+    let base = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".into());
+    PathBuf::from(base).join("AceRig")
+}
+
+fn load_settings() -> Settings {
+    let mut s: Settings = std::fs::read_to_string(data_dir().join("settings.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    if s.presets.is_empty() {
+        let mut sys = System::new();
+        sys.refresh_memory();
+        sys.refresh_cpu_usage();
+        let gb = ((sys.total_memory() as f64) / 1_073_741_824.0).round().max(4.0) as u32;
+        let cpus = sys.cpus().len().max(2) as u32;
+        s.presets = vec![
+            Preset { name: "Gaming".into(), memory_gb: 8.min(gb / 2).max(2), processors: (cpus / 4).max(2) },
+            Preset { name: "Balanced".into(), memory_gb: (gb / 2).clamp(4, 16), processors: (cpus / 2).max(2) },
+            Preset { name: "Build".into(), memory_gb: (gb * 3 / 4).max(4), processors: cpus },
+        ];
+    }
+    s.sample_ms = s.sample_ms.clamp(500, 10_000);
+    s
+}
+
+fn store_settings(s: &Settings) -> Result<(), String> {
+    let dir = data_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let text = serde_json::to_string_pretty(s).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join("settings.json"), text).map_err(|e| e.to_string())
+}
+
+/// Hooks set up for the original Ace WSL script: programs to stop before a shutdown (they
+/// would bring WSL straight back) and commands to run once it is up again.
+fn legacy_hooks() -> (Vec<String>, Vec<String>) {
+    let base = std::env::var("LOCALAPPDATA").unwrap_or_default();
+    let path = PathBuf::from(base).join("AceWSL").join("config.json");
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let v: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap_or_default();
+    let list = |k: &str| -> Vec<String> {
+        v["hooks"][k]
+            .as_array()
+            .map(|a| a.iter().filter_map(|x| x.as_str()).filter(|s| !s.trim().is_empty()).map(String::from).collect())
+            .unwrap_or_default()
+    };
+    (list("stopBeforeShutdown"), list("afterRestore"))
+}
+
+fn stop_keepalives(patterns: &[String]) {
+    if patterns.is_empty() {
+        return;
+    }
+    let me = std::process::id();
+    let mut sys = System::new();
+    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::everything());
+    for (pid, p) in sys.processes() {
+        if pid.as_u32() == me {
+            continue;
+        }
+        let cmd = p.cmd().iter().map(|s| s.to_string_lossy().to_lowercase()).collect::<Vec<_>>().join(" ");
+        if !cmd.is_empty() && patterns.iter().any(|pat| cmd.contains(&pat.to_lowercase())) {
+            p.kill();
+        }
+    }
+}
+
+fn run_after_restore(cmds: &[String]) {
+    for c in cmds {
+        let mut cmd = std::process::Command::new("cmd.exe");
+        cmd.args(["/c", c]);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        let _ = cmd.spawn();
+    }
+}
+
+fn mark_busy(app: &AppHandle, secs: u64) {
+    if let Some(st) = app.try_state::<AppState>() {
+        *st.busy_until.lock().unwrap() = Instant::now() + Duration::from_secs(secs);
+    }
+}
+
+// ---------- commands ----------
+
+#[tauri::command(async)]
+fn get_specs() -> Result<serde_json::Value, String> {
+    static CACHE: Mutex<Option<serde_json::Value>> = Mutex::new(None);
+    if let Some(v) = CACHE.lock().unwrap().clone() {
+        return Ok(v);
+    }
+    let v = win::specs()?;
+    *CACHE.lock().unwrap() = Some(v.clone());
+    Ok(v)
+}
+
+#[tauri::command(async)]
+fn get_power_plans() -> Result<Vec<win::PowerPlan>, String> {
+    win::power_plans()
+}
+
+#[tauri::command(async)]
+fn set_power_plan(guid: String) -> Result<Vec<win::PowerPlan>, String> {
+    win::set_power_plan(&guid)?;
+    win::power_plans()
+}
+
+#[tauri::command]
+fn get_snapshot(state: State<AppState>) -> Snapshot {
+    state.snap.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn get_settings(state: State<AppState>) -> Settings {
+    state.settings.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn save_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> Result<(), String> {
+    let mut s = settings;
+    s.sample_ms = s.sample_ms.clamp(500, 10_000);
+    store_settings(&s)?;
+    if let Some(t) = app.tray_by_id("cpu") {
+        let _ = t.set_visible(s.show_cpu_icon);
+    }
+    if let Some(t) = app.tray_by_id("mem") {
+        let _ = t.set_visible(s.show_mem_icon);
+    }
+    *state.settings.lock().unwrap() = s.clone();
+    let _ = app.emit("settings", s);
+    Ok(())
+}
+
+#[tauri::command]
+fn popup_mode(state: State<AppState>) -> String {
+    state.popup_mode.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn hide_popup(app: AppHandle) {
+    if let Some(w) = app.get_webview_window("popup") {
+        let _ = w.hide();
+    }
+}
+
+#[tauri::command]
+fn show_main(app: AppHandle, tab: Option<String>) {
+    if let Some(w) = app.get_webview_window("popup") {
+        let _ = w.hide();
+    }
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+        if let Some(t) = tab {
+            let _ = w.emit("goto", t);
+        }
+    }
+}
+
+#[tauri::command]
+fn close_main(app: AppHandle, state: State<AppState>) {
+    if state.settings.lock().unwrap().close_to_tray {
+        if let Some(w) = app.get_webview_window("main") {
+            let _ = w.hide();
+        }
+    } else {
+        app.exit(0);
+    }
+}
+
+#[tauri::command]
+fn quit(app: AppHandle) {
+    app.exit(0);
+}
+
+#[tauri::command]
+fn wsl_start(app: AppHandle, state: State<AppState>) -> Result<(), String> {
+    mark_busy(&app, 6);
+    *state.applied_cfg.lock().unwrap() = Some(wsl::read_config_text());
+    wsl::spawn(&["-e", "true"])?;
+    if state.settings.lock().unwrap().run_hooks {
+        run_after_restore(&legacy_hooks().1);
+    }
+    Ok(())
+}
+
+fn shutdown_blocking(run_hooks: bool) -> Result<(), String> {
+    if run_hooks {
+        stop_keepalives(&legacy_hooks().0);
+    }
+    wsl::run(&["--shutdown"]).map(|_| ())
+}
+
+#[tauri::command]
+async fn wsl_shutdown(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    mark_busy(&app, 8);
+    let hooks = state.settings.lock().unwrap().run_hooks;
+    tauri::async_runtime::spawn_blocking(move || shutdown_blocking(hooks)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn wsl_restart(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    mark_busy(&app, 12);
+    let hooks = state.settings.lock().unwrap().run_hooks;
+    tauri::async_runtime::spawn_blocking(move || shutdown_blocking(hooks)).await.map_err(|e| e.to_string())??;
+    *state.applied_cfg.lock().unwrap() = Some(wsl::read_config_text());
+    wsl::spawn(&["-e", "true"])?;
+    if hooks {
+        run_after_restore(&legacy_hooks().1);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn set_limits(memory_gb: u32, processors: u32) -> Result<(), String> {
+    if memory_gb < 1 || processors < 1 {
+        return Err("memory and processors must be at least 1".into());
+    }
+    wsl::write_changes(&[
+        ("wsl2".into(), "memory".into(), Some(format!("{memory_gb}GB"))),
+        ("wsl2".into(), "processors".into(), Some(processors.to_string())),
+    ])
+}
+
+fn raw_limits() -> (Option<String>, Option<String>) {
+    let entries = wsl::parse_ini(&wsl::read_config_text());
+    let get = |key: &str| entries.iter().find(|(s, k, _)| s.eq_ignore_ascii_case("wsl2") && k.eq_ignore_ascii_case(key)).map(|(_, _, v)| v.clone());
+    (get("memory"), get("processors"))
+}
+
+fn game_popup_open(app: &AppHandle) -> bool {
+    app.try_state::<AppState>().map(|st| *st.popup_mode.lock().unwrap() == "game").unwrap_or(false)
+}
+
+/// The game popup sits in the middle of the main screen and stays until it is answered.
+fn show_game_popup(app: &AppHandle, note: GameNote) {
+    let Some(st) = app.try_state::<AppState>() else { return };
+    st.game.lock().unwrap().note = Some(note);
+    *st.popup_mode.lock().unwrap() = "game".into();
+    let Some(w) = app.get_webview_window("popup") else { return };
+    let _ = w.emit("popup-mode", "game");
+    if let Ok(Some(m)) = w.primary_monitor() {
+        let size = w.outer_size().map(|s| (s.width as f64, s.height as f64)).unwrap_or((340.0, 430.0));
+        let x = m.position().x as f64 + (m.size().width as f64 - size.0) / 2.0;
+        let y = m.position().y as f64 + (m.size().height as f64 - size.1) / 2.0;
+        let _ = w.set_position(PhysicalPosition::new(x, y));
+    }
+    let _ = w.show();
+    let _ = w.set_focus();
+    // Test hook: in a dry run, answer the question after a pause so the whole path can be checked unattended.
+    if game::dry_run() {
+        if let Ok(choice) = std::env::var("ACE_RIG_TEST_CHOICE") {
+            let w = w.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(8));
+                let _ = w.emit("game-test-choice", choice);
+            });
+        }
+    }
+}
+
+#[tauri::command]
+fn get_game_note(state: State<AppState>) -> Option<GameNote> {
+    state.game.lock().unwrap().note.clone()
+}
+
+/// The answer to the game question: "shutdown", "lower" or anything else to leave WSL alone.
+#[tauri::command]
+async fn game_choice(app: AppHandle, state: State<'_, AppState>, choice: String) -> Result<(), String> {
+    let note = state.game.lock().unwrap().note.take();
+    *state.popup_mode.lock().unwrap() = "menu".into();
+    if let Some(w) = app.get_webview_window("popup") {
+        let _ = w.hide();
+    }
+    let Some(note) = note else { return Ok(()) };
+    if note.kind != "ask" {
+        return Ok(());
+    }
+    let dry = game::dry_run();
+    game::log(&data_dir(), &format!("game {} started, choice: {choice}{}", note.game, if dry { " (dry run)" } else { "" }));
+    if choice != "shutdown" && choice != "lower" {
+        return Ok(());
+    }
+    state.game.lock().unwrap().saved = Some(raw_limits());
+    if dry {
+        return Ok(());
+    }
+    let hooks = state.settings.lock().unwrap().run_hooks;
+    mark_busy(&app, 12);
+    if choice == "lower" {
+        wsl::write_changes(&[("wsl2".into(), "memory".into(), Some(format!("{}GB", note.low_gb)))])?;
+    }
+    tauri::async_runtime::spawn_blocking(move || shutdown_blocking(hooks)).await.map_err(|e| e.to_string())??;
+    if choice == "lower" {
+        *state.applied_cfg.lock().unwrap() = Some(wsl::read_config_text());
+        wsl::spawn(&["-e", "true"])?;
+        if hooks {
+            run_after_restore(&legacy_hooks().1);
+        }
+    }
+    Ok(())
+}
+
+/// Called from the sampler with the listed game that is running now, if any.
+fn game_watch(app: &AppHandle, st: &AppState, now: Option<String>, cfg: &game::GameConfig, wsl_running: bool, wsl_mem: u64, enabled: bool) {
+    let was = st.game.lock().unwrap().running.clone();
+    match (was, now) {
+        (None, Some(game)) => {
+            st.game.lock().unwrap().running = Some(game.clone());
+            if enabled && cfg.prompt && wsl_running {
+                let limit = raw_limits().0.unwrap_or_else(|| "the default".into());
+                show_game_popup(app, GameNote { kind: "ask".into(), game, used_gb: wsl_mem as f64 / 1_073_741_824.0, limit, low_gb: cfg.low_gb, wsl_running });
+            }
+        }
+        (Some(game), None) => {
+            let saved = {
+                let mut g = st.game.lock().unwrap();
+                g.running = None;
+                g.saved.take()
+            };
+            // An unanswered question no longer applies once the game has gone.
+            if st.game.lock().unwrap().note.as_ref().map(|n| n.kind == "ask").unwrap_or(false) {
+                st.game.lock().unwrap().note = None;
+                *st.popup_mode.lock().unwrap() = "menu".into();
+                if let Some(w) = app.get_webview_window("popup") {
+                    let _ = w.hide();
+                }
+            }
+            if let Some((mem, cpus)) = saved {
+                let dry = game::dry_run();
+                if !dry {
+                    let _ = wsl::write_changes(&[("wsl2".into(), "memory".into(), mem.clone()), ("wsl2".into(), "processors".into(), cpus)]);
+                    if st.settings.lock().unwrap().run_hooks {
+                        run_after_restore(&legacy_hooks().1);
+                    }
+                }
+                game::log(&data_dir(), &format!("game {game} closed, limit restored{}", if dry { " (dry run)" } else { "" }));
+                let limit = mem.unwrap_or_else(|| "the default".into());
+                show_game_popup(app, GameNote { kind: "restored".into(), game, used_gb: 0.0, limit, low_gb: cfg.low_gb, wsl_running });
+            }
+        }
+        _ => {}
+    }
+}
+
+#[derive(Serialize)]
+struct ConfigEntry {
+    section: String,
+    key: String,
+    value: String,
+}
+
+#[tauri::command]
+fn read_wslconfig() -> Vec<ConfigEntry> {
+    wsl::parse_ini(&wsl::read_config_text()).into_iter().map(|(section, key, value)| ConfigEntry { section, key, value }).collect()
+}
+
+#[derive(Deserialize)]
+struct ConfigChange {
+    section: String,
+    key: String,
+    value: Option<String>,
+}
+
+#[tauri::command]
+fn write_wslconfig(changes: Vec<ConfigChange>) -> Result<(), String> {
+    for c in &changes {
+        let bad = |s: &str| s.is_empty() || s.chars().any(|ch| ch == '\n' || ch == '\r' || ch == '[' || ch == ']' || ch == '=');
+        if bad(&c.section) || bad(&c.key) || c.value.as_deref().map(|v| v.contains('\n') || v.contains('\r')).unwrap_or(false) {
+            return Err(format!("not a valid setting: {}.{}", c.section, c.key));
+        }
+    }
+    let list: Vec<_> = changes.into_iter().map(|c| (c.section, c.key, c.value.filter(|v| !v.trim().is_empty()))).collect();
+    wsl::write_changes(&list)
+}
+
+fn known_distro(name: &str) -> Result<(), String> {
+    if wsl::list_distros().iter().any(|d| d.name == name) {
+        Ok(())
+    } else {
+        Err(format!("no distro called {name}"))
+    }
+}
+
+#[tauri::command]
+fn distro_terminate(app: AppHandle, name: String) -> Result<(), String> {
+    known_distro(&name)?;
+    mark_busy(&app, 4);
+    wsl::run(&["--terminate", &name]).map(|_| ())
+}
+
+#[tauri::command]
+fn distro_start(app: AppHandle, name: String) -> Result<(), String> {
+    known_distro(&name)?;
+    mark_busy(&app, 6);
+    wsl::spawn(&["-d", &name, "-e", "true"])
+}
+
+#[tauri::command]
+fn distro_set_default(name: String) -> Result<(), String> {
+    known_distro(&name)?;
+    wsl::run(&["--set-default", &name]).map(|_| ())
+}
+
+#[tauri::command]
+fn distro_shell(name: String) -> Result<(), String> {
+    known_distro(&name)?;
+    wsl::open_shell(&name)
+}
+
+// ---------- tray ----------
+
+fn icon(rgba: Vec<u8>) -> Image<'static> {
+    Image::new_owned(rgba, icons::SIZE as u32, icons::SIZE as u32)
+}
+
+/// The chosen built-in mark, optionally recoloured. A glyph.png in %LOCALAPPDATA%\AceRig or
+/// beside the exe still wins over the built-in "spliced" mark.
+fn load_glyph(name: &str, tint: &str) -> Vec<u8> {
+    let built_in: &[u8] = match name {
+        "combined" => include_bytes!("../icons/glyph-combined.png"),
+        "acemedia" => include_bytes!("../icons/glyph-acemedia.png"),
+        "host" => include_bytes!("../icons/glyph-host.png"),
+        _ => include_bytes!("../icons/glyph.png"),
+    };
+    let mut base = None;
+    if name == "spliced" || name.is_empty() {
+        let mut candidates = vec![data_dir().join("glyph.png")];
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                candidates.push(dir.join("glyph.png"));
+                candidates.push(dir.join("assets").join("glyph.png"));
+            }
+        }
+        base = candidates.iter().find_map(|p| Image::from_path(p).ok()).map(|img| icons::fit(img.rgba(), img.width() as usize, img.height() as usize));
+    }
+    let mut base = base.unwrap_or_else(|| match Image::from_bytes(built_in) {
+        Ok(img) => icons::fit(img.rgba(), img.width() as usize, img.height() as usize),
+        Err(_) => icons::standin(ACCENT),
+    });
+    if let Some(rgb) = icons::parse_hex(tint) {
+        icons::tint(&mut base, rgb);
+    }
+    base
+}
+
+fn show_popup(app: &AppHandle, mode: &str, at: PhysicalPosition<f64>) {
+    let Some(w) = app.get_webview_window("popup") else { return };
+    if let Some(st) = app.try_state::<AppState>() {
+        *st.popup_mode.lock().unwrap() = mode.to_string();
+    }
+    let _ = w.emit("popup-mode", mode.to_string());
+    let size = w.outer_size().map(|s| (s.width as f64, s.height as f64)).unwrap_or((340.0, 430.0));
+    let mut x = at.x - size.0 / 2.0;
+    let mut y = at.y - size.1 - 14.0;
+    if let Ok(monitors) = w.available_monitors() {
+        let hit = monitors.iter().find(|m| {
+            let p = m.position();
+            let s = m.size();
+            at.x >= p.x as f64 && at.x < (p.x + s.width as i32) as f64 && at.y >= p.y as f64 && at.y < (p.y + s.height as i32) as f64
+        });
+        if let Some(m) = hit {
+            let (mx, my) = (m.position().x as f64, m.position().y as f64);
+            let (mw, mh) = (m.size().width as f64, m.size().height as f64);
+            if at.y < my + mh / 2.0 {
+                y = at.y + 14.0;
+            }
+            x = x.clamp(mx + 8.0, (mx + mw - size.0 - 8.0).max(mx + 8.0));
+            y = y.clamp(my + 8.0, (my + mh - size.1 - 8.0).max(my + 8.0));
+        }
+    }
+    let _ = w.set_position(PhysicalPosition::new(x, y));
+    let _ = w.show();
+    let _ = w.set_focus();
+}
+
+fn build_tray(app: &AppHandle, id: &'static str, tip: &str, rgba: Vec<u8>) -> tauri::Result<()> {
+    TrayIconBuilder::with_id(id)
+        .icon(icon(rgba))
+        .tooltip(tip)
+        .on_tray_icon_event(move |tray, event| {
+            if let TrayIconEvent::Click { button_state: MouseButtonState::Up, position, .. } = event {
+                let mode = match id {
+                    "cpu" => "cpu",
+                    "mem" => "mem",
+                    _ => "menu",
+                };
+                show_popup(tray.app_handle(), mode, position);
+            }
+        })
+        .build(app)?;
+    Ok(())
+}
+
+// ---------- sampler ----------
+
+fn sampler(app: AppHandle) {
+    let mut glyph_key = (String::new(), String::from("?"));
+    let mut glyph_base = Vec::new();
+    let mut sys = System::new();
+    let mut nets = Networks::new_with_refreshed_list();
+    let mut disks = Disks::new_with_refreshed_list();
+    sys.refresh_cpu_usage();
+    let mut cpu_hist: VecDeque<(f32, f32)> = VecDeque::with_capacity(HISTORY);
+    let mut mem_hist: VecDeque<(f32, f32)> = VecDeque::with_capacity(HISTORY);
+    let mut distros: Vec<wsl::Distro> = Vec::new();
+    let mut last_sample = Instant::now() - Duration::from_secs(60);
+    let mut last_distros = Instant::now() - Duration::from_secs(60);
+    let mut last_disks = Instant::now();
+    let mut was_running: Option<bool> = None;
+    let mut state_changed_at = Instant::now() - Duration::from_secs(60);
+    let mut frame: u32 = 0;
+    let mut last_glyph: (bool, bool, u32) = (false, false, u32::MAX);
+    let mut active = false;
+    let mut running = false;
+    let mut vm_cpu: Option<perf::VmCpu> = None;
+    let gpu = perf::Gpu::new();
+
+    loop {
+        std::thread::sleep(Duration::from_millis(140));
+        let Some(st) = app.try_state::<AppState>() else { continue };
+        let settings = st.settings.lock().unwrap().clone();
+
+        if last_sample.elapsed() >= Duration::from_millis(settings.sample_ms) {
+            let secs = last_sample.elapsed().as_secs_f64().min(30.0).max(0.2);
+            last_sample = Instant::now();
+            sys.refresh_cpu_usage();
+            sys.refresh_memory();
+            sys.refresh_processes(ProcessesToUpdate::All, true);
+            nets.refresh(true);
+            if last_disks.elapsed() > Duration::from_secs(30) {
+                disks.refresh(true);
+                last_disks = Instant::now();
+            }
+            let cores = sys.cpus().len().max(1) as f32;
+            let mut wsl_cpu = 0.0f32;
+            let mut wsl_mem = 0u64;
+            running = false;
+            for p in sys.processes().values() {
+                let name = p.name().to_string_lossy().to_lowercase();
+                if name.starts_with("vmmem") {
+                    running = true;
+                    wsl_cpu += p.cpu_usage();
+                    wsl_mem += p.memory();
+                }
+            }
+            let game_cfg = game::config();
+            let game_now = game::find(sys.processes().values().filter_map(|p| p.name().to_str()), &game_cfg.processes);
+            game_watch(&app, &st, game_now, &game_cfg, running, wsl_mem, settings.game_watch);
+            // The VM is a protected process: its CPU time comes from performance counters.
+            if running {
+                if vm_cpu.is_none() {
+                    vm_cpu = perf::VmCpu::new();
+                }
+                match vm_cpu.as_ref().and_then(|c| c.sample()) {
+                    Some(v) => wsl_cpu = v,
+                    None => vm_cpu = None,
+                }
+            } else {
+                vm_cpu = None;
+            }
+            let (mut hrx, mut htx, mut wrx, mut wtx) = (0u64, 0u64, 0u64, 0u64);
+            for (name, data) in &nets {
+                let lower = name.to_lowercase();
+                if lower.contains("wsl") {
+                    wrx += data.received();
+                    wtx += data.transmitted();
+                } else if !lower.contains("loopback") {
+                    hrx += data.received();
+                    htx += data.transmitted();
+                }
+            }
+            let sys_drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into()).to_lowercase();
+            let (mut dt, mut du) = (0u64, 0u64);
+            for d in disks.list() {
+                if d.mount_point().to_string_lossy().to_lowercase().starts_with(&sys_drive) {
+                    dt = d.total_space();
+                    du = d.total_space().saturating_sub(d.available_space());
+                }
+            }
+            if last_distros.elapsed() > Duration::from_secs(5) || was_running != Some(running) {
+                distros = wsl::list_distros();
+                last_distros = Instant::now();
+            }
+            let cfg = wsl::read_config_text();
+            if was_running != Some(running) {
+                if was_running.is_some() {
+                    state_changed_at = Instant::now();
+                    *st.applied_cfg.lock().unwrap() = if running { Some(cfg.clone()) } else { None };
+                }
+                was_running = Some(running);
+            }
+            let pending = running && st.applied_cfg.lock().unwrap().as_ref().map(|a| *a != cfg).unwrap_or(false);
+            let (limit_mem_gb, limit_cpus) = wsl::limits(&cfg);
+            let host_cpu = (sys.global_cpu_usage() / 100.0).clamp(0.0, 1.0);
+            let wsl_cpu = (wsl_cpu / cores / 100.0).clamp(0.0, 1.0);
+            let busy = *st.busy_until.lock().unwrap() > Instant::now();
+            active = busy || state_changed_at.elapsed() < Duration::from_secs(4) || (running && wsl_cpu * 100.0 >= settings.glitch_cpu_percent);
+
+            let total = sys.total_memory().max(1);
+            if cpu_hist.len() == HISTORY {
+                cpu_hist.pop_front();
+                mem_hist.pop_front();
+            }
+            cpu_hist.push_back((host_cpu, wsl_cpu));
+            mem_hist.push_back((sys.used_memory() as f32 / total as f32, wsl_mem as f32 / total as f32));
+
+            let gpu_now = gpu.as_ref().and_then(|g| g.sample());
+            let snap = Snapshot {
+                cores: cores as u32,
+                host_cpu,
+                host_mem_total: sys.total_memory(),
+                host_mem_used: sys.used_memory(),
+                host_disk_total: dt,
+                host_disk_used: du,
+                host_net_rx: hrx as f64 / secs,
+                host_net_tx: htx as f64 / secs,
+                wsl_running: running,
+                wsl_cpu,
+                wsl_mem,
+                wsl_disk: distros.iter().map(|d| d.disk_bytes).sum(),
+                wsl_net_rx: wrx as f64 / secs,
+                wsl_net_tx: wtx as f64 / secs,
+                gpu_seen: gpu_now.is_some(),
+                gpu_load: gpu_now.map(|g| g.0).unwrap_or(0.0),
+                gpu_mem: gpu_now.map(|g| g.1).unwrap_or(0),
+                limit_mem_gb,
+                limit_cpus,
+                config_pending: pending,
+                active,
+                distros: distros.clone(),
+            };
+            *st.snap.lock().unwrap() = snap.clone();
+            let _ = app.emit("snapshot", &snap);
+
+            let gb = |b: u64| b as f64 / 1_073_741_824.0;
+            if let Some(t) = app.tray_by_id("cpu") {
+                let v: Vec<_> = cpu_hist.iter().copied().collect();
+                let _ = t.set_icon(Some(icon(icons::chart(&v, ACCENT))));
+                let _ = t.set_tooltip(Some(format!("CPU: WSL {:.0}% of PC, PC total {:.0}%", wsl_cpu * 100.0, host_cpu * 100.0)));
+            }
+            if let Some(t) = app.tray_by_id("mem") {
+                let v: Vec<_> = mem_hist.iter().copied().collect();
+                let _ = t.set_icon(Some(icon(icons::chart(&v, ACCENT))));
+                let _ = t.set_tooltip(Some(format!("Memory: WSL {:.1} GB, PC {:.1} of {:.0} GB", gb(wsl_mem), gb(sys.used_memory()), gb(total))));
+            }
+            if let Some(t) = app.tray_by_id("rig") {
+                let tip = if running { format!("Ace Rig: WSL running, {:.1} GB", gb(wsl_mem)) } else { "Ace Rig: WSL stopped".to_string() };
+                let _ = t.set_tooltip(Some(tip));
+            }
+        }
+
+        if glyph_key.0 != settings.tray_icon || glyph_key.1 != settings.tray_tint {
+            glyph_key = (settings.tray_icon.clone(), settings.tray_tint.clone());
+            glyph_base = load_glyph(&glyph_key.0, &glyph_key.1);
+            last_glyph = (false, false, u32::MAX);
+        }
+        let glitching = active && settings.glitch;
+        if glitching {
+            frame = frame.wrapping_add(1);
+        }
+        let want = (running, glitching, if glitching { frame } else { 0 });
+        if want != last_glyph {
+            last_glyph = want;
+            if let Some(t) = app.tray_by_id("rig") {
+                let _ = t.set_icon(Some(icon(icons::glyph(&glyph_base, frame, glitching, running))));
+            }
+        }
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let settings = load_settings();
+    let (show_cpu, show_mem) = (settings.show_cpu_icon, settings.show_mem_icon);
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            show_main(app.clone(), None);
+        }))
+        .manage(AppState {
+            snap: Mutex::new(Snapshot::default()),
+            settings: Mutex::new(settings),
+            popup_mode: Mutex::new("menu".into()),
+            busy_until: Mutex::new(Instant::now()),
+            applied_cfg: Mutex::new(None),
+            game: Mutex::new(Game::default()),
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_snapshot,
+            get_settings,
+            save_settings,
+            popup_mode,
+            hide_popup,
+            show_main,
+            close_main,
+            quit,
+            wsl_start,
+            wsl_shutdown,
+            wsl_restart,
+            set_limits,
+            read_wslconfig,
+            write_wslconfig,
+            distro_terminate,
+            distro_start,
+            distro_set_default,
+            distro_shell,
+            get_specs,
+            get_power_plans,
+            set_power_plan,
+            get_game_note,
+            game_choice
+        ])
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            let blank = icons::chart(&[], ACCENT);
+            build_tray(&handle, "mem", "Memory", blank.clone())?;
+            build_tray(&handle, "cpu", "CPU", blank)?;
+            build_tray(&handle, "rig", "Ace Rig", icons::glyph(&load_glyph("spliced", ""), 0, false, false))?;
+            if let Some(t) = handle.tray_by_id("cpu") {
+                let _ = t.set_visible(show_cpu);
+            }
+            if let Some(t) = handle.tray_by_id("mem") {
+                let _ = t.set_visible(show_mem);
+            }
+            // `--popup cpu|mem|menu` opens a tray popup at start, for checking them without a mouse.
+            let args: Vec<String> = std::env::args().collect();
+            if let Some(mode) = args.iter().position(|a| a == "--popup").and_then(|i| args.get(i + 1)).cloned() {
+                let h = handle.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_secs(5));
+                    show_popup(&h, &mode, PhysicalPosition::new(600.0, 700.0));
+                });
+            }
+            // `--show --tab distros` opens the window on a given tab.
+            if let Some(tab) = args.iter().position(|a| a == "--tab").and_then(|i| args.get(i + 1)).cloned() {
+                let h = handle.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_secs(3));
+                    show_main(h, Some(tab));
+                });
+            }
+            std::thread::spawn(move || sampler(handle));
+            if std::env::args().any(|a| a == "--show") {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.show();
+                }
+            }
+            Ok(())
+        })
+        .on_window_event(|window, event| match event {
+            WindowEvent::Focused(false) if window.label() == "popup" && !std::env::args().any(|a| a == "--pin-popup") && !game_popup_open(window.app_handle()) => {
+                let _ = window.hide();
+            }
+            WindowEvent::CloseRequested { api, .. } => {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+            _ => {}
+        })
+        .run(tauri::generate_context!())
+        .expect("error while running Ace Rig");
+}
