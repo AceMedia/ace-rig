@@ -7,6 +7,8 @@ license = "GPL-3.0-or-later"
 publish = false
 
 [dependencies]
+taskbar-xaml = { path = "../xaml" }
+windows-core.workspace = true
 taskbar-hook = { path = ".." }
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",

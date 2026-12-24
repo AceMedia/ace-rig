@@ -53,11 +53,16 @@ impl Host {
         let mut child = Command::new(HOST).args(["bar", &class, edge]).args(more).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
         let mut h = Host { to: child.stdin.take().unwrap(), from: BufReader::new(child.stdout.take().unwrap()), child, class, dir };
         assert!(h.read().starts_with("ready"));
+        if more.contains(&"--xaml") {
+            h.until("the island is laid out", |h| h.look("Icon2").0[3] > 0);
+        }
         h
     }
     fn read(&mut self) -> String {
         let mut s = String::new();
-        self.from.read_line(&mut s).unwrap();
+        if self.from.read_line(&mut s).unwrap() == 0 {
+            panic!("the stand-in ended: {:?}", self.child.wait());
+        }
         s.trim().to_string()
     }
     fn say(&mut self, what: &str) {
@@ -498,4 +503,215 @@ fn a_hidden_window_keeps_the_whole_screen_free() {
     h.ask("show 1");
     eventually("back to its own space", || s.work_area() == h.work(100));
     s.stop().unwrap();
+}
+
+// ---- 4 to 6. What is inside the bar, on a real XAML island
+
+use taskbar_hook::proto::{CAP_ALIGN, CAP_DOCK, CAP_KNOWN, CAP_MENU};
+
+/// A thickness of its own is not asked for, nor the menu, unless a test does.
+fn quiet() -> Config {
+    Config { menu: false, ..Default::default() }
+}
+
+impl Host {
+    /// An element's place in the island, its opacity, and whether its transform is untouched.
+    fn look(&mut self, name: &str) -> (Vec<i32>, f64, bool) {
+        let s = self.ask(&format!("look {name}"));
+        let v: Vec<&str> = s.split(' ').collect();
+        assert_eq!(v.len(), 6, "{s}");
+        (v[..4].iter().map(|n| n.parse().unwrap()).collect(), v[4].parse().unwrap(), v[5] == "true")
+    }
+    /// A message to the window that Windows gives the island's pointer input to.
+    fn input(&mut self, m: u32, wp: WPARAM, x: i32, y: i32) {
+        assert_eq!(self.ask(&format!("input {m} {wp} {x} {y}")), "true");
+    }
+}
+
+const RIGHT: WPARAM = 0x0020 << 16;
+
+fn known(s: &Session, want: u32) {
+    eventually("the elements are found", || s.caps() & CAP_KNOWN != 0);
+    assert_eq!(s.caps() & (CAP_MENU | CAP_ALIGN | CAP_DOCK), want, "{}", s.remark());
+}
+
+const ALL: u32 = CAP_MENU | CAP_ALIGN | CAP_DOCK;
+
+#[test]
+fn right_click_on_empty_space_only() {
+    let mut h = Host::new("right", &["--xaml"]);
+    let (s, rx) = h.load(Config::default());
+    known(&s, ALL);
+    s.apply(thick(100)).unwrap();
+    let width = |h: &mut Host| h.look("Taskbar_TaskbarFrame").0[2];
+    h.until("the elements fill a wider bar", |h| width(h) == 100 && h.look("SystemTray_SystemTrayFrame").0[2] == 100);
+    s.apply(Config::default()).unwrap();
+    h.until("and a narrow one again", |h| width(h) == 48 && h.rect() == NATIVE);
+    let click = |h: &mut Host, x: i32, y: i32| {
+        h.input(WM_POINTERDOWN, RIGHT | 9, x, y);
+        h.input(WM_POINTERUPDATE, RIGHT | 9, x, y);
+        h.input(WM_POINTERUP, 9, x, y);
+        rx.recv_timeout(Duration::from_millis(400)).ok()
+    };
+    let menu = |x: i32, y: i32| Some(Event::Menu { x: SCREEN.l + x, y: SCREEN.t + y });
+    wait_for(&rx, |e| *e == Event::Healthy);
+    assert_eq!(click(&mut h, 2530, 200), menu(2530, 200), "empty");
+    assert_eq!(click(&mut h, 2530, 720), None, "an icon");
+    assert_eq!(click(&mut h, 2530, 1430), None, "the tray");
+    assert_eq!(click(&mut h, 2530, 1100), menu(2530, 1100), "empty again");
+    h.ask("shift 1");
+    assert_eq!(click(&mut h, 2530, 200), None, "with Shift it is Windows' own menu");
+    h.ask("shift 0");
+    // The same for ordinary mouse messages, where it can be seen that they get through.
+    let w = h.window();
+    let send = |m: u32, y: i32| unsafe { SendMessageW(w, m, 0, point(20, y)) };
+    send(WM_RBUTTONDOWN, 200);
+    send(WM_RBUTTONUP, 200);
+    assert_eq!(h.ask("clicks"), "0");
+    send(WM_RBUTTONDOWN, 720);
+    send(WM_RBUTTONUP, 720);
+    assert_eq!(h.ask("clicks"), "1");
+    s.apply(Config { menu: false, ..Config::default() }).unwrap();
+    h.ask("rect");
+    send(WM_RBUTTONDOWN, 200);
+    send(WM_RBUTTONUP, 200);
+    assert_eq!(h.ask("clicks"), "2", "switched off");
+    s.stop().unwrap();
+}
+
+#[test]
+fn icons_go_where_they_are_told_on_every_edge() {
+    for (edge, vertical) in [("right", true), ("left", true), ("bottom", false), ("top", false)] {
+        let mut h = Host::new(edge, &["--xaml"]);
+        let before = h.look("TaskbarFrameRepeater");
+        assert!(before.2);
+        let length = if vertical { 1440 } else { 2560 };
+        let (s, _rx) = h.load(Config { align: 0, ..quiet() });
+        known(&s, ALL);
+        let from = |h: &mut Host| h.look("TaskbarFrameRepeater").0[if vertical { 1 } else { 0 }];
+        h.until("start", |h| from(h).abs() <= 1);
+        s.apply(Config { align: 2, ..quiet() }).unwrap();
+        h.until("end, before the tray", |h| (from(h) - (length - 200 - 220)).abs() <= 1);
+        s.apply(Config { align: 1, ..quiet() }).unwrap();
+        h.until("centre", |h| (from(h) - (length - 220) / 2).abs() <= 1);
+        s.apply(quiet()).unwrap();
+        h.until("as Windows has it", |h| h.look("TaskbarFrameRepeater") == before);
+        s.apply(Config { align: 0, ..quiet() }).unwrap();
+        h.until("start again", |h| from(h).abs() <= 1);
+        s.stop().unwrap();
+        assert_eq!(h.look("TaskbarFrameRepeater"), before, "{edge}");
+    }
+}
+
+#[test]
+fn a_dock_floats_is_short_and_goes_away_again() {
+    let mut h = Host::new("right", &["--xaml"]);
+    let parts = ["TaskbarFrameRepeater", "SystemTray_SystemTrayFrame", "BackgroundFill", "Icon2"];
+    let before: Vec<_> = parts.iter().map(|p| h.look(p)).collect();
+    let dock = Config { dock: true, thickness: 60, gap: 10, radius: 16, opacity: Some(40), ..quiet() };
+    let (s, _rx) = h.load(dock);
+    known(&s, ALL);
+    // 60 and the gap of 10; five icons of 44, a tray of 200, and 8 around each.
+    h.until("the window makes room", |h| h.rect() == Rect::new(2490, 0, 2560, 1440));
+    let length = 220 + 200 + 24;
+    let start = (1440 - length) / 2;
+    let near = |h: &mut Host, l: i32, t: i32, r: i32, b: i32| {
+        let s = h.ask("region");
+        let v: Vec<i32> = s.split(' ').filter_map(|n| n.parse().ok()).collect();
+        v.len() == 4 && v.iter().zip([l, t, r, b]).all(|(a, b)| (a - b).abs() <= 1)
+    };
+    h.until("its shape", |h| near(h, 0, start, 60, start + length));
+    h.until("icons inside", |h| (h.look("TaskbarFrameRepeater").0[1] - (start + 8)).abs() <= 1);
+    assert!((h.look("SystemTray_SystemTrayFrame").0[1] - (start + 8 + 220 + 8)).abs() <= 1);
+    assert_eq!(h.look("BackgroundFill").1, 0.4);
+    let middle = |h: &mut Host| {
+        let r = h.look("Icon2").0;
+        r[0] + r[2]
+    };
+    h.until("centred in what shows", |h| (middle(h) - 60).abs() <= 2);
+    eventually("the work area follows", || s.work_area() == h.work(70));
+    s.apply(Config { align: 0, ..dock }).unwrap();
+    h.until("at the start", |h| near(h, 0, 10, 60, 10 + length));
+    s.apply(Config { align: 2, ..dock }).unwrap();
+    h.until("at the end", |h| near(h, 0, 1430 - length, 60, 1430));
+    s.apply(quiet()).unwrap();
+    h.until("a bar again", |h| h.rect() == NATIVE && h.ask("region") == "none");
+    s.apply(dock).unwrap();
+    h.until("a dock again", |h| near(h, 0, start, 60, start + length));
+    s.stop().unwrap();
+    assert_eq!((h.rect(), h.ask("region")), (NATIVE, "none".into()));
+    h.until("everything as it was", |h| parts.iter().map(|p| h.look(p)).collect::<Vec<_>>() == before);
+}
+
+#[test]
+fn icons_grow_under_the_pointer() {
+    let mut h = Host::new("right", &["--xaml"]);
+    let before: Vec<_> = (0..5).map(|i| h.look(&format!("Icon{i}"))).collect();
+    let (s, _rx) = h.load(Config { magnify: 150, ..quiet() });
+    known(&s, ALL);
+    h.input(WM_POINTERUPDATE, 1, 2530, 720);
+    let tall = |h: &mut Host, i: i32| {
+        let r = h.look(&format!("Icon{i}")).0;
+        r[3] - r[1]
+    };
+    h.until("the middle one grows", |h| (tall(h, 2) - 66).abs() <= 1);
+    let (a, b) = (tall(&mut h, 1), tall(&mut h, 0));
+    assert!(a > 50 && a < 66 && b >= 44 && b < a, "{a} {b}");
+    let mut last = -10000;
+    for i in 0..5 {
+        let r = h.look(&format!("Icon{i}")).0;
+        assert!(r[1] >= last - 1, "they make room for each other");
+        last = r[3];
+    }
+    h.input(WM_POINTERLEAVE, 1, 0, 0);
+    h.until("back", |h| (0..5).map(|i| h.look(&format!("Icon{i}"))).collect::<Vec<_>>() == before);
+    s.stop().unwrap();
+}
+
+#[test]
+fn new_elements_are_found_again() {
+    let mut h = Host::new("right", &["--xaml"]);
+    let (s, _rx) = h.load(Config { align: 0, ..quiet() });
+    known(&s, ALL);
+    h.until("start", |h| h.look("TaskbarFrameRepeater").0[1] <= 1);
+    assert_eq!(h.ask("renew"), "ok");
+    h.until("start, on the new ones", |h| h.look("TaskbarFrameRepeater").0[1] <= 1);
+    s.stop().unwrap();
+    assert!(h.look("TaskbarFrameRepeater").2);
+}
+
+#[test]
+fn a_file_keeps_it_out_of_the_xaml() {
+    let mut h = Host::new("right", &["--xaml"]);
+    std::fs::write(h.dir.join("NO-XAML"), "").unwrap();
+    let (s, _rx) = h.load(Config { dock: true, align: 0, ..thick(100) });
+    h.until("size still works", |h| h.rect() == WIDE);
+    known(&s, 0);
+    assert_eq!(h.ask("region"), "none");
+    s.stop().unwrap();
+    h.until("and it unloads", |h| h.ask("loaded") == "false");
+}
+
+#[test]
+fn killing_ace_rig_undoes_the_xaml_too_and_reloads_do_not_leak() {
+    let mut h = Host::new("right", &["--xaml"]);
+    let before = h.look("TaskbarFrameRepeater");
+    let cycle = |h: &mut Host| {
+        let (s, _rx) = h.load(Config { align: 0, dock: true, ..thick(80) });
+        known(&s, ALL);
+        h.until("a dock", |h| h.ask("region") != "none");
+        s.stop().unwrap();
+        assert_eq!(h.look("TaskbarFrameRepeater"), before);
+    };
+    for _ in 0..5 {
+        cycle(&mut h);
+    }
+    let count: i32 = h.ask("handles").parse().unwrap();
+    for _ in 0..50 {
+        cycle(&mut h);
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    let after: i32 = h.ask("handles").parse().unwrap();
+    assert!((after - count).abs() <= 5, "{count} handles became {after}; still loaded: {}", h.ask("loaded"));
+    println!("handles {count} -> {after}, still loaded: {}", h.ask("loaded"));
 }

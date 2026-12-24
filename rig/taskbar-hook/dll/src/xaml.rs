@@ -1,0 +1,524 @@
+//! What is done to the elements inside the taskbar: where the icons sit, the dock's shape,
+//! growing icons, the background, and telling empty space from icons.
+//! Everything here runs on the taskbar's own thread.
+//!
+//! Only properties of existing elements are changed, never the tree. Each one is noted
+//! before its first change and put back on leaving. A property that Explorer has already
+//! given a value that could not be put back is left alone.
+
+use crate::tap;
+use std::collections::HashMap;
+use taskbar_hook::geom::{self, Edge};
+use taskbar_hook::proto::{self, Config};
+use taskbar_xaml::*;
+use windows_core::{IInspectable, Interface, Result};
+
+/// Space around the icons of a dock, in the units of XAML (pixels at 100%).
+const PAD: f64 = 8.0;
+
+/// Elements that are only there to hold or draw others. A right-click that meets nothing
+/// else was on an empty part. Anything not listed counts as something of Windows' own.
+const EMPTY: [&str; 13] = [
+    "Taskbar.TaskbarFrame",
+    "Taskbar.TaskbarBackground",
+    "Microsoft.UI.Xaml.Controls.ItemsRepeater",
+    "Windows.UI.Xaml.Controls.Grid",
+    "Windows.UI.Xaml.Controls.Border",
+    "Windows.UI.Xaml.Controls.Canvas",
+    "Windows.UI.Xaml.Controls.StackPanel",
+    "Windows.UI.Xaml.Controls.ContentPresenter",
+    "Windows.UI.Xaml.Controls.ItemsPresenter",
+    "Windows.UI.Xaml.Controls.ScrollViewer",
+    "Windows.UI.Xaml.Controls.ScrollContentPresenter",
+    "Windows.UI.Xaml.Shapes.Rectangle",
+    "Windows.UI.Xaml.Shapes.Path",
+];
+
+/// The part of a dock's window that shows, in the window's own pixels.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Shown {
+    pub l: i32,
+    pub t: i32,
+    pub r: i32,
+    pub b: i32,
+    pub radius: i32,
+}
+
+/// The bar around the elements, as the window side knows it.
+#[derive(Clone, Copy)]
+pub struct Around {
+    pub edge: Edge,
+    /// The window's size in real pixels.
+    pub size: (i32, i32),
+    pub dpi: u32,
+}
+
+struct Noted {
+    on: UIElement,
+    what: DependencyProperty,
+    was: Option<IInspectable>,
+}
+
+pub struct Xaml {
+    pretend: bool,
+    top: UIElement,
+    frame: FrameworkElement,
+    icons: Option<FrameworkElement>,
+    tray: Option<FrameworkElement>,
+    background: Option<FrameworkElement>,
+    noted: Vec<Noted>,
+    moved: HashMap<usize, (UIElement, CompositeTransform)>,
+    /// How far the growing of icons has come, 0 to 1, and where the pointer is.
+    grown: f64,
+    pointer: Option<f64>,
+    leaving: bool,
+}
+
+fn children(of: &DependencyObject) -> Vec<DependencyObject> {
+    let n = VisualTreeHelper::GetChildrenCount(of).unwrap_or(0).clamp(0, 2000);
+    (0..n).filter_map(|i| VisualTreeHelper::GetChild(of, i).ok()).collect()
+}
+
+/// An element's class. The stand-in cannot have the taskbar's classes, so there a name with
+/// an underscore stands for one.
+fn class_of(e: &IInspectable, pretend: bool) -> String {
+    if pretend {
+        let name = e.cast::<FrameworkElement>().and_then(|f| f.Name()).unwrap_or_default().to_string();
+        if name.starts_with("Taskbar_") || name.starts_with("SystemTray_") {
+            return name.replacen('_', ".", 1);
+        }
+    }
+    e.GetRuntimeClassName().unwrap_or_default().to_string()
+}
+
+/// Whether an element has no transform of its own: none, or the one that does nothing which
+/// XAML shows in its place.
+fn untouched(e: &UIElement) -> bool {
+    let Ok(t) = e.RenderTransform() else { return true };
+    let same = |x: f32, y: f32| t.TransformPoint(Point { X: x, Y: y }).is_ok_and(|p| (p.X - x).abs() < 0.001 && (p.Y - y).abs() < 0.001);
+    let unset = UIElement::RenderTransformProperty().and_then(|p| Ok(e.ReadLocalValue(&p)? == DependencyProperty::UnsetValue()?));
+    unset.unwrap_or(false) && same(0.0, 0.0) && same(100.0, 50.0)
+}
+
+fn key(e: &UIElement) -> usize {
+    // One object may have several interface pointers; its IUnknown is always the same.
+    e.cast::<windows_core::IUnknown>().map_or(0, |u| u.as_raw() as usize)
+}
+
+impl Xaml {
+    /// Finds the taskbar among the elements the diagnostics listed.
+    pub fn find(handles: &[u64], pretend: bool) -> std::result::Result<Xaml, String> {
+        let mut frames: Vec<FrameworkElement> = Vec::new();
+        for e in handles.iter().filter_map(|&h| tap::element(h)) {
+            if class_of(&e, pretend) == "Taskbar.TaskbarFrame" {
+                if let Ok(f) = e.cast() {
+                    if !frames.contains(&f) {
+                        frames.push(f);
+                    }
+                }
+            }
+        }
+        // One per screen. With several it is not certain which is this window's.
+        let [frame] = &frames[..] else {
+            return Err(format!("{} taskbars were found inside Explorer, not one ({} elements).", frames.len(), handles.len()));
+        };
+        let mut top: DependencyObject = frame.cast().map_err(|e| e.to_string())?;
+        while let Ok(up) = VisualTreeHelper::GetParent(&top) {
+            top = up;
+        }
+        let mut x = Xaml {
+            pretend,
+            top: top.cast().map_err(|e| e.to_string())?,
+            frame: frame.clone(),
+            icons: None,
+            tray: None,
+            background: None,
+            noted: Vec::new(),
+            moved: HashMap::new(),
+            grown: 0.0,
+            pointer: None,
+            leaving: false,
+        };
+        let mut open = vec![top];
+        let mut seen = 0;
+        while let Some(e) = open.pop() {
+            seen += 1;
+            if seen > 5000 {
+                break;
+            }
+            if let Ok(f) = e.cast::<FrameworkElement>() {
+                let name = f.Name().unwrap_or_default().to_string();
+                match name.as_str() {
+                    "TaskbarFrameRepeater" => x.icons = Some(f.clone()),
+                    "BackgroundFill" if x.background.is_none() => x.background = Some(f.clone()),
+                    _ => {}
+                }
+                if x.tray.is_none() && class_of(&f.cast().unwrap(), pretend) == "SystemTray.SystemTrayFrame" {
+                    x.tray = Some(f);
+                }
+            }
+            open.extend(children(&e));
+        }
+        Ok(x)
+    }
+
+    /// What can be done here, as CAP_ flags.
+    pub fn caps(&self) -> u32 {
+        let free = |e: &Option<FrameworkElement>| e.as_ref().is_some_and(|e| self.ours(e) || e.cast().is_ok_and(|e| untouched(&e)));
+        let mut caps = proto::CAP_MENU;
+        if free(&self.icons) {
+            caps |= proto::CAP_ALIGN;
+            if free(&self.tray) && self.background.is_some() {
+                caps |= proto::CAP_DOCK;
+            }
+        }
+        caps
+    }
+
+    fn ours(&self, e: &FrameworkElement) -> bool {
+        e.cast::<UIElement>().is_ok_and(|e| self.moved.contains_key(&key(&e)))
+    }
+
+    /// False once Explorer has replaced these elements.
+    pub fn alive(&self) -> bool {
+        self.frame.IsLoaded().unwrap_or(false) && self.icons.as_ref().is_none_or(|i| i.IsLoaded().unwrap_or(false))
+    }
+
+    /// Whether nothing but the bar itself is at this place (window pixels).
+    pub fn is_empty(&self, x: i32, y: i32, dpi: u32) -> bool {
+        let at = |v: i32| v as f32 * 96.0 / dpi as f32;
+        // Gaps between the tray's icons belong to the tray, though nothing in them is hit.
+        let covers = |e: &FrameworkElement| -> Result<bool> {
+            let s = e.ActualSize()?;
+            let r = e.TransformToVisual(&self.top)?.TransformBounds(Rect { X: 0.0, Y: 0.0, Width: s.X, Height: s.Y })?;
+            Ok(at(x) >= r.X && at(x) < r.X + r.Width && at(y) >= r.Y && at(y) < r.Y + r.Height)
+        };
+        if self.tray.as_ref().is_some_and(|t| covers(t).unwrap_or(true)) {
+            return false;
+        }
+        let Ok(hits) = VisualTreeHelper::FindElementsInHostCoordinatesPoint(Point { X: at(x), Y: at(y) }, &self.top) else {
+            return false;
+        };
+        let mut any = false;
+        for e in hits {
+            let Ok(e) = e.cast::<IInspectable>() else { return false };
+            if !EMPTY.contains(&class_of(&e, self.pretend).as_str()) {
+                return false;
+            }
+            any = true;
+        }
+        any
+    }
+
+    /// Notes what a property is now, once. False when it cannot be put back later.
+    fn note(&mut self, on: &UIElement, what: &DependencyProperty) -> Result<bool> {
+        if self.noted.iter().any(|n| n.on == *on && n.what == *what) {
+            return Ok(true);
+        }
+        let now = on.ReadLocalValue(what);
+        let unset = DependencyProperty::UnsetValue()?;
+        let was = match now {
+            Ok(v) if v == unset => None,
+            Ok(v) if v.GetRuntimeClassName().unwrap_or_default().to_string().contains("BindingExpression") => return Ok(false),
+            Ok(v) => Some(v),
+            Err(_) => return Ok(false), // Set to nothing on purpose.
+        };
+        self.noted.push(Noted { on: on.clone(), what: what.clone(), was });
+        Ok(true)
+    }
+
+    fn put_back(n: &Noted) {
+        let _ = match &n.was {
+            Some(v) => n.on.SetValue(&n.what, v),
+            None => n.on.ClearValue(&n.what),
+        };
+    }
+
+    /// The transform that is ours on an element, made on first use.
+    fn transform(&mut self, on: &UIElement) -> Result<Option<CompositeTransform>> {
+        if let Some((_, t)) = self.moved.get(&key(on)) {
+            return Ok(Some(t.clone()));
+        }
+        if !untouched(on) || !self.note(on, &UIElement::RenderTransformProperty()?)? {
+            return Ok(None); // Explorer uses it itself.
+        }
+        let t = CompositeTransform::new()?;
+        on.SetRenderTransform(&t)?;
+        self.moved.insert(key(on), (on.clone(), t.clone()));
+        Ok(Some(t))
+    }
+
+    /// Takes back everything done to one element's transform.
+    fn release(&mut self, on: &UIElement) {
+        self.moved.remove(&key(on));
+        self.noted.retain(|n| {
+            let keep = n.on != *on;
+            if !keep {
+                Self::put_back(n);
+            }
+            keep
+        });
+    }
+
+    /// Where an element is along the bar, without what this library has added: start, length.
+    fn along(&self, e: &FrameworkElement, edge: Edge) -> Result<(f64, f64)> {
+        let size = e.ActualSize()?;
+        // Through the parent, so that the element's own transform does not count.
+        let parent: UIElement = VisualTreeHelper::GetParent(e)?.cast()?;
+        let slot = e.ActualOffset()?;
+        let p = parent.TransformToVisual(&self.frame)?.TransformPoint(Point { X: slot.X, Y: slot.Y })?;
+        Ok(if edge.vertical() { (p.Y as f64, size.Y as f64) } else { (p.X as f64, size.X as f64) })
+    }
+
+    fn icon_list(&self) -> Vec<UIElement> {
+        let Some(icons) = &self.icons else { return Vec::new() };
+        let Ok(d) = icons.cast::<DependencyObject>() else { return Vec::new() };
+        children(&d).into_iter().filter_map(|c| c.cast::<UIElement>().ok()).filter(|e| e.ActualSize().is_ok_and(|s| s.X > 1.0 && s.Y > 1.0)).collect()
+    }
+
+    /// The icons' extent along the bar as Windows laid them out: start and end.
+    fn extent(&self, list: &[UIElement], edge: Edge) -> Option<(f64, f64)> {
+        let host = self.icons.as_ref()?;
+        let (base, _) = self.along(host, edge).ok()?;
+        let mut all: Option<(f64, f64)> = None;
+        for e in list {
+            let (o, s) = (e.ActualOffset().ok()?, e.ActualSize().ok()?);
+            let (from, len) = if edge.vertical() { (o.Y as f64, s.Y as f64) } else { (o.X as f64, s.X as f64) };
+            // Recycled icons are parked far outside.
+            if from < -1000.0 {
+                continue;
+            }
+            let (from, to) = (base + from, base + from + len);
+            all = Some(all.map_or((from, to), |(a, b)| (a.min(from), b.max(to))));
+        }
+        all
+    }
+
+    /// Applies the settings. For a dock, answers which part of the window should show.
+    pub fn apply(&mut self, c: &Config, around: Around) -> Result<Option<Shown>> {
+        let unit = around.dpi as f64 / 96.0;
+        let v = around.edge.vertical();
+        let (w, h) = (around.size.0 as f64 / unit, around.size.1 as f64 / unit);
+        let (length, across) = if v { (h, w) } else { (w, h) };
+
+        self.fill(across, v)?;
+        self.fade(c.opacity)?;
+
+        let list = self.icon_list();
+        self.grow(c, &list, around.edge)?;
+        let extra: f64 = self.extra(c, &list, around.edge).iter().sum();
+
+        let caps = self.caps();
+        let Some((from, to)) = self.extent(&list, around.edge) else { return Ok(None) };
+        let tray_at = self.tray.clone().and_then(|t| self.along(&t, around.edge).ok()).filter(|t| t.1 > 0.0);
+
+        if c.dock && caps & proto::CAP_DOCK != 0 {
+            let gap = c.gap as f64;
+            let (icons_len, tray_len) = (to - from, tray_at.map_or(0.0, |t| t.1));
+            let need = icons_len + extra + tray_len + PAD * 2.0 + if tray_len > 0.0 { PAD } else { 0.0 };
+            let room = length - 2.0 * gap;
+            let need = need.min(room);
+            let start = gap
+                + match c.align {
+                    0 => 0.0,
+                    2 => room - need,
+                    _ => (room - need) / 2.0,
+                };
+            // The content is centred in the window; the dock is the part away from the edge.
+            let sideways = match around.edge {
+                Edge::Right | Edge::Bottom => -gap / 2.0,
+                Edge::Left | Edge::Top => gap / 2.0,
+            };
+            if let Some(i) = self.icons.clone() {
+                self.shift(&i, start + PAD + extra / 2.0 - from, sideways, v)?;
+            }
+            if let (Some(t), Some((at, len))) = (self.tray.clone(), tray_at) {
+                self.shift(&t, start + need - len - at - PAD.min(need - len), sideways, v)?;
+            }
+            let px = |d: f64| (d * unit).round() as i32;
+            let thick = across - gap;
+            let (a, b) = match around.edge {
+                Edge::Right | Edge::Bottom => (0.0, thick),
+                Edge::Left | Edge::Top => (gap, across),
+            };
+            let (l, t, r, b) = if v { (a, start, b, start + need) } else { (start, a, start + need, b) };
+            return Ok(Some(Shown { l: px(l), t: px(t), r: px(r), b: px(b), radius: px((c.radius as f64).min(thick / 2.0)) }));
+        }
+
+        if let Some(t) = self.tray.clone() {
+            self.unshift(&t);
+        }
+        if let Some(i) = self.icons.clone() {
+            if c.align < 3 && caps & proto::CAP_ALIGN != 0 {
+                let len = to - from;
+                let end = tray_at.map_or(length, |t| t.0);
+                let to = match c.align {
+                    0 => 0.0,
+                    // The middle of the whole bar, as far as the tray leaves room.
+                    1 => ((length - len) / 2.0).min(end - len),
+                    _ => end - len,
+                };
+                self.shift(&i, to.max(0.0) - from, 0.0, v)?;
+            } else {
+                self.unshift(&i);
+            }
+        }
+        Ok(None)
+    }
+
+    fn shift(&mut self, e: &FrameworkElement, along: f64, across: f64, vertical: bool) -> Result<()> {
+        let Some(t) = self.transform(&e.cast()?)? else { return Ok(()) };
+        let (x, y) = if vertical { (across, along) } else { (along, across) };
+        // Setting it again would make XAML draw again.
+        if (t.TranslateX()? - x).abs() > 0.4 || (t.TranslateY()? - y).abs() > 0.4 {
+            t.SetTranslateX(x)?;
+            t.SetTranslateY(y)?;
+        }
+        Ok(())
+    }
+
+    fn unshift(&mut self, e: &FrameworkElement) {
+        if let Ok(e) = e.cast::<UIElement>() {
+            if self.moved.contains_key(&key(&e)) {
+                self.release(&e);
+            }
+        }
+    }
+
+    /// Explorer gives the taskbar's outermost element a fixed thickness. It must follow the
+    /// window's.
+    fn fill(&mut self, across: f64, vertical: bool) -> Result<()> {
+        let f = self.frame.clone();
+        let now = if vertical { f.Width()? } else { f.Height()? };
+        if now.is_nan() || (now - across).abs() < 0.6 {
+            return Ok(());
+        }
+        let what = if vertical { FrameworkElement::WidthProperty()? } else { FrameworkElement::HeightProperty()? };
+        if self.note(&f.cast()?, &what)? {
+            if vertical {
+                f.SetWidth(across)?;
+            } else {
+                f.SetHeight(across)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn fade(&mut self, opacity: Option<u32>) -> Result<()> {
+        let Some(b) = self.background.clone() else { return Ok(()) };
+        let on: UIElement = b.cast()?;
+        let what = UIElement::OpacityProperty()?;
+        match opacity {
+            Some(p) => {
+                if self.note(&on, &what)? && (on.Opacity()? - p as f64 / 100.0).abs() > 0.004 {
+                    on.SetOpacity(p as f64 / 100.0)?;
+                }
+            }
+            None => {
+                self.noted.retain(|n| {
+                    let keep = !(n.on == on && n.what == what);
+                    if !keep {
+                        Self::put_back(n);
+                    }
+                    keep
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// How much longer each icon becomes along the bar.
+    fn extra(&self, c: &Config, list: &[UIElement], edge: Edge) -> Vec<f64> {
+        let base = self.icons.as_ref().and_then(|i| self.along(i, edge).ok()).map_or(0.0, |a| a.0);
+        list.iter()
+            .map(|e| {
+                let (Some(p), Ok(o), Ok(s)) = (self.pointer, e.ActualOffset(), e.ActualSize()) else { return 0.0 };
+                let (at, len) = if edge.vertical() { (o.Y as f64, s.Y as f64) } else { (o.X as f64, s.X as f64) };
+                (geom::magnify(base + at + len / 2.0 - p, len, c.magnify) - 1.0) * self.grown * len
+            })
+            .collect()
+    }
+
+    fn grow(&mut self, c: &Config, list: &[UIElement], edge: Edge) -> Result<()> {
+        // Icons that Explorer has taken away get their own look back.
+        let host = self.icons.as_ref().and_then(|i| i.cast::<UIElement>().ok());
+        let tray = self.tray.as_ref().and_then(|i| i.cast::<UIElement>().ok());
+        let still = c.magnify <= 100 || self.pointer.is_none() || self.grown <= 0.0;
+        let gone: Vec<UIElement> = self.moved.values().map(|m| m.0.clone()).filter(|e| Some(e) != host.as_ref() && Some(e) != tray.as_ref() && (still || !list.contains(e))).collect();
+        for e in gone {
+            self.release(&e);
+        }
+        if still {
+            return Ok(());
+        }
+        let extra = self.extra(c, list, edge);
+        let total: f64 = extra.iter().sum();
+        let mut before = 0.0;
+        for (e, x) in list.iter().zip(&extra) {
+            let s = e.ActualSize()?;
+            let (sx, sy) = (s.X as f64, s.Y as f64);
+            let len = if edge.vertical() { sy } else { sx };
+            let along = before + x / 2.0 - total / 2.0;
+            before += x;
+            let Some(t) = self.transform(e)? else { continue };
+            let f = 1.0 + x / len.max(1.0);
+            // They grow away from the screen's edge.
+            let (cx, cy) = match edge {
+                Edge::Left => (0.0, sy / 2.0),
+                Edge::Right => (sx, sy / 2.0),
+                Edge::Top => (sx / 2.0, 0.0),
+                Edge::Bottom => (sx / 2.0, sy),
+            };
+            t.SetCenterX(cx)?;
+            t.SetCenterY(cy)?;
+            t.SetScaleX(f)?;
+            t.SetScaleY(f)?;
+            if edge.vertical() {
+                t.SetTranslateY(along)?;
+            } else {
+                t.SetTranslateX(along)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The pointer is at this place of the window, or has left. True when that matters.
+    pub fn point(&mut self, at: Option<(i32, i32)>, around: Around) -> bool {
+        match at {
+            Some((x, y)) => {
+                let mut p = if around.edge.vertical() { y } else { x } as f64 * 96.0 / around.dpi as f64;
+                // The icons may be shown somewhere else than Windows laid them out.
+                if let Some((_, t)) = self.icons.as_ref().and_then(|i| i.cast::<UIElement>().ok()).and_then(|i| self.moved.get(&key(&i))) {
+                    p -= if around.edge.vertical() { t.TranslateY() } else { t.TranslateX() }.unwrap_or(0.0);
+                }
+                self.pointer = Some(p);
+                self.leaving = false;
+                true
+            }
+            None => {
+                self.leaving = true;
+                self.pointer.is_some()
+            }
+        }
+    }
+
+    /// One step of growing or shrinking. True while there is more to do.
+    pub fn step(&mut self) -> bool {
+        let to = if self.leaving { 0.0 } else { 1.0 };
+        let d: f64 = to - self.grown;
+        let done = d.abs() <= 0.2;
+        self.grown = if done { to } else { self.grown + 0.2 * d.signum() };
+        if done && self.leaving {
+            self.pointer = None;
+        }
+        !done
+    }
+
+    /// Puts back every property that was changed.
+    pub fn restore(&mut self) {
+        self.moved.clear();
+        for n in self.noted.drain(..).rev() {
+            Self::put_back(&n);
+        }
+    }
+}

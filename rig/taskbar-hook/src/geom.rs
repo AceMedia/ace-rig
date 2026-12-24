@@ -111,28 +111,18 @@ pub fn docked(bar: Rect, screen: Rect, edge: Edge) -> Rect {
     r
 }
 
-/// How a dock differs from a bar: clear of the edge, and only as long as it needs to be.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Dock {
-    pub gap: i32,
-    pub length: i32,
-    /// 0 start, 1 centre, 2 end.
-    pub align: u32,
-}
-
 /// Where the bar should be, given where Windows wants it. A bar that is slid away stays
 /// slid away by the same share, and one that is right off the screen stays off it.
-pub fn place(wanted: Rect, screen: Rect, edge: Edge, thickness: i32, dock: Option<Dock>) -> Rect {
+pub fn place(wanted: Rect, screen: Rect, edge: Edge, thickness: i32) -> Rect {
     let old = thickness_of(wanted, edge).max(1);
     let seen = reach(wanted, screen, edge);
-    let gap = dock.map_or(0, |d| d.gap);
     // Up to 4 px is the sliver an auto-hidden taskbar leaves: keep it as it is.
     let seen = if seen >= old {
-        thickness + gap
+        thickness
     } else if seen <= 4 {
         seen
     } else {
-        (seen as i64 * (thickness + gap) as i64 / old as i64) as i32
+        (seen as i64 * thickness as i64 / old as i64) as i32
     };
     let mut r = wanted;
     match edge {
@@ -153,30 +143,7 @@ pub fn place(wanted: Rect, screen: Rect, edge: Edge, thickness: i32, dock: Optio
             r.b = r.t + thickness;
         }
     }
-    if let Some(d) = dock {
-        let (from, to) = if edge.vertical() { (screen.t, screen.b) } else { (screen.l, screen.r) };
-        let room = (to - from - 2 * d.gap).max(1);
-        let len = d.length.clamp(thickness.min(room), room);
-        let at = from + d.gap + align_offset(room, len, d.align);
-        if edge.vertical() {
-            r.t = at;
-            r.b = at + len;
-        } else {
-            r.l = at;
-            r.r = at + len;
-        }
-    }
     r
-}
-
-/// Where something `len` long starts inside `room`: 0 start, 1 centre, 2 end.
-pub fn align_offset(room: i32, len: i32, align: u32) -> i32 {
-    let spare = (room - len).max(0);
-    match align {
-        0 => 0,
-        1 => spare / 2,
-        _ => spare,
-    }
 }
 
 /// The strip along the inner edge that can be dragged.
@@ -265,31 +232,20 @@ mod tests {
             (Rect::new(0, 1392, 2560, 1440), Rect::new(0, 1340, 2560, 1440)),
         ] {
             let e = edge_of(bar, S).unwrap();
-            assert_eq!(place(bar, S, e, 100, None), want);
-            assert_eq!(place(want, S, e, 100, None), want, "applying it twice changes nothing");
-            assert_eq!(place(want, S, e, 48, None), bar, "and it goes back");
+            assert_eq!(place(bar, S, e, 100), want);
+            assert_eq!(place(want, S, e, 100), want, "applying it twice changes nothing");
+            assert_eq!(place(want, S, e, 48), bar, "and it goes back");
         }
     }
 
     #[test]
     fn a_hidden_bar_stays_hidden() {
-        let off = place(Rect::new(2560, 0, 2608, 1440), S, Edge::Right, 100, None);
+        let off = place(Rect::new(2560, 0, 2608, 1440), S, Edge::Right, 100);
         assert_eq!(off, Rect::new(2560, 0, 2660, 1440));
-        let sliver = place(Rect::new(2558, 0, 2606, 1440), S, Edge::Right, 100, None);
+        let sliver = place(Rect::new(2558, 0, 2606, 1440), S, Edge::Right, 100);
         assert_eq!(sliver.l, 2558);
-        let half = place(Rect::new(2536, 0, 2584, 1440), S, Edge::Right, 100, None);
+        let half = place(Rect::new(2536, 0, 2584, 1440), S, Edge::Right, 100);
         assert_eq!((half.l, half.w()), (2510, 100));
-    }
-
-    #[test]
-    fn a_dock_floats_and_is_only_as_long_as_needed() {
-        let d = |align| Some(Dock { gap: 8, length: 600, align });
-        let bar = Rect::new(2512, 0, 2560, 1440);
-        assert_eq!(place(bar, S, Edge::Right, 60, d(1)), Rect::new(2492, 420, 2552, 1020));
-        assert_eq!(place(bar, S, Edge::Right, 60, d(0)).t, 8);
-        assert_eq!(place(bar, S, Edge::Right, 60, d(2)).b, 1432);
-        let long = Some(Dock { gap: 8, length: 9000, align: 1 });
-        assert_eq!(place(bar, S, Edge::Right, 60, long).h(), 1424);
     }
 
     #[test]

@@ -8,13 +8,18 @@
 //! - It is only unloaded when no window leads to it and the taskbar's thread has provably
 //!   left its code. If that cannot be shown, it stays in memory doing nothing.
 
+#![allow(linker_messages)] // About exporting the two COM entry points by name.
+
 mod bar;
+mod tap;
 mod work;
+mod xaml;
 
 use bar::Bar;
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU32, Ordering::*};
+use std::sync::Mutex;
 use taskbar_hook::proto::{self, Block, Handle, Messages};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::LibraryLoader::*;
@@ -54,6 +59,9 @@ struct Core {
     /// The taskbar thread has put everything back.
     clean: AtomicBool,
     work: work::Wanted,
+    /// The worker is to look for the taskbar's elements, and what it found.
+    look: AtomicBool,
+    found: Mutex<Option<Result<Vec<u64>, String>>>,
     /// Used on the taskbar's thread only, apart from `screen`.
     bar: Bar,
 }
@@ -72,6 +80,13 @@ impl Core {
     }
     fn nudge(&self) {
         unsafe { SetEvent(self.nudge.0) };
+    }
+    fn look(&self) {
+        self.look.store(true, Release);
+        self.nudge();
+    }
+    fn take_found(&self) -> Option<Result<Vec<u64>, String>> {
+        self.found.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 }
 
@@ -134,8 +149,8 @@ fn explorer() -> bool {
     String::from_utf16_lossy(&buf[..n.min(1024)]).to_lowercase().ends_with("\\explorer.exe")
 }
 
-fn off_file(dir: &str) -> bool {
-    proto::OFF_FILES.iter().any(|f| std::path::Path::new(dir).join(f).exists())
+fn has(dir: &str, files: &[&str]) -> bool {
+    files.iter().any(|f| std::path::Path::new(dir).join(f).exists())
 }
 
 /// Every reason not to touch this window. None when all is well.
@@ -152,7 +167,7 @@ fn objection(window: HWND, block: &Block) -> Option<&'static str> {
         Some("The real taskbar was not allowed.")
     } else if block.live() && !(real && explorer()) {
         Some("This is not the Windows taskbar.")
-    } else if off_file(&block.dir()) {
+    } else if has(&block.dir(), &proto::OFF_FILES) {
         Some("The file OFF keeps it off.")
     } else {
         None
@@ -198,6 +213,8 @@ fn start(window: HWND, block: Block) -> Result<(), (Block, String)> {
             tray: window as usize,
             clean: AtomicBool::new(false),
             work: work::Wanted::default(),
+            look: AtomicBool::new(false),
+            found: Mutex::default(),
             bar,
         }));
         CORE.store(core, Release);
@@ -216,6 +233,19 @@ fn start(window: HWND, block: Block) -> Result<(), (Block, String)> {
         ResumeThread(thread.0);
         Ok(())
     }
+}
+
+/// Sees the messages the taskbar's thread takes from its queue.
+unsafe extern "system" fn queue_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    let _inside = Inside::enter();
+    if code == HC_ACTION as i32 && w == PM_REMOVE as usize && l != 0 {
+        guarded(|| {
+            if let Some(c) = core() {
+                c.bar.queued(c, &mut *(l as *mut MSG));
+            }
+        });
+    }
+    CallNextHookEx(std::ptr::null_mut(), code, w, l)
 }
 
 /// What the taskbar's windows call instead of their own procedure. It may be unwound through
@@ -246,26 +276,47 @@ fn ask(c: &Core, m: u32, ms: u32) -> bool {
 }
 
 unsafe extern "system" fn worker(module: *mut c_void) -> u32 {
-    if catch_unwind(run).unwrap_or(false) {
+    if catch_unwind(|| run(module)).unwrap_or(false) {
         FreeLibraryAndExitThread(module, 0);
     }
     // Something may still lead here: stay in memory, doing nothing.
     0
 }
 
+/// Looks for the taskbar's elements, when asked to.
+fn look(c: &Core, module: *mut c_void, dir: &str) {
+    if !c.look.swap(false, AcqRel) {
+        return;
+    }
+    let found = if has(dir, &proto::NO_XAML_FILES) {
+        Err("Switched off by the file NO-XAML.".into())
+    } else {
+        let ready = if tap::connected() { Ok(()) } else { tap::connect(module) };
+        ready.and_then(|_| tap::elements())
+    };
+    if found.is_err() {
+        unsafe { Sleep(300) };
+    }
+    *c.found.lock().unwrap_or_else(|e| e.into_inner()) = Some(found);
+    unsafe { PostMessageW(c.tray as HWND, c.messages.apply, 0, 0) };
+}
+
 /// Watches until it is time to leave, then takes everything out. True when the library may
 /// be freed.
-fn run() -> bool {
+fn run(module: *mut c_void) -> bool {
     let Some(c) = core() else { return false };
     let dir = c.block.dir();
     let why = loop {
         let signals = [c.stop.0, c.owner.0, c.nudge.0];
-        match unsafe { WaitForMultipleObjects(3, signals.as_ptr(), 0, 1000) } {
+        match unsafe { WaitForMultipleObjects(3, signals.as_ptr(), 0, if tap::connected() { 250 } else { 1000 }) } {
             WAIT_OBJECT_0 => break "",
             1 => break "Ace Rig closed.",
-            2 => work::settle(c, false),
+            2 => {
+                work::settle(c, false);
+                look(c, module, &dir);
+            }
             WAIT_TIMEOUT => {
-                if off_file(&dir) {
+                if has(&dir, &proto::OFF_FILES) {
                     break "The file OFF took it out.";
                 }
                 if unsafe { IsWindow(c.tray as HWND) } == 0 {

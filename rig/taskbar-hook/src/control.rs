@@ -296,6 +296,11 @@ impl Session {
         self.loaded.block.caps.load(Acquire)
     }
 
+    /// The library's last remark, for a log.
+    pub fn remark(&self) -> String {
+        self.loaded.block.reason()
+    }
+
     /// Stand-in only: the pretend work area.
     pub fn work_area(&self) -> Rect {
         self.loaded.block.work()

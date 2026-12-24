@@ -43,13 +43,15 @@ pub const EV_MENU: u32 = 2;
 
 const EVENTS: usize = 64;
 const CONFIG: usize = 9;
-const REASON: usize = 200;
+const REASON: usize = 600;
 const CLASS: usize = 64;
 const DIR: usize = 400;
 
 /// Files looked for in the state folder. Either one keeps the library out, and takes it out
 /// within a second. The second name is what Explorer makes when it hides file extensions.
 pub const OFF_FILES: [&str; 2] = ["OFF", "OFF.txt"];
+/// With one of these there, the taskbar's XAML is not touched: only size and dragging work.
+pub const NO_XAML_FILES: [&str; 2] = ["NO-XAML", "NO-XAML.txt"];
 
 #[repr(C)]
 pub struct Shared {
@@ -205,6 +207,11 @@ impl Shared {
     }
     pub fn reason(&self) -> String {
         get(&self.reason)
+    }
+
+    /// Something worth knowing while it stays on, such as why the XAML was not found.
+    pub fn remark(&self, what: &str) {
+        put(&self.reason, what);
     }
 
     pub fn set_state(&self, state: u32, reason: &str) {
@@ -431,6 +438,10 @@ pub fn open(nonce: u64, window: u32) -> Result<Block, String> {
         }
     }
 }
+
+/// Windows lets no program post pointer messages. In the stand-in, each has a substitute this
+/// much higher. The library only knows them there.
+pub const STAND_IN_POINTER: u32 = 0x8200;
 
 /// Creates or opens the kill switch of process `pid`.
 pub fn stop_event(pid: u32) -> Result<Handle, String> {

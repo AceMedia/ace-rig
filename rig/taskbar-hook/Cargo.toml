@@ -1,11 +1,14 @@
 # The part of Ace Rig that works inside Explorer. Its own workspace, so that the library
 # is built apart from the app and keeps unwinding on (its callbacks catch panics).
 [workspace]
-members = [".", "dll", "host"]
+members = [".", "dll", "host", "xaml"]
 resolver = "2"
 
 [workspace.dependencies]
 windows-sys = "0.59"
+windows-core = "0.62"
+windows-collections = "0.3"
+windows-numerics = "0.3"
 
 [profile.release]
 opt-level = "s"

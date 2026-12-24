@@ -12,6 +12,8 @@ test = false
 doctest = false
 
 [dependencies]
+taskbar-xaml = { path = "../xaml" }
+windows-core.workspace = true
 taskbar-hook = { path = ".." }
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",

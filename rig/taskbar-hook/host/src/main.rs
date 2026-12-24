@@ -5,6 +5,8 @@
 //! `taskbar-host bar <class> <edge>` is the taskbar.
 //! `taskbar-host owner <class> <pid> <dir> <dll>` plays Ace Rig, so that a test can kill it.
 
+mod island;
+
 use std::cell::Cell;
 use std::io::{BufRead, Write};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::*};
@@ -12,8 +14,9 @@ use std::sync::mpsc;
 use std::time::Duration;
 use taskbar_hook::control::{Options, Session, Target};
 use taskbar_hook::geom::Rect;
-use taskbar_hook::proto::{wide, Config, Messages};
+use taskbar_hook::proto::{wide, Config, Messages, STAND_IN_POINTER};
 use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Graphics::Gdi::{GetWindowRgnBox, RGN_ERROR};
 use windows_sys::Win32::System::LibraryLoader::*;
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
@@ -174,6 +177,23 @@ fn obey(w: HWND, line: &str) -> String {
                 SetKeyboardState(keys.as_ptr());
                 "ok".into()
             }
+            // A substitute for a pointer message. Place on the pretend screen.
+            "input" => {
+                let to = FindWindowExW(BRIDGE.load(Relaxed) as HWND, std::ptr::null_mut(), wide("Windows.UI.Input.InputSite.WindowClass").as_ptr(), std::ptr::null());
+                let (x, y) = (SCREEN.l + arg(2), SCREEN.t + arg(3));
+                let posted = PostMessageW(to, STAND_IN_POINTER + arg(0) as u32, arg(1) as WPARAM, ((y as u16 as u32) << 16 | x as u16 as u32) as LPARAM);
+                if posted == 0 { return format!("refused {}", GetLastError()); }
+                "true".into()
+            }
+            "look" => island::look(line.split_whitespace().nth(1).unwrap_or("")).unwrap_or_else(|e| format!("error {e}")),
+            "renew" => island::renew(NATIVE.get().h() > NATIVE.get().w()).map_or_else(|e| format!("error {e}"), |_| "ok".into()),
+            "region" => {
+                let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                match GetWindowRgnBox(w, &mut r) {
+                    RGN_ERROR => "none".into(),
+                    _ => format!("{} {} {} {}", r.left, r.top, r.right, r.bottom),
+                }
+            }
             "clicks" => RIGHT_CLICKS.load(Relaxed).to_string(),
             "downs" => BUTTON_DOWNS.load(Relaxed).to_string(),
             "handles" => {
@@ -238,7 +258,14 @@ fn bar(name: &str, edge: &str) {
     let w = window(name, std::ptr::null_mut(), native);
     let (cx, cy) = (native.w(), native.h());
     let at = |t: i32, len: i32| if cx < cy { Rect::new(0, t, cx, t + len) } else { Rect::new(t, 0, t + len, cy) };
-    BRIDGE.store(window("AceRigTest.Bridge", w, Rect::new(0, 0, cx, cy)) as usize, Relaxed);
+    let bridge = if std::env::args().any(|a| a == "--xaml") {
+        let b = island::start(w, cx < cy).expect("no XAML island");
+        unsafe { SetWindowPos(b, std::ptr::null_mut(), 0, 0, cx, cy, SWP_SHOWWINDOW) };
+        b
+    } else {
+        window("AceRigTest.Bridge", w, Rect::new(0, 0, cx, cy))
+    };
+    BRIDGE.store(bridge as usize, Relaxed);
     window("AceRigTest.Start", w, at(400, 48));
     window("AceRigTest.TrayNotifyWnd", w, at(1100, 300));
     let list = window("AceRigTest.ReBarWindow32", w, at(448, 260));
@@ -271,7 +298,7 @@ fn bar(name: &str, edge: &str) {
 fn owner(args: &[String]) {
     let target = Target::StandIn { class: args[0].clone(), pid: args[1].parse().unwrap(), screen: SCREEN };
     let opt = Options { dir: args[2].clone().into(), dll: args[3].clone().into(), healthy: Duration::from_millis(300), hang: Duration::from_secs(5) };
-    let s = Session::start(&target, &opt, Config { thickness: 100, ..Default::default() }, |_| {});
+    let s = Session::start(&target, &opt, Config { thickness: 100, dock: args.len() > 4, magnify: 150, ..Default::default() }, |_| {});
     println!("{}", if s.is_ok() { "loaded" } else { "failed" });
     let _ = std::io::stdin().lock().lines().next();
 }
