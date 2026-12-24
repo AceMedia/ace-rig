@@ -669,6 +669,15 @@ mod os {
             }
         }
 
+        /// Forgets what an earlier test left: the last status, in memory, and its files.
+        fn afresh() -> PathBuf {
+            let dir = state_dir();
+            Guard::new(&dir).clear_trip();
+            lock(&hub().work).session = None;
+            *lock(&hub().status) = None;
+            dir
+        }
+
         fn until(what: &str, mut f: impl FnMut() -> bool) {
             let begun = Instant::now();
             while !f() {
@@ -773,7 +782,7 @@ mod os {
         #[test]
         fn only_a_click_loads_it_again_after_a_trip() {
             let _alone = lock(&super::super::ALONE);
-            let dir = state_dir();
+            let dir = afresh();
             let wide = HookConfig { thickness: 100, ..HookConfig::default() };
             let trip = |s: HookStatus| matches!(s, HookStatus::Tripped { .. });
 
@@ -839,7 +848,7 @@ mod os {
         #[test]
         fn a_trip_stays_until_it_is_turned_on_again() {
             let _alone = lock(&super::super::ALONE);
-            let dir = state_dir();
+            let dir = afresh();
             let guard = Guard::new(&dir);
             guard.trip("because");
             assert_eq!(disable(), Ok(()), "always called at exit");
