@@ -4,6 +4,7 @@ mod game;
 mod icons;
 mod live;
 mod perf;
+mod switches;
 mod win;
 mod wsl;
 
@@ -75,6 +76,10 @@ pub struct Settings {
     rules: Vec<Rule>,
     /// False until the game list from the Ace WSL script has been copied into the rules.
     rules_imported: bool,
+    /// Resting the pointer on a tray icon opens the tray menu.
+    hover_open: bool,
+    /// The tray menu takes the taskbar's colour.
+    match_taskbar: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -94,6 +99,8 @@ impl Default for Settings {
             game_watch: true,
             rules: Vec::new(),
             rules_imported: false,
+            hover_open: true,
+            match_taskbar: true,
         }
     }
 }
@@ -327,6 +334,9 @@ const HOVER_CLOSE_AFTER: Duration = Duration::from_millis(500);
 /// The pointer came to rest on a tray icon: show the menu shortly, unless it has moved on.
 fn hover_enter(app: &AppHandle, mode: &'static str, at: PhysicalPosition<f64>) {
     OVER_ICON.store(true, Ordering::SeqCst);
+    if !app.state::<AppState>().settings.lock().unwrap().hover_open {
+        return;
+    }
     let gen = HOVER_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     let app = app.clone();
     std::thread::spawn(move || {
@@ -380,6 +390,29 @@ pub struct TaskbarLook {
 fn taskbar_accent(abgr: u32) -> String {
     let shade = |v: u32| ((v & 0xff) as f32 * 0.62).round() as u32;
     format!("#{:02x}{:02x}{:02x}", shade(abgr), shade(abgr >> 8), shade(abgr >> 16))
+}
+
+// ---------- quick switches ----------
+
+#[tauri::command]
+fn get_switches() -> switches::Board {
+    switches::board()
+}
+
+/// Flips one switch and returns the board as Windows now reports it.
+#[tauri::command]
+async fn set_switch(id: String, on: bool) -> Result<switches::Board, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        switches::set(&id, on)?;
+        Ok(switches::board())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn open_settings(id: String) -> Result<(), String> {
+    switches::open(&id)
 }
 
 /// One shade of the accent palette as #rrggbb, dimmed by `dim`.
@@ -1151,6 +1184,9 @@ pub fn run() {
             save_settings,
             popup_mode,
             popup_hover,
+            get_switches,
+            set_switch,
+            open_settings,
             taskbar_look,
             hide_popup,
             show_main,
