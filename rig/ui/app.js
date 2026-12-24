@@ -19,6 +19,96 @@ function confirmBox(title, body, okLabel = 'OK', danger = false) {
   });
 }
 
+// A dialog with text fields. Resolves to { id: value } or null when cancelled.
+function formBox(title, body, fields, okLabel = 'OK') {
+  return new Promise((resolve) => {
+    const inputs = {};
+    const done = (v) => { scrim.remove(); resolve(v); };
+    const submit = () => done(Object.fromEntries(Object.entries(inputs).map(([id, i]) => [id, i.value.trim()])));
+    const rows = fields.map((f) => {
+      const i = inputs[f.id] = el('input', { type: f.number ? 'number' : 'text', 'data-ace': true, value: f.value ?? '', 'aria-label': f.label, spellcheck: 'false' });
+      if (f.number) { i.min = 1; i.max = 16384; }
+      i.onkeydown = (e) => { if (e.key === 'Enter') submit(); };
+      return el('label', { class: 'form-row' }, el('span', {}, f.label), i, f.help ? el('small', {}, f.help) : null);
+    });
+    const cancel = key('Cancel', () => done(null), 'btn-ghost');
+    const scrim = el('div', { class: 'scrim', onkeydown: (e) => e.key === 'Escape' && done(null) },
+      el('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
+        el('h3', {}, title), el('p', {}, body), rows, el('div', { class: 'actions' }, cassette(cancel, key(okLabel, submit)))));
+    document.body.append(scrim);
+    Object.values(inputs)[0]?.focus();
+  });
+}
+
+// A dialog that offers a few actions. Resolves to the chosen id or null.
+function chooseBox(title, body, choices) {
+  return new Promise((resolve) => {
+    const done = (v) => { scrim.remove(); resolve(v); };
+    const cancel = key('Cancel', () => done(null), 'btn-ghost');
+    const scrim = el('div', { class: 'scrim', onkeydown: (e) => e.key === 'Escape' && done(null) },
+      el('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
+        el('h3', {}, title), el('p', {}, body),
+        el('div', { class: 'choices' }, choices.map((ch) => el('button', { type: 'button', class: 'settings-link', onclick: () => done(ch.id) }, el('span', {}, ch.label), el('small', {}, ch.help)))),
+        el('div', { class: 'actions' }, cassette(cancel))));
+    document.body.append(scrim);
+    cancel.focus();
+  });
+}
+
+function showDistroJob(job) {
+  const box = $('#distro-job');
+  if (!box) return;
+  box.hidden = !job;
+  if (!job) return;
+  box.dataset.status = job.status;
+  box.replaceChildren(
+    el('b', {}, job.status === 'running' ? job.what + '...' : job.status === 'done' ? 'Done' : job.what + ' failed'),
+    el('span', { class: 'muted' }, job.status === 'running' ? 'This can take several minutes for a large distro. You can keep using Ace Rig.' : job.message));
+}
+
+function stamp() {
+  const d = new Date(), p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`;
+}
+
+async function distroTool(tool, d) {
+  try {
+    const def = await invoke('distro_defaults');
+    if (tool === 'menu') {
+      tool = await chooseBox(`Tools for ${d.name}`, `Disk now ${d.disk_bytes ? fmtGb(d.disk_bytes) : 'unknown'}${d.path ? ', stored in ' + d.path : ''}.`, [
+        { id: 'export', label: 'Back up', help: 'Save to a file. The distro keeps running.' },
+        { id: 'clone', label: 'Clone', help: 'A second copy under a new name.' },
+        { id: 'move', label: 'Move', help: 'Put its disk in another folder. Shuts down WSL.' },
+        { id: 'resize', label: 'Resize', help: 'Change how large its disk may grow. Shuts down WSL.' }]);
+      if (!tool) return;
+    }
+    if (tool === 'export') {
+      const v = await formBox(`Back up ${d.name}`, 'End the name in .tar to back up while the distro runs. A .vhdx copy of the disk only works when WSL is shut down.', [
+        { id: 'file', label: 'Backup file', value: `${def.backup_dir}\\${d.name}-${stamp()}.tar` }], 'Back up');
+      if (v) await invoke('distro_export', { name: d.name, file: v.file });
+    } else if (tool === 'import') {
+      const v = await formBox('Import a backup', 'Makes a new distro from a .tar or .vhdx backup. A .vhdx file is copied into the folder.', [
+        { id: 'file', label: 'Backup file', value: def.backup_dir + '\\' },
+        { id: 'name', label: 'Name for the new distro', value: '' },
+        { id: 'folder', label: 'Folder for its disk', value: def.install_dir + '\\', help: 'Leave as it is to use a folder named after the distro.' }], 'Import');
+      if (v) await invoke('distro_import', { name: v.name, file: v.file, folder: v.folder.endsWith('\\') ? v.folder + v.name : v.folder });
+    } else if (tool === 'clone') {
+      const v = await formBox(`Clone ${d.name}`, `Needs free space for a second copy, about ${d.disk_bytes ? fmtGb(d.disk_bytes) : 'the size of the distro'}, plus the same again while it works.`, [
+        { id: 'name', label: 'Name for the copy', value: d.name + '-copy' },
+        { id: 'folder', label: 'Folder for its disk', value: def.install_dir + '\\', help: 'Leave as it is to use a folder named after the copy.' }], 'Clone');
+      if (v) await invoke('distro_clone', { name: d.name, newName: v.name, folder: v.folder.endsWith('\\') ? v.folder + v.name : v.folder });
+    } else if (tool === 'move') {
+      const v = await formBox(`Move ${d.name}`, `All of WSL will be shut down, and everything running in every distro ends. ` + runningList() + ` The disk then moves to the folder below, and the distros that were running start again.`, [
+        { id: 'folder', label: 'New folder', value: `${def.install_dir}\\${d.name}` }], 'Shut down and move');
+      if (v) await invoke('distro_move', { name: d.name, folder: v.folder });
+    } else if (tool === 'resize') {
+      const v = await formBox(`Resize ${d.name}`, `All of WSL will be shut down, and everything running in every distro ends. ` + runningList() + ` The distros that were running start again afterwards. The size is the most its disk may grow to, not the space it takes now. Making it smaller than what is in use fails and changes nothing.`, [
+        { id: 'size', label: 'Largest size in GB', value: 1024, number: true }], 'Shut down and resize');
+      if (v) await invoke('distro_resize', { name: d.name, sizeGb: Number(v.size) });
+    }
+  } catch (e) { toast(e, true); }
+}
+
 function runningList() {
   const r = (snap?.distros || []).filter((d) => d.state === 'Running').map((d) => d.name);
   return r.length ? 'Running now: ' + r.join(', ') + '.' : 'No distro is running.';
@@ -108,7 +198,10 @@ const pages = {
       el('div', { class: 'card' }, el('table', {},
         el('thead', {}, el('tr', {}, el('th', {}, 'Name'), el('th', {}, 'State'), el('th', {}, 'WSL'), el('th', { class: 'r' }, 'Disk'), el('th', {}, ''))),
         el('tbody', { id: 'distro-rows' }))),
-      el('p', { class: 'muted', style: 'margin-top:12px' }, 'Export, import, clone, move and resize arrive in a later build.'));
+      el('div', { class: 'card distro-job', id: 'distro-job', hidden: true }),
+      el('div', { class: 'toolbar', style: 'margin-top:12px' }, cassette(key('Import a backup', () => distroTool('import'), 'btn-ghost'))),
+      el('p', { class: 'muted', style: 'margin-top:12px' }, 'Back up saves a distro to a file while it keeps running. Clone makes a second copy under a new name. Move and Resize shut down all of WSL while they work, then start again the distros that were running. Nothing here deletes a distro.'));
+    invoke('distro_job').then(showDistroJob).catch(() => {});
   },
 
   limits() {
@@ -402,6 +495,7 @@ function render() {
             key('Shell', () => act(invoke('distro_shell', { name: d.name })), 'btn-ghost'),
             on ? key('Stop', async () => { if (await confirmBox(`Stop ${d.name}?`, 'Everything running in this distro will be stopped.', 'Stop', true)) act(invoke('distro_terminate', { name: d.name }), d.name + ' stopped'); }, 'btn-ghost')
                : key('Start', () => act(invoke('distro_start', { name: d.name }), 'Starting ' + d.name), 'btn-ghost'),
+            key('Tools', () => distroTool('menu', d), 'btn-ghost'),
             d.is_default ? null : key('Make default', () => act(invoke('distro_set_default', { name: d.name }), d.name + ' is now the default'), 'btn-ghost')))));
       }) : [el('tr', {}, el('td', { colspan: 5, class: 'muted' }, 'No distros are registered with WSL.'))]));
     }
@@ -431,5 +525,6 @@ async function go(name) {
   listen('snapshot', (e) => { snap = e.payload; pushSnap(snap); render(); });
   listen('settings', (e) => { settings = e.payload; applyTheme(settings.theme); });
   listen('goto', (e) => go(e.payload));
+listen('distro-job', (e) => { showDistroJob(e.payload); if (e.payload && e.payload.status !== 'running') toast(e.payload.message, e.payload.status === 'failed'); });
   addEventListener('resize', render);
 })();

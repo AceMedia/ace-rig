@@ -845,6 +845,193 @@ fn distro_set_default(name: String) -> Result<(), String> {
     wsl::run(&["--set-default", &name]).map(|_| ())
 }
 
+// ---------- distro tools ----------
+
+/// A long distro job (export, import, clone, move, resize). One runs at a time.
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct DistroJob {
+    /// What is being done, in a few words.
+    what: String,
+    /// "running", "done" or "failed".
+    status: String,
+    message: String,
+}
+static DISTRO_JOB: Mutex<Option<DistroJob>> = Mutex::new(None);
+
+#[derive(Serialize, Clone, Debug)]
+pub struct DistroDefaults {
+    backup_dir: String,
+    install_dir: String,
+}
+
+#[tauri::command]
+fn distro_defaults() -> DistroDefaults {
+    let home = std::env::var("USERPROFILE").unwrap_or_else(|_| "C:\\".into());
+    DistroDefaults {
+        backup_dir: PathBuf::from(&home).join("WSL backups").to_string_lossy().into_owned(),
+        install_dir: PathBuf::from(&home).join("WSL").to_string_lossy().into_owned(),
+    }
+}
+
+#[tauri::command]
+fn distro_job() -> Option<DistroJob> {
+    DISTRO_JOB.lock().unwrap().clone()
+}
+
+/// Runs `work` in the background as the one distro job, telling the windows how it goes.
+fn start_distro_job(app: &AppHandle, what: String, work: impl FnOnce() -> Result<String, String> + Send + 'static) -> Result<(), String> {
+    {
+        let mut job = DISTRO_JOB.lock().unwrap();
+        if job.as_ref().is_some_and(|j| j.status == "running") {
+            return Err("Another distro job is still running. Wait for it to finish.".into());
+        }
+        *job = Some(DistroJob { what: what.clone(), status: "running".into(), message: String::new() });
+    }
+    let _ = app.emit("distro-job", DISTRO_JOB.lock().unwrap().clone());
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let (status, message) = match work() {
+            Ok(m) => ("done", m),
+            Err(e) => ("failed", e),
+        };
+        *DISTRO_JOB.lock().unwrap() = Some(DistroJob { what, status: status.into(), message });
+        mark_busy(&app, 2);
+        let _ = app.emit("distro-job", DISTRO_JOB.lock().unwrap().clone());
+    });
+    Ok(())
+}
+
+fn new_distro_name(name: &str) -> Result<(), String> {
+    if !wsl::valid_name(name) {
+        return Err("A distro name can use letters, digits, dots, dashes and underscores.".into());
+    }
+    if wsl::list_distros().iter().any(|d| d.name.eq_ignore_ascii_case(name)) {
+        return Err(format!("There is already a distro called {name}."));
+    }
+    Ok(())
+}
+
+fn checked_path(path: &str, what: &str) -> Result<(), String> {
+    if wsl::valid_path(path) {
+        Ok(())
+    } else {
+        Err(format!("{what} must be a full path on a drive, such as D:\\WSL\\name."))
+    }
+}
+
+/// Makes the folder a new file will go in.
+fn make_parent(file: &str) -> Result<(), String> {
+    match PathBuf::from(file).parent() {
+        Some(dir) => std::fs::create_dir_all(dir).map_err(|e| format!("could not make {}: {e}", dir.display())),
+        None => Ok(()),
+    }
+}
+
+/// WSL keeps every distro's disk open while its virtual machine runs, even a stopped distro's.
+/// Work on the disk itself (move, resize) therefore needs all of WSL shut down. This shuts it
+/// down, runs `op`, and starts again the distros that were running.
+fn with_wsl_stopped(op: impl Fn() -> Result<String, String>) -> Result<String, String> {
+    let running: Vec<String> = wsl::list_distros().into_iter().filter(|d| d.state == "Running").map(|d| d.name).collect();
+    wsl::run(&["--shutdown"])?;
+    let mut result = op();
+    // The disk can take a moment to be released after the shutdown returns.
+    for _ in 0..5 {
+        if result.is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_secs(2));
+        result = op();
+    }
+    for name in &running {
+        let _ = wsl::spawn(&["-d", name, "-e", "true"]);
+    }
+    result
+}
+
+/// Saves a distro to a .tar archive (works while it runs) or a .vhdx copy of its disk.
+#[tauri::command]
+fn distro_export(app: AppHandle, name: String, file: String) -> Result<(), String> {
+    known_distro(&name)?;
+    checked_path(&file, "The backup file")?;
+    if wsl::backup_kind(&file).is_none() {
+        return Err("The backup file must end in .tar or .vhdx.".into());
+    }
+    if PathBuf::from(&file).exists() {
+        return Err("That file already exists. Choose another name.".into());
+    }
+    make_parent(&file)?;
+    start_distro_job(&app, format!("Exporting {name}"), move || {
+        let vhd = wsl::backup_kind(&file) == Some("vhd");
+        wsl::run(&wsl::export_args(&name, &file)).map(|_| format!("{name} saved to {file}")).map_err(|e| {
+            if vhd {
+                format!("WSL keeps the disk open while it runs, so a .vhdx copy needs WSL shut down first. Use a name ending in .tar to back up while it runs. ({e})")
+            } else {
+                e
+            }
+        })
+    })
+}
+
+/// Registers a new distro from a backup file, with its disk in `folder`.
+#[tauri::command]
+fn distro_import(app: AppHandle, name: String, folder: String, file: String) -> Result<(), String> {
+    new_distro_name(&name)?;
+    checked_path(&folder, "The folder")?;
+    checked_path(&file, "The backup file")?;
+    if wsl::backup_kind(&file).is_none() || !PathBuf::from(&file).is_file() {
+        return Err("Choose an existing .tar or .vhdx backup file.".into());
+    }
+    if PathBuf::from(&folder).join("ext4.vhdx").exists() {
+        return Err("That folder already holds a distro disk. Choose another folder.".into());
+    }
+    std::fs::create_dir_all(&folder).map_err(|e| format!("could not make {folder}: {e}"))?;
+    start_distro_job(&app, format!("Importing {name}"), move || {
+        wsl::run(&wsl::import_args(&name, &folder, &file)).map(|_| format!("{name} is ready, stored in {folder}"))
+    })
+}
+
+/// Copies a distro under a new name: an export to a temporary archive, then an import.
+#[tauri::command]
+fn distro_clone(app: AppHandle, name: String, new_name: String, folder: String) -> Result<(), String> {
+    known_distro(&name)?;
+    new_distro_name(&new_name)?;
+    checked_path(&folder, "The folder")?;
+    if PathBuf::from(&folder).join("ext4.vhdx").exists() {
+        return Err("That folder already holds a distro disk. Choose another folder.".into());
+    }
+    std::fs::create_dir_all(&folder).map_err(|e| format!("could not make {folder}: {e}"))?;
+    start_distro_job(&app, format!("Cloning {name} to {new_name}"), move || {
+        let temp = PathBuf::from(&folder).join("ace-rig-clone.tar").to_string_lossy().into_owned();
+        let result = wsl::run(&wsl::export_args(&name, &temp)).and_then(|_| wsl::run(&wsl::import_args(&new_name, &folder, &temp)));
+        let _ = std::fs::remove_file(&temp);
+        result.map(|_| format!("{new_name} is a copy of {name}, stored in {folder}"))
+    })
+}
+
+/// Moves a distro's disk to another folder. All of WSL is shut down for it.
+#[tauri::command]
+fn distro_move(app: AppHandle, name: String, folder: String) -> Result<(), String> {
+    known_distro(&name)?;
+    checked_path(&folder, "The folder")?;
+    std::fs::create_dir_all(&folder).map_err(|e| format!("could not make {folder}: {e}"))?;
+    start_distro_job(&app, format!("Moving {name}"), move || {
+        with_wsl_stopped(|| wsl::run(&["--manage", &name, "--move", &folder]).map(|_| format!("{name} now lives in {folder}")))
+    })
+}
+
+/// Sets the largest size a distro's disk may grow to. All of WSL is shut down for it.
+#[tauri::command]
+fn distro_resize(app: AppHandle, name: String, size_gb: u32) -> Result<(), String> {
+    known_distro(&name)?;
+    if !(1..=16384).contains(&size_gb) {
+        return Err("Choose a size between 1 GB and 16384 GB.".into());
+    }
+    start_distro_job(&app, format!("Resizing {name}"), move || {
+        let size = format!("{size_gb}GB");
+        with_wsl_stopped(|| wsl::run(&["--manage", &name, "--resize", &size]).map(|_| format!("{name}'s disk may now grow to {size_gb} GB")))
+    })
+}
+
 #[tauri::command]
 fn distro_shell(name: String) -> Result<(), String> {
     known_distro(&name)?;
@@ -1183,6 +1370,13 @@ pub fn run() {
             get_settings,
             save_settings,
             popup_mode,
+            distro_defaults,
+            distro_job,
+            distro_export,
+            distro_import,
+            distro_clone,
+            distro_move,
+            distro_resize,
             popup_hover,
             get_switches,
             set_switch,
