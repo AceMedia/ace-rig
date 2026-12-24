@@ -10,6 +10,7 @@ mod wsl;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use sysinfo::{Disks, Networks, ProcessRefreshKind, ProcessesToUpdate, System};
@@ -304,9 +305,120 @@ fn popup_mode(state: State<AppState>) -> String {
 
 #[tauri::command]
 fn hide_popup(app: AppHandle) {
+    HOVER_OPEN.store(false, Ordering::SeqCst);
     if let Some(w) = app.get_webview_window("popup") {
         let _ = w.hide();
     }
+}
+
+// ---------- tray menu on hover ----------
+
+/// The pointer is over a tray icon.
+static OVER_ICON: AtomicBool = AtomicBool::new(false);
+/// The pointer is over the tray menu itself.
+static OVER_POPUP: AtomicBool = AtomicBool::new(false);
+/// The menu is showing because of a hover, not a click, so moving away closes it.
+static HOVER_OPEN: AtomicBool = AtomicBool::new(false);
+/// Counts hovers, so a stale timer does nothing.
+static HOVER_GEN: AtomicU64 = AtomicU64::new(0);
+const HOVER_OPEN_AFTER: Duration = Duration::from_millis(450);
+const HOVER_CLOSE_AFTER: Duration = Duration::from_millis(500);
+
+/// The pointer came to rest on a tray icon: show the menu shortly, unless it has moved on.
+fn hover_enter(app: &AppHandle, mode: &'static str, at: PhysicalPosition<f64>) {
+    OVER_ICON.store(true, Ordering::SeqCst);
+    let gen = HOVER_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(HOVER_OPEN_AFTER);
+        if !OVER_ICON.load(Ordering::SeqCst) || HOVER_GEN.load(Ordering::SeqCst) != gen || game_popup_open(&app) {
+            return;
+        }
+        let showing = app.get_webview_window("popup").and_then(|w| w.is_visible().ok()).unwrap_or(false);
+        if !showing {
+            HOVER_OPEN.store(true, Ordering::SeqCst);
+            show_popup(&app, mode, at, false);
+        }
+    });
+}
+
+/// The pointer left the icon or the menu: close a hover-opened menu unless it comes back.
+fn hover_leave(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(HOVER_CLOSE_AFTER);
+        if HOVER_OPEN.load(Ordering::SeqCst) && !OVER_ICON.load(Ordering::SeqCst) && !OVER_POPUP.load(Ordering::SeqCst) {
+            HOVER_OPEN.store(false, Ordering::SeqCst);
+            if let Some(w) = app.get_webview_window("popup") {
+                let _ = w.hide();
+            }
+        }
+    });
+}
+
+/// The tray menu reports the pointer entering and leaving it.
+#[tauri::command]
+fn popup_hover(app: AppHandle, over: bool) {
+    OVER_POPUP.store(over, Ordering::SeqCst);
+    if !over {
+        hover_leave(&app);
+    }
+}
+
+/// How the Windows taskbar looks, so the tray menu can match it.
+#[derive(Serialize, Clone, Debug, Default, PartialEq)]
+pub struct TaskbarLook {
+    /// The taskbar uses the light theme (it can differ from the theme apps use).
+    light: bool,
+    /// The taskbar's colour as #rrggbb when Windows shows the accent colour on it.
+    accent: Option<String>,
+    /// Transparency effects are on.
+    transparent: bool,
+}
+
+/// The accent as the taskbar shows it: Windows uses a darker shade there than the raw accent.
+fn taskbar_accent(abgr: u32) -> String {
+    let shade = |v: u32| ((v & 0xff) as f32 * 0.62).round() as u32;
+    format!("#{:02x}{:02x}{:02x}", shade(abgr), shade(abgr >> 8), shade(abgr >> 16))
+}
+
+/// One shade of the accent palette as #rrggbb, dimmed by `dim`.
+fn palette_shade(rgb: &[u8], dim: f32) -> String {
+    let c = |v: u8| (v as f32 * dim).round() as u8;
+    format!("#{:02x}{:02x}{:02x}", c(rgb[0]), c(rgb[1]), c(rgb[2]))
+}
+
+#[tauri::command]
+fn taskbar_look() -> TaskbarLook {
+    #[cfg(windows)]
+    {
+        use winreg::enums::HKEY_CURRENT_USER;
+        use winreg::RegKey;
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let read = |path: &str, name: &str| hkcu.open_subkey(path).ok().and_then(|k| k.get_value::<u32, _>(name).ok());
+        let themes = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+        let on_bar = read(themes, "ColorPrevalence") == Some(1);
+        let transparent = read(themes, "EnableTransparency") != Some(0);
+        TaskbarLook {
+            light: read(themes, "SystemUsesLightTheme") == Some(1),
+            accent: if on_bar {
+                // The taskbar uses the sixth shade of the accent palette (four bytes a shade),
+                // dimmed a little when transparency effects are on.
+                let dim = if transparent { 0.8 } else { 1.0 };
+                hkcu.open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent")
+                    .ok()
+                    .and_then(|k| k.get_raw_value("AccentPalette").ok())
+                    .filter(|v| v.bytes.len() >= 24)
+                    .map(|v| palette_shade(&v.bytes[20..23], dim))
+                    .or_else(|| read(r"Software\Microsoft\Windows\DWM", "AccentColor").map(taskbar_accent))
+            } else {
+                None
+            },
+            transparent,
+        }
+    }
+    #[cfg(not(windows))]
+    TaskbarLook::default()
 }
 
 #[tauri::command]
@@ -742,7 +854,9 @@ fn load_glyph(name: &str, tint: &str) -> Vec<u8> {
     base
 }
 
-fn show_popup(app: &AppHandle, mode: &str, at: PhysicalPosition<f64>) {
+/// Shows the tray menu docked by the taskbar. `focus` is false for a hover, which must not
+/// take the keyboard from what the user is doing.
+fn show_popup(app: &AppHandle, mode: &str, at: PhysicalPosition<f64>, focus: bool) {
     let Some(w) = app.get_webview_window("popup") else { return };
     if let Some(st) = app.try_state::<AppState>() {
         *st.popup_mode.lock().unwrap() = mode.to_string();
@@ -787,7 +901,9 @@ fn show_popup(app: &AppHandle, mode: &str, at: PhysicalPosition<f64>) {
     }
     let _ = w.set_position(PhysicalPosition::new(x, y));
     let _ = w.show();
-    let _ = w.set_focus();
+    if focus {
+        let _ = w.set_focus();
+    }
 }
 
 fn build_tray(app: &AppHandle, id: &'static str, tip: &str, rgba: Vec<u8>) -> tauri::Result<()> {
@@ -795,13 +911,24 @@ fn build_tray(app: &AppHandle, id: &'static str, tip: &str, rgba: Vec<u8>) -> ta
         .icon(icon(rgba))
         .tooltip(tip)
         .on_tray_icon_event(move |tray, event| {
-            if let TrayIconEvent::Click { button_state: MouseButtonState::Up, position, .. } = event {
-                let mode = match id {
-                    "cpu" => "cpu",
-                    "mem" => "mem",
-                    _ => "menu",
-                };
-                show_popup(tray.app_handle(), mode, position);
+            let mode = match id {
+                "cpu" => "cpu",
+                "mem" => "mem",
+                _ => "menu",
+            };
+            match event {
+                // A click pins the menu: it takes focus and stays until focus leaves it.
+                TrayIconEvent::Click { button_state: MouseButtonState::Up, position, .. } => {
+                    HOVER_OPEN.store(false, Ordering::SeqCst);
+                    HOVER_GEN.fetch_add(1, Ordering::SeqCst);
+                    show_popup(tray.app_handle(), mode, position, true);
+                }
+                TrayIconEvent::Enter { position, .. } => hover_enter(tray.app_handle(), mode, position),
+                TrayIconEvent::Leave { .. } => {
+                    OVER_ICON.store(false, Ordering::SeqCst);
+                    hover_leave(tray.app_handle());
+                }
+                _ => {}
             }
         })
         .build(app)?;
@@ -1023,6 +1150,8 @@ pub fn run() {
             get_settings,
             save_settings,
             popup_mode,
+            popup_hover,
+            taskbar_look,
             hide_popup,
             show_main,
             close_main,
@@ -1075,7 +1204,7 @@ pub fn run() {
                             )
                         })
                         .unwrap_or(PhysicalPosition::new(600.0, 700.0));
-                    show_popup(&h, &mode, at);
+                    show_popup(&h, &mode, at, true);
                 });
             }
             // `--show --tab distros` opens the window on a given tab.
@@ -1096,6 +1225,7 @@ pub fn run() {
         })
         .on_window_event(|window, event| match event {
             WindowEvent::Focused(false) if window.label() == "popup" && !std::env::args().any(|a| a == "--pin-popup") && !game_popup_open(window.app_handle()) => {
+                HOVER_OPEN.store(false, Ordering::SeqCst);
                 let _ = window.hide();
             }
             WindowEvent::CloseRequested { api, .. } => {
@@ -1106,4 +1236,16 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("error while running Ace Rig");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn taskbar_shades() {
+        assert_eq!(palette_shade(&[0x9a, 0x12, 0x0d], 0.8), "#7b0e0a");
+        assert_eq!(palette_shade(&[0x9a, 0x12, 0x0d], 1.0), "#9a120d");
+        assert_eq!(taskbar_accent(0xff0c00d0), "#810007");
+    }
 }

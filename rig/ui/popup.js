@@ -153,6 +153,20 @@ function build() {
     : [kv(fmtGb(s.host_mem_used) + ' of ' + fmtGb(s.host_mem_total, 0), 'Whole PC now'), kv(fmtGb(peak((h) => h.wsl_mem)), 'WSL peak'), kv(s.limit_mem_gb ? s.limit_mem_gb + ' GB' : 'Default', 'Limit'), kv(fmtGb(s.host_mem_total - s.host_mem_used), 'Free on the PC')]));
 }
 
+// The tray menu dresses as an extension of the taskbar: its light or dark mode and, when
+// Windows shows the accent colour on the taskbar, that colour. The game prompt keeps the
+// app's own theme.
+async function matchTaskbar() {
+  const root = document.documentElement;
+  if (mode === 'game') { root.style.removeProperty('--taskbar'); document.body.classList.remove('on-accent'); applyTheme(settings.theme); return; }
+  let look = null;
+  try { look = await invoke('taskbar_look'); } catch { /* keep the app theme */ }
+  if (!look) { applyTheme(settings.theme); return; }
+  applyTheme(look.accent ? 'dark' : look.light ? 'light' : 'dark');
+  root.style.setProperty('--taskbar', look.accent || (look.light ? '#f3f3f3' : '#1c1c1c'));
+  document.body.classList.toggle('on-accent', !!look.accent);
+}
+
 (async function init() {
   settings = await invoke('get_settings');
   applyTheme(settings.theme);
@@ -160,12 +174,16 @@ function build() {
   // --popup charts opens the menu on its Charts section.
   if (mode === 'charts') { menuTab = 'charts'; mode = 'menu'; }
   if (mode === 'game') note = await invoke('get_game_note');
+  await matchTaskbar();
   snap = await invoke('get_snapshot');
   if (snap.cores) pushSnap(snap);
   build();
   listen('snapshot', (e) => { snap = e.payload; pushSnap(snap); build(); });
-  listen('settings', (e) => { settings = e.payload; applyTheme(settings.theme); built = ''; build(); });
-  listen('popup-mode', async (e) => { if (e.payload === 'charts') menuTab = 'charts'; mode = METRICS[e.payload] || e.payload === 'game' ? e.payload : 'menu'; if (mode === 'game') note = await invoke('get_game_note'); built = ''; build(); if (mode === 'game') return; const f = $('.menu button, .btn', pop); if (f) f.focus(); });
+  listen('settings', async (e) => { settings = e.payload; await matchTaskbar(); built = ''; build(); });
+  listen('popup-mode', async (e) => { if (e.payload === 'charts') menuTab = 'charts'; mode = METRICS[e.payload] || e.payload === 'game' ? e.payload : 'menu'; if (mode === 'game') note = await invoke('get_game_note'); await matchTaskbar(); built = ''; build(); if (mode === 'game') return; const f = $('.menu button, .btn', pop); if (f) f.focus(); });
+  // Tell the core when the pointer is over the menu, so a hover-opened menu stays while in use.
+  document.documentElement.addEventListener('mouseenter', () => invoke('popup_hover', { over: true }));
+  document.documentElement.addEventListener('mouseleave', () => invoke('popup_hover', { over: false }));
   // Test hook: the core only sends this in a dry run started with ACE_RIG_TEST_CHOICE.
   listen('game-test-choice', (e) => invoke('game_choice', { choice: e.payload }));
   addEventListener('keydown', (e) => {
