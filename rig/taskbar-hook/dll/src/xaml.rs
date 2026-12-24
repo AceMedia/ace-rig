@@ -6,8 +6,9 @@
 //! before its first change and put back on leaving. A property that Explorer has already
 //! given a value that could not be put back is left alone.
 
-use crate::tap;
+use crate::{guarded, tap, Inside};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering::*};
 use taskbar_hook::geom::{self, Edge};
 use taskbar_hook::proto::{self, Config};
 use taskbar_xaml::*;
@@ -34,6 +35,9 @@ const EMPTY: [&str; 13] = [
     "Windows.UI.Xaml.Shapes.Path",
 ];
 
+/// Set by a test: the next property that is put back brings a panic.
+pub static SABOTAGE: AtomicBool = AtomicBool::new(false);
+
 /// The part of a dock's window that shows, in the window's own pixels.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Shown {
@@ -51,6 +55,21 @@ pub struct Around {
     /// The window's size in real pixels.
     pub size: (i32, i32),
     pub dpi: u32,
+    /// The bar has a size of ours, which the elements must follow.
+    pub resized: bool,
+}
+
+/// Our listeners on one element, for its two events that ask for a menu.
+struct Claim {
+    on: UIElement,
+    context: i64,
+    tapped: i64,
+}
+impl Drop for Claim {
+    fn drop(&mut self) {
+        let _ = self.on.RemoveContextRequested(self.context);
+        let _ = self.on.RemoveRightTapped(self.tapped);
+    }
 }
 
 struct Noted {
@@ -67,6 +86,7 @@ pub struct Xaml {
     tray: Option<FrameworkElement>,
     background: Option<FrameworkElement>,
     noted: Vec<Noted>,
+    claim: Option<Claim>,
     moved: HashMap<usize, (UIElement, CompositeTransform)>,
     /// How far the growing of icons has come, 0 to 1, and where the pointer is.
     grown: f64,
@@ -134,6 +154,7 @@ impl Xaml {
             tray: None,
             background: None,
             noted: Vec::new(),
+            claim: None,
             moved: HashMap::new(),
             grown: 0.0,
             pointer: None,
@@ -227,7 +248,40 @@ impl Xaml {
         Ok(true)
     }
 
+    /// Keeps the taskbar's own menu from opening after a right-click that was ours, or stops
+    /// doing so. The request for the menu travels up from the element that was hit; one level
+    /// below the taskbar's frame it is marked as dealt with, as any XAML program may do. The
+    /// pointer's messages themselves always reach the taskbar.
+    fn claim(&mut self, on: bool) -> Result<()> {
+        if on == self.claim.is_some() {
+            return Ok(());
+        }
+        self.claim = None;
+        if on {
+            let below: UIElement = VisualTreeHelper::GetChild(&self.frame, 0)?.cast()?;
+            let (a, b) = (tap::Counted::new(), tap::Counted::new());
+            let context = below.ContextRequested(&TypedEventHandler::<UIElement, ContextRequestedEventArgs>::new(move |_, e| {
+                let (_inside, _) = (Inside::enter(), &a);
+                match (guarded(crate::bar::claimed), e.as_ref()) {
+                    (Some(true), Some(e)) => e.SetHandled(true),
+                    _ => Ok(()),
+                }
+            }))?;
+            let mut claim = Claim { on: below.clone(), context, tapped: 0 };
+            claim.tapped = below.RightTapped(&RightTappedEventHandler::new(move |_, e| {
+                let (_inside, _) = (Inside::enter(), &b);
+                match (guarded(crate::bar::claimed), e.as_ref()) {
+                    (Some(true), Some(e)) => e.SetHandled(true),
+                    _ => Ok(()),
+                }
+            }))?;
+            self.claim = Some(claim);
+        }
+        Ok(())
+    }
+
     fn put_back(n: &Noted) {
+        assert!(!SABOTAGE.swap(false, SeqCst), "asked for by a test");
         let _ = match &n.was {
             Some(v) => n.on.SetValue(&n.what, v),
             None => n.on.ClearValue(&n.what),
@@ -301,7 +355,9 @@ impl Xaml {
         let (w, h) = (around.size.0 as f64 / unit, around.size.1 as f64 / unit);
         let (length, across) = if v { (h, w) } else { (w, h) };
 
-        self.fill(across, v)?;
+        // Without it both menus open, which is no reason to stop here.
+        let _ = self.claim(c.menu && c.claim);
+        self.fill(across, v, around.resized)?;
         self.fade(c.opacity)?;
 
         let list = self.icon_list();
@@ -387,14 +443,21 @@ impl Xaml {
 
     /// Explorer gives the taskbar's outermost element a fixed thickness. It must follow the
     /// window's.
-    fn fill(&mut self, across: f64, vertical: bool) -> Result<()> {
+    fn fill(&mut self, across: f64, vertical: bool, resized: bool) -> Result<()> {
         let f = self.frame.clone();
+        let on: UIElement = f.cast()?;
+        if !resized {
+            for what in [FrameworkElement::WidthProperty()?, FrameworkElement::HeightProperty()?] {
+                self.forget(&on, &what);
+            }
+            return Ok(());
+        }
         let now = if vertical { f.Width()? } else { f.Height()? };
         if now.is_nan() || (now - across).abs() < 0.6 {
             return Ok(());
         }
         let what = if vertical { FrameworkElement::WidthProperty()? } else { FrameworkElement::HeightProperty()? };
-        if self.note(&f.cast()?, &what)? {
+        if self.note(&on, &what)? {
             if vertical {
                 f.SetWidth(across)?;
             } else {
@@ -402,6 +465,13 @@ impl Xaml {
             }
         }
         Ok(())
+    }
+
+    /// Puts one property back, if it was changed.
+    fn forget(&mut self, on: &UIElement, what: &DependencyProperty) {
+        if let Some(i) = self.noted.iter().position(|n| n.on == *on && n.what == *what) {
+            Self::put_back(&self.noted.remove(i));
+        }
     }
 
     fn fade(&mut self, opacity: Option<u32>) -> Result<()> {
@@ -414,15 +484,7 @@ impl Xaml {
                     on.SetOpacity(p as f64 / 100.0)?;
                 }
             }
-            None => {
-                self.noted.retain(|n| {
-                    let keep = !(n.on == on && n.what == what);
-                    if !keep {
-                        Self::put_back(n);
-                    }
-                    keep
-                });
-            }
+            None => self.forget(&on, &what),
         }
         Ok(())
     }
@@ -514,11 +576,13 @@ impl Xaml {
         !done
     }
 
-    /// Puts back every property that was changed.
+    /// Puts back every property that was changed, each on its own: one that fails does not
+    /// keep the others from it.
     pub fn restore(&mut self) {
+        guarded(|| self.claim = None);
         self.moved.clear();
-        for n in self.noted.drain(..).rev() {
-            Self::put_back(&n);
+        while let Some(n) = self.noted.pop() {
+            guarded(|| Self::put_back(&n));
         }
     }
 }

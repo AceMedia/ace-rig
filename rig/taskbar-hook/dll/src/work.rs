@@ -4,10 +4,16 @@
 //! given the whole screen to windows, because the taskbar is hidden, that stays as it is.
 
 use crate::Core;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering::*};
 use taskbar_hook::geom::{self, Edge, Rect};
 use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::System::SystemInformation::GetTickCount64;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+/// How often in a row the space is corrected before it is left to whoever keeps changing it.
+const TRIES: u32 = 10;
+/// A correction that held this long (ms) starts the count again.
+const HELD: u64 = 10_000;
 
 /// Written on the taskbar's thread, read by the worker.
 #[derive(Default)]
@@ -20,6 +26,11 @@ pub struct Wanted {
     /// The last value set here, 0 for none.
     set: AtomicI32,
     announced: AtomicI32,
+    /// Corrections in a row, and when the last one was.
+    tries: AtomicU32,
+    tried: AtomicU64,
+    /// During this load the taskbar had space of its own, so it is not one that hides itself.
+    strip: AtomicBool,
 }
 
 impl Wanted {
@@ -30,6 +41,9 @@ impl Wanted {
         new |= self.px.swap(px, SeqCst) != px;
         new |= self.shown.swap(shown, SeqCst) != shown;
         new |= self.native.swap(native, SeqCst) != native;
+        if new {
+            self.tries.store(0, SeqCst);
+        }
         new
     }
 }
@@ -69,11 +83,38 @@ pub fn settle(c: &Core, leaving: bool) {
     if native <= 0 || !(w.shown.load(SeqCst) || leaving) {
         return;
     }
-    let want = if leaving { native } else { w.px.load(SeqCst) };
+    let px = w.px.load(SeqCst);
+    let want = if leaving { native } else { px };
     let (work, screen) = (current(c), c.bar.screen());
     let now = geom::inset(work, screen, edge);
-    if now == want || !work.is_sane() || !(now == native || (mine != 0 && now == mine)) {
+    let known = now == native || (mine != 0 && now == mine);
+    if known {
+        w.strip.store(true, SeqCst);
+    }
+    // On the way out, Ace Rig's guard may have been first and kept free what the taskbar
+    // measured then, which was our size. And when nobody else is there to do it, the space
+    // that a hidden taskbar gave away is taken back. Both come to the same in either order.
+    let late = leaving && (now == px || (now == 0 && c.rescue.load(Acquire) && w.strip.load(SeqCst)));
+    let tick = unsafe { GetTickCount64() };
+    if now == want {
+        if tick.wrapping_sub(w.tried.load(SeqCst)) > HELD {
+            w.tries.store(0, SeqCst);
+        }
         return;
+    }
+    if !work.is_sane() || !(known || late) {
+        return;
+    }
+    if !leaving {
+        let n = w.tries.fetch_add(1, SeqCst);
+        if n >= TRIES {
+            w.tries.store(TRIES, SeqCst);
+            if n == TRIES {
+                c.block.remark("Windows keeps taking the space beside the taskbar back, so that is left as it is.");
+            }
+            return;
+        }
+        w.tried.store(tick, SeqCst);
     }
     // Explorer answers the announcement by taking its own strip back. Then it is corrected
     // quietly, so the two do not go round in circles.

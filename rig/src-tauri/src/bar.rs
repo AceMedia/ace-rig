@@ -379,7 +379,8 @@ fn apply_hook(app: &AppHandle, asked: bool, edge: Option<Edge>) -> Result<(), St
         }
     }
     let config = bar.config(edge.or_else(edge_now).unwrap_or(Edge::Bottom));
-    let result = hook::enable(&config);
+    // Only a click may bring it back after a trip.
+    let result = if asked { hook::enable(&config) } else { hook::resume(&config) };
     *ERROR.lock().unwrap() = result.clone().err();
     if result.is_ok() {
         *APPLIED.lock().unwrap() = Some(config);

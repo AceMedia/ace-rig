@@ -99,6 +99,11 @@ pub fn slid_away(bar: Rect, screen: Rect, edge: Edge) -> bool {
     reach(bar, screen, edge) < thickness_of(bar, edge)
 }
 
+/// Whether only the sliver shows that Windows' own auto-hide leaves.
+pub fn tucked(bar: Rect, screen: Rect, edge: Edge) -> bool {
+    (1..=8).contains(&reach(bar, screen, edge))
+}
+
 /// The bar at the same size, right against its edge.
 pub fn docked(bar: Rect, screen: Rect, edge: Edge) -> Rect {
     let mut r = bar;

@@ -2,8 +2,9 @@
 //! Everything here runs on the taskbar's own thread.
 
 use crate::xaml::{Around, Shown, Xaml};
-use crate::{queue_hook, tap, window_proc, Core};
+use crate::{guarded, queue_hook, tap, window_proc, Core};
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::sync::atomic::Ordering::*;
 use taskbar_hook::geom::{self, Edge, Rect};
 use taskbar_hook::proto::{self, Block, Config};
@@ -19,7 +20,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 const BRIDGES: [&str; 2] = ["Windows.UI.Composition.DesktopWindowContentBridge", "AceRigTest.Bridge"];
 /// The window its pointer input goes to. Its procedure must never be replaced: InputHost.dll
 /// notices and ends the process at the next message (seen in the stand-in on 26300). Its
-/// messages are looked at on their way instead, with a WH_GETMESSAGE hook on this thread.
+/// messages are only looked at on their way, with a WH_GETMESSAGE hook on this thread, and
+/// always reach it unchanged.
 const INPUT: &str = "Windows.UI.Input.InputSite.WindowClass";
 /// How deep the strip along the inner edge is that can be dragged, at 100% scaling.
 const GRIP: u32 = 6;
@@ -42,6 +44,12 @@ struct Hooked {
     window: usize,
     old: isize,
     kind: Kind,
+}
+
+/// Whether the taskbar's own menu is to stay closed just now, because the right-click that
+/// asks for it was ours. Called on the taskbar's thread.
+pub fn claimed() -> bool {
+    crate::core().is_some_and(|c| c.bar.clicked.get().is_some_and(|at| unsafe { GetTickCount64() } - at < 700))
 }
 
 #[derive(Clone, Copy)]
@@ -87,6 +95,18 @@ pub struct Bar {
     shown: Cell<Option<Shown>>,
     /// The pointer whose right button went down on an empty part.
     right: Cell<Option<u32>>,
+    /// When the last such click ended.
+    clicked: Cell<Option<u64>>,
+    /// The bar's size or place is ours just now.
+    touched: Cell<bool>,
+    /// Where Windows wants the XAML windows inside the bar, for those that were moved.
+    bridges: RefCell<HashMap<usize, Rect>>,
+    /// Set while this library moves one of them.
+    fitting: Cell<bool>,
+    /// The scout was asked to look, and has not answered.
+    looking: Cell<bool>,
+    /// Set by a test: the next time the elements are dressed counts as failed.
+    spoil: Cell<bool>,
     /// The window that gets the island's pointer input, and our hook on this thread.
     input: Cell<usize>,
     queue: Cell<HHOOK>,
@@ -139,6 +159,12 @@ impl Bar {
             can_dock: Cell::default(),
             shown: Cell::default(),
             right: Cell::default(),
+            clicked: Cell::default(),
+            touched: Cell::default(),
+            bridges: RefCell::default(),
+            fitting: Cell::default(),
+            looking: Cell::default(),
+            spoil: Cell::default(),
             misses: Cell::default(),
             input: Cell::default(),
             queue: Cell::new(std::ptr::null_mut()),
@@ -290,11 +316,20 @@ impl Bar {
         }
     }
 
-    /// Puts the bar where the settings say, sliding it neither in nor out.
-    fn place(&self) {
+    /// Puts the bar where the settings say, sliding it neither in nor out. With `rescue` one
+    /// that Ace Rig had slid out comes back in. A bar that is not ours to move stays alone.
+    fn place(&self, rescue: bool) {
         let (now, screen, edge) = (rect_of(self.tray), self.screen(), self.edge());
+        let away = geom::slid_away(now, screen, edge);
+        // Windows' own auto-hide leaves a sliver, and is right to.
+        let hidden = unsafe { IsWindowVisible(self.tray) } == 0;
+        let rescue = rescue && away && (hidden || !geom::tucked(now, screen, edge));
+        if !self.changed() && !self.touched.get() && !rescue {
+            self.fit_children();
+            return self.dress();
+        }
         let mut from = self.native.get();
-        if geom::slid_away(now, screen, edge) {
+        if away && !rescue {
             // Hidden: change its size only, and take its place along the edge from Windows.
             let n = from;
             from = if edge.vertical() { Rect { t: n.t, b: n.b, ..now } } else { Rect { l: n.l, r: n.r, ..now } };
@@ -305,6 +340,7 @@ impl Bar {
             unsafe { SetWindowPos(self.tray, std::ptr::null_mut(), to.l, to.t, to.w(), to.h(), SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER) };
             self.exact.set(None);
         }
+        self.touched.set(self.changed());
         self.fit_children();
         self.dress();
     }
@@ -317,7 +353,7 @@ impl Bar {
             self.config.set(new);
         }
         self.look_inside(c);
-        self.place();
+        self.place(false);
         if self.changed() && geom::thickness_of(rect_of(self.tray), self.edge()) != self.thickness() {
             self.undone(c);
         }
@@ -339,7 +375,11 @@ impl Bar {
         }
         let list = c.take_found();
         let missed = list.is_some();
-        if let Some(list) = list {
+        if missed {
+            self.looking.set(false);
+        }
+        // With the elements at hand, a late answer has nothing to add.
+        if let Some(list) = list.filter(|_| self.xaml.borrow().is_none()) {
             // Without a connection there is little point in asking many times.
             let step = if list.is_err() { TRIES / 3 } else { 1 };
             match list.and_then(|l| Xaml::find(&l, self.pretend.is_some())) {
@@ -363,7 +403,8 @@ impl Bar {
             }
         }
         // After a miss the next look waits for the next tick.
-        if self.xaml.borrow().is_none() && self.wants_xaml() && !missed && self.misses.get() < TRIES {
+        if self.xaml.borrow().is_none() && self.wants_xaml() && !missed && !self.looking.get() && self.misses.get() < TRIES {
+            self.looking.set(true);
             c.look();
         }
     }
@@ -373,14 +414,19 @@ impl Bar {
         if self.leaving.get() {
             return;
         }
-        let around = Around { edge: self.edge(), size: client_size(self.tray), dpi: self.dpi() };
+        let around = self.around(client_size(self.tray));
         let Ok(mut x) = self.xaml.try_borrow_mut() else { return };
         let Some(x) = x.as_mut() else { return };
         let mut config = self.config.get();
         config.dock &= self.can_dock.get();
-        if let Ok(shown) = x.apply(&config, around) {
-            self.show_part(shown);
-        }
+        let shown = if self.spoil.take() { Err(windows_core::Error::empty()) } else { x.apply(&config, around) };
+        // Without knowing where the icons are, a part of the window that is cut away could be
+        // the one that holds them. So all of it shows.
+        self.show_part(shown.unwrap_or(None));
+    }
+
+    fn around(&self, size: (i32, i32)) -> Around {
+        Around { edge: self.edge(), size, dpi: self.dpi(), resized: self.changed() }
     }
 
     /// Cuts the window to the dock's shape. None shows all of it.
@@ -410,9 +456,10 @@ impl Bar {
         !shift && self.xaml.try_borrow().is_ok_and(|b| b.as_ref().is_some_and(|i| i.is_empty(x - at.l, y - at.t, self.dpi())))
     }
 
-    /// Follows the right button. True when the message is not for the taskbar.
+    /// Follows the right button. True when it was an empty part and so ours.
     fn right_button(&self, c: &Core, id: u32, down: bool, x: i32, y: i32) -> bool {
         if down {
+            self.clicked.set(None);
             let ours = self.ours_to_answer(x, y);
             self.right.set(ours.then_some(id));
             return ours;
@@ -421,25 +468,27 @@ impl Bar {
             return false;
         }
         self.right.set(None);
+        self.clicked.set(Some(unsafe { GetTickCount64() }));
         // Lets Ace Rig's menu come to the front; the click went to this process.
         unsafe { AllowSetForegroundWindow(c.block.owner_pid()) };
         c.block.send(proto::EV_MENU, x as u32, y as u32);
         true
     }
 
-    /// Looks at a pointer or mouse message (screen pixels). True when the taskbar is not to
-    /// see it.
+    /// Looks at a pointer or mouse message (screen pixels). True for an ordinary mouse message
+    /// that the taskbar is not to see. Pointer messages always go on: InputHost keeps count.
     fn pointing(&self, c: &Core, m: u32, wp: WPARAM, x: i32, y: i32) -> bool {
         let (id, flags) = (wp as u32 & 0xffff, (wp >> 16) as u32);
         match m {
-            WM_POINTERDOWN => return flags & POINTER_MESSAGE_FLAG_SECONDBUTTON != 0 && self.right_button(c, id, true, x, y),
-            WM_POINTERUP => return self.right_button(c, id, false, x, y),
-            WM_RBUTTONDOWN | WM_NCRBUTTONDOWN => return self.right_button(c, MOUSE, true, x, y),
-            WM_RBUTTONUP | WM_NCRBUTTONUP => return self.right_button(c, MOUSE, false, x, y),
-            WM_POINTERUPDATE => {
-                self.pointer(Some((x, y)));
-                return self.right.get() == Some(id);
+            WM_POINTERDOWN if flags & POINTER_MESSAGE_FLAG_SECONDBUTTON != 0 => {
+                self.right_button(c, id, true, x, y);
             }
+            WM_POINTERUP => {
+                self.right_button(c, id, false, x, y);
+            }
+            WM_RBUTTONDOWN | WM_NCRBUTTONDOWN => return self.right_button(c, MOUSE, true, x, y) && self.config.get().claim,
+            WM_RBUTTONUP | WM_NCRBUTTONUP => return self.right_button(c, MOUSE, false, x, y) && self.config.get().claim,
+            WM_POINTERUPDATE => self.pointer(Some((x, y))),
             WM_MOUSEMOVE => self.pointer(Some((x, y))),
             WM_POINTERCAPTURECHANGED => self.right.set(None),
             WM_POINTERLEAVE | WM_MOUSELEAVE => self.pointer(None),
@@ -448,16 +497,16 @@ impl Bar {
         false
     }
 
-    /// A message this thread is about to handle. One that is ours is turned into nothing.
-    pub fn queued(&self, c: &Core, m: &mut MSG) {
+    /// A message this thread is about to handle. It is only looked at.
+    pub fn queued(&self, c: &Core, m: &MSG) {
         if m.hwnd as usize != self.input.get() || m.hwnd.is_null() || self.leaving.get() {
             return;
         }
         let what = m.message.wrapping_sub(if self.pretend.is_some() { proto::STAND_IN_POINTER } else { 0 });
         let pointer = matches!(what, WM_POINTERDOWN | WM_POINTERUP | WM_POINTERUPDATE | WM_POINTERLEAVE | WM_POINTERCAPTURECHANGED);
         let (x, y) = xy(m.lParam);
-        if pointer && self.pointing(c, what, m.wParam, x, y) {
-            m.message = WM_NULL;
+        if pointer {
+            self.pointing(c, what, m.wParam, x, y);
         }
     }
 
@@ -467,7 +516,7 @@ impl Bar {
             return;
         }
         let r = rect_of(self.tray);
-        let around = Around { edge: self.edge(), size: (r.w(), r.h()), dpi: self.dpi() };
+        let around = self.around((r.w(), r.h()));
         let at = at.map(|(x, y)| (x - r.l, y - r.t));
         let go = self.xaml.try_borrow_mut().is_ok_and(|mut b| b.as_mut().is_some_and(|x| x.point(at, around)));
         if go {
@@ -491,16 +540,61 @@ impl Bar {
         self.dress();
     }
 
-    /// The XAML must fill the bar at whatever size it has.
+    /// Where a window is inside the bar.
+    fn inside_bar(&self, w: HWND) -> Rect {
+        let at = rect_of(w);
+        let mut p = POINT { x: at.l, y: at.t };
+        unsafe { ScreenToClient(self.tray, &mut p) };
+        Rect::new(p.x, p.y, p.x + at.w(), p.y + at.h())
+    }
+
+    /// The XAML must fill a bar whose size is ours. Otherwise it goes back to where it was.
     fn fit_children(&self) {
-        let (cx, cy) = client_size(self.tray);
         let all: Vec<usize> = self.hooked.borrow().iter().filter(|h| h.kind == Kind::Bridge).map(|h| h.window).collect();
         for w in all {
-            let at = rect_of(w as HWND);
-            if (at.w(), at.h()) != (cx, cy) {
-                unsafe { SetWindowPos(w as HWND, std::ptr::null_mut(), 0, 0, cx, cy, SWP_NOZORDER | SWP_NOACTIVATE) };
+            let now = self.inside_bar(w as HWND);
+            let to = if self.changed() {
+                let (cx, cy) = client_size(self.tray);
+                Rect::new(0, 0, cx, cy)
+            } else {
+                let Some(own) = self.bridges.borrow_mut().remove(&w) else { continue };
+                own
+            };
+            if now == to {
+                continue;
             }
+            if self.changed() {
+                self.bridges.borrow_mut().entry(w).or_insert(now);
+            }
+            self.fitting.set(true);
+            unsafe { SetWindowPos(w as HWND, std::ptr::null_mut(), to.l, to.t, to.w(), to.h(), SWP_NOZORDER | SWP_NOACTIVATE) };
+            self.fitting.set(false);
         }
+    }
+
+    /// Explorer moves its XAML window. While the bar's size is ours the window fills the bar,
+    /// and where Explorer wanted it is kept for later.
+    fn bridge_moving(&self, w: HWND, p: &mut WINDOWPOS) {
+        if self.fitting.get() || p.flags & (SWP_NOMOVE | SWP_NOSIZE) == SWP_NOMOVE | SWP_NOSIZE {
+            return;
+        }
+        let mut all = self.bridges.borrow_mut();
+        if !self.changed() {
+            // It is where Explorer wants it now, so nothing is left to put back.
+            all.remove(&(w as usize));
+            return;
+        }
+        let mut own = all.get(&(w as usize)).copied().unwrap_or_else(|| self.inside_bar(w));
+        if p.flags & SWP_NOMOVE == 0 {
+            own = Rect::new(p.x, p.y, p.x + own.w(), p.y + own.h());
+        }
+        if p.flags & SWP_NOSIZE == 0 {
+            (own.r, own.b) = (own.l + p.cx, own.t + p.cy);
+        }
+        all.insert(w as usize, own);
+        (p.x, p.y) = (0, 0);
+        (p.cx, p.cy) = client_size(self.tray);
+        p.flags &= !(SWP_NOMOVE | SWP_NOSIZE);
     }
 
     /// Tells the worker what space to keep. Not while dragging: windows would jump along.
@@ -542,7 +636,7 @@ impl Bar {
         cfg.thickness = geom::unscale(px, dpi).clamp(geom::MIN_THICKNESS, geom::MAX_THICKNESS);
         if cfg != self.config.get() {
             self.config.set(cfg);
-            self.place();
+            self.place(false);
         }
     }
 
@@ -557,7 +651,7 @@ impl Bar {
         if !keep {
             cfg.thickness = d.was;
             self.config.set(cfg);
-            self.place();
+            self.place(false);
         } else if cfg.thickness != d.was {
             // Kept in the block as well, so that a later look at it does not undo the drag.
             c.block.write_config(cfg);
@@ -608,7 +702,11 @@ impl Bar {
             return Some(0);
         }
         if m == c.messages.tick {
-            assert!(wp != 0xDEAD || self.pretend.is_none(), "asked for by a test");
+            if self.pretend.is_some() {
+                assert!(wp != 0xDEAD, "asked for by a test");
+                crate::xaml::SABOTAGE.fetch_or(wp == 0xDEAC, SeqCst);
+                self.spoil.set(wp == 0xDEAB);
+            }
             c.block.beat.fetch_add(1, AcqRel);
             if !self.leaving.get() {
                 self.find_children();
@@ -697,13 +795,7 @@ impl Bar {
                 self.publish(c);
             }
             (Some(Kind::Tray), WM_SHOWWINDOW) => self.publish(c),
-            (Some(Kind::Bridge), WM_WINDOWPOSCHANGING) if self.changed() => {
-                let p = unsafe { &mut *(lp as *mut WINDOWPOS) };
-                if p.flags & SWP_NOSIZE == 0 {
-                    (p.x, p.y) = (0, 0);
-                    (p.cx, p.cy) = client_size(self.tray);
-                }
-            }
+            (Some(Kind::Bridge), WM_WINDOWPOSCHANGING) => self.bridge_moving(w, unsafe { &mut *(lp as *mut WINDOWPOS) }),
             _ => {}
         }
     }
@@ -764,25 +856,46 @@ impl Bar {
             self.native.set(wanted);
         }
         if self.changed() {
+            self.touched.set(true);
             put(p, self.target(wanted));
         }
     }
 
     /// Puts the taskbar back as Windows had it. Repeated until every hook is out.
     fn detach(&self, c: &Core) {
-        self.drag_end(c, false);
-        let queue = self.queue.replace(std::ptr::null_mut());
-        if !queue.is_null() {
-            unsafe { UnhookWindowsHookEx(queue) };
+        if self.xaml.try_borrow_mut().is_err() {
+            // Called from underneath our own work on the elements. The worker asks again.
+            return;
         }
         if !self.leaving.replace(true) {
-            unsafe { KillTimer(self.tray, TIMER) };
-            if let Some(mut x) = self.xaml.take() {
-                x.restore();
-            }
-            tap::disconnect();
-            self.show_part(None);
-            self.place();
+            // Each step on its own: whatever goes wrong in one, the others still run. After
+            // `leaving` nothing here is changed any more, so what they put back stays.
+            guarded(|| {
+                let queue = self.queue.replace(std::ptr::null_mut());
+                if !queue.is_null() {
+                    unsafe { UnhookWindowsHookEx(queue) };
+                }
+            });
+            guarded(|| unsafe {
+                KillTimer(self.tray, TIMER);
+                if self.drag.take().is_some() && GetCapture() == self.tray {
+                    ReleaseCapture();
+                }
+            });
+            guarded(|| {
+                if let Some(mut x) = self.xaml.take() {
+                    x.restore();
+                }
+            });
+            guarded(tap::disconnect);
+            guarded(|| self.show_part(None));
+            let rescue = c.rescue.load(Acquire);
+            guarded(|| self.place(rescue));
+            guarded(|| unsafe {
+                if rescue && IsWindowVisible(self.tray) == 0 {
+                    ShowWindow(self.tray, SW_SHOWNA);
+                }
+            });
         }
         if self.unhook() {
             c.clean.store(true, Release);

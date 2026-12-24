@@ -4,6 +4,7 @@
 
 use std::cell::RefCell;
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use taskbar_xaml::*;
 use windows_core::{h, interface, IUnknown, IUnknown_Vtbl, Interface, HRESULT, HSTRING};
 use windows_sys::Win32::Foundation::HWND;
@@ -12,6 +13,26 @@ use windows_sys::Win32::Foundation::HWND;
 unsafe trait IDesktopWindowXamlSourceNative: IUnknown {
     fn AttachToWindow(&self, parent: *mut c_void) -> HRESULT;
     fn WindowHandle(&self, out: *mut *mut c_void) -> HRESULT;
+}
+
+/// Requests for a menu that reached the bar's outermost element, where Explorer would open one.
+pub static CONTEXTS: AtomicU32 = AtomicU32::new(0);
+
+fn listen(root: &FrameworkElement) -> windows_core::Result<()> {
+    root.ContextRequested(&TypedEventHandler::<UIElement, ContextRequestedEventArgs>::new(|_, _| {
+        CONTEXTS.fetch_add(1, Relaxed);
+        Ok(())
+    }))?;
+    Ok(())
+}
+
+/// Asks for the menu of an element, as a screen reader does. No input is made for that.
+pub fn context(name: &str) -> windows_core::Result<()> {
+    KEEP.with_borrow(|k| {
+        let Some((_, _, root)) = k else { return Ok(()) };
+        let e: FrameworkElement = root.FindName(&HSTRING::from(name))?.cast()?;
+        FrameworkElementAutomationPeer::CreateInstanceWithOwner(&e)?.ShowContextMenu()
+    })
 }
 
 thread_local! {
@@ -50,6 +71,7 @@ pub fn start(parent: HWND, vertical: bool) -> windows_core::Result<HWND> {
         native.WindowHandle(&mut w).ok()?;
     }
     let root: FrameworkElement = XamlReader::Load(&HSTRING::from(markup(vertical)))?.cast()?;
+    listen(&root)?;
     source.SetContent(&root)?;
     KEEP.set(Some((manager, source, root)));
     Ok(w)
@@ -72,6 +94,7 @@ pub fn renew(vertical: bool) -> windows_core::Result<()> {
     KEEP.with_borrow_mut(|k| {
         let Some((_, source, root)) = k else { return Ok(()) };
         *root = XamlReader::Load(&HSTRING::from(markup(vertical)))?.cast()?;
+        listen(root)?;
         source.SetContent(&*root)
     })
 }
