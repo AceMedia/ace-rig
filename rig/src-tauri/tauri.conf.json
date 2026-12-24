@@ -26,7 +26,7 @@
         "title": "Ace Rig",
         "url": "popup.html",
         "width": 340,
-        "height": 430,
+        "height": 590,
         "decorations": false,
         "shadow": true,
         "visible": false,
@@ -42,6 +42,22 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
-    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.ico"]
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.ico"],
+    "publisher": "Ace Media",
+    "copyright": "Copyright (C) 2026 Ace Media. GPL-3.0-or-later.",
+    "category": "Utility",
+    "shortDescription": "Tray power tool for WSL and this PC",
+    "longDescription": "Ace Rig watches and controls WSL from the tray: live CPU, memory, disk and GPU charts, limits, WSL settings, power plans, system specs, and a prompt when a game starts.",
+    "homepage": "https://github.com/AceMedia/ace-rig",
+    "licenseFile": "../../LICENSE",
+    "windows": {
+      "webviewInstallMode": { "type": "downloadBootstrapper" },
+      "nsis": {
+        "installMode": "currentUser",
+        "startMenuFolder": "Ace Media",
+        "installerIcon": "icons/icon.ico",
+        "compression": "lzma"
+      }
+    }
   }
 }

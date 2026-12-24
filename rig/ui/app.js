@@ -113,20 +113,23 @@ const pages = {
     const show = () => { memOut.textContent = memIn.value + ' GB'; cpuOut.textContent = cpuIn.value + ' threads'; };
     memIn.oninput = cpuIn.oninput = show; show();
     const apply = async (m, c) => {
-      if (!(await act(invoke('set_limits', { memoryGb: Number(m), processors: Number(c) })))) return;
+      let r;
+      try { r = await invoke('set_limits_live', { memoryGb: Number(m), processors: Number(c) }); } catch (e) { toast(e, true); return; }
       memIn.value = m; cpuIn.value = c; show();
-      if (snap?.wsl_running) {
-        if (await confirmBox('Limit saved', `WSL is limited to ${m} GB and ${c} threads from its next start.\nRestart WSL now to apply it? ` + runningList(), 'Restart now', true)) act(invoke('wsl_restart'), 'WSL restarting');
-      } else toast(`Limit set to ${m} GB and ${c} threads`);
+      liveOut.textContent = r.message;
+      if (r.running && /restart is needed/.test(r.message)) {
+        if (await confirmBox('Limit applied', r.message + '\nRestart WSL now for the rest? ' + runningList(), 'Restart now', true)) act(invoke('wsl_restart'), 'WSL restarting');
+      } else toast(r.message);
     };
+    const liveOut = el('p', { class: 'muted', role: 'status' }, 'Processors and a soft memory cap change at once while WSL runs. Going above what WSL started with, and the hard memory limit, need a restart.');
     page.replaceChildren(
-      el('header', {}, el('div', {}, el('h1', {}, 'Limits'), el('p', {}, 'How much of this PC WSL may use. A new limit applies when WSL next starts.'))),
+      el('header', {}, el('div', {}, el('h1', {}, 'Limits'), el('p', {}, 'How much of this PC WSL may use.'))),
       el('div', { class: 'card' },
         el('div', { class: 'slider-head' }, el('span', { class: 'pixel muted' }, 'Memory'), memOut), memIn,
         el('p', { class: 'muted' }, `This PC has ${totalGb} GB. Leave some for Windows and whatever else you run.`),
         el('div', { style: 'height:14px' }),
         el('div', { class: 'slider-head' }, el('span', { class: 'pixel muted' }, 'Processors'), cpuOut), cpuIn,
-        el('div', { class: 'actions', style: 'margin-top:14px' }, key('Apply', () => apply(memIn.value, cpuIn.value)))),
+        el('div', { class: 'actions', style: 'margin-top:14px' }, key('Apply', () => apply(memIn.value, cpuIn.value))), liveOut),
       el('h2', { class: 'group' }, 'Presets'),
       el('div', { class: 'card' }, el('div', { class: 'actions' }, cassette(
         (settings.presets || []).map((p) => key(`${p.name}  ${p.memory_gb} GB / ${p.processors}`, () => apply(p.memory_gb, p.processors), 'btn-ghost'))))));

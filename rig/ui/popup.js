@@ -9,6 +9,50 @@ let note = null;
 const kv = (v, k) => el('div', { class: 'kv' }, el('b', {}, v), el('span', {}, k));
 const item = (label, onclick, hint, disabled) => el('button', { type: 'button', onclick, disabled: !!disabled }, el('span', {}, label), hint ? el('small', {}, hint) : null);
 
+// Memory and processor sliders with the presets, applied from here without opening the window.
+let liveNote = '';
+let applying = false;
+function limitsPanel(s) {
+  const GBs = 1024 ** 3;
+  const totalGb = Math.round((s.host_mem_total || 16 * GBs) / GBs);
+  const cores = s.cores || 4;
+  const memMax = Math.max(2, totalGb - 2);
+  const memIn = el('input', { type: 'range', 'data-ace': true, min: 1, max: memMax, value: Math.min(Math.round(s.limit_mem_gb || totalGb / 2), memMax), 'aria-label': 'Memory limit in GB' });
+  const cpuIn = el('input', { type: 'range', 'data-ace': true, min: 1, max: cores, value: Math.min(s.limit_cpus || cores, cores), 'aria-label': 'Processor limit' });
+  const memOut = el('b'), cpuOut = el('b');
+  const status = el('p', { class: 'muted live-note', id: 'p-live', role: 'status' }, liveNote || (s.wsl_running ? 'Changes apply to the running WSL at once where they can.' : 'WSL is stopped. Changes apply when it next starts.'));
+  const presets = (settings?.presets || []).map((p) => {
+    const k = key(p.name, () => apply(p.memory_gb, p.processors), 'btn-ghost');
+    k.title = `${p.memory_gb} GB / ${p.processors} threads`;
+    k.dataset.mem = p.memory_gb; k.dataset.cpu = p.processors;
+    return k;
+  });
+  const show = () => {
+    memOut.textContent = memIn.value + ' GB'; cpuOut.textContent = cpuIn.value + ' threads';
+    for (const k of presets) k.setAttribute('aria-pressed', String(k.dataset.mem === memIn.value && k.dataset.cpu === cpuIn.value));
+  };
+  async function apply(m, c) {
+    if (applying) return;
+    applying = true;
+    memIn.value = Math.min(m, memMax); cpuIn.value = Math.min(c, cores); show();
+    status.textContent = 'Applying…';
+    try {
+      const r = await invoke('set_limits_live', { memoryGb: Number(memIn.value), processors: Number(cpuIn.value) });
+      liveNote = r.message;
+    } catch (e) { liveNote = String(e); }
+    applying = false;
+    const live = $('#p-live'); if (live) live.textContent = liveNote;
+  }
+  memIn.oninput = cpuIn.oninput = show;
+  memIn.onchange = cpuIn.onchange = () => apply(memIn.value, cpuIn.value);
+  show();
+  return el('div', { class: 'ace-controls pop-limits' },
+    el('div', { class: 'slider-head' }, el('span', { class: 'pixel muted' }, 'Memory'), memOut), memIn,
+    el('div', { class: 'slider-head' }, el('span', { class: 'pixel muted' }, 'Processors'), cpuOut), cpuIn,
+    presets.length ? cassette(presets) : null,
+    status);
+}
+
 function build() {
   const s = snap;
   if (!s) return;
@@ -26,10 +70,7 @@ function build() {
             ? item('Shut down WSL', () => { invoke('hide_popup'); invoke('wsl_shutdown'); })
             : item('Start WSL', () => { invoke('hide_popup'); invoke('wsl_start'); }),
           el('hr'),
-          (settings?.presets || []).map((p) => item(p.name, async () => {
-            await invoke('set_limits', { memoryGb: p.memory_gb, processors: p.processors });
-            invoke('show_main', { tab: 'limits' });
-          }, `${p.memory_gb} GB / ${p.processors} threads`)),
+          limitsPanel(s),
           el('hr'),
           item('Options', () => invoke('show_main', { tab: 'options' })),
           item('Quit', () => invoke('quit'))));
