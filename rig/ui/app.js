@@ -181,8 +181,60 @@ const pages = {
       ...(other.length ? [el('h2', { class: 'group' }, 'Other keys in the file'), el('div', { class: 'card' }, other.map((e) => el('div', { class: 'field' }, el('div', { class: 'name' }, e.key, el('code', {}, `[${e.section}]`)), el('div', { class: 'mono' }, e.value))))] : []));
   },
 
-  options() {
+  rules() {
     const s = settings;
+    s.presets = s.presets || []; s.rules = s.rules || [];
+    const save = () => act(invoke('save_settings', { settings: s }));
+    const redraw = () => { save(); pages.rules(); };
+    const text = (obj, prop, label, width) => {
+      const i = el('input', { type: 'text', 'data-ace': true, value: obj[prop] ?? '', 'aria-label': label, placeholder: label, spellcheck: 'false' });
+      i.onchange = () => { obj[prop] = i.value.trim(); redraw(); };
+      return el('div', { class: 'cell', style: `flex:${width}` }, i);
+    };
+    const num = (obj, prop, label, max) => {
+      const i = el('input', { type: 'number', 'data-ace': true, min: 1, max, value: obj[prop], 'aria-label': label });
+      i.onchange = () => { obj[prop] = Math.min(max, Math.max(1, Math.round(Number(i.value) || 1))); redraw(); };
+      return el('div', { class: 'cell', style: 'flex:1' }, i);
+    };
+    const pick = (obj, prop, label, opts, width) => {
+      const i = el('select', { 'data-ace': true, 'aria-label': label }, opts.map(([v, t]) => el('option', { value: v }, t)));
+      i.value = obj[prop];
+      i.onchange = () => { obj[prop] = i.value; redraw(); };
+      return el('div', { class: 'cell', style: `flex:${width}` }, i);
+    };
+    const remove = (list, i, what) => key('Remove', () => { list.splice(i, 1); redraw(); }, 'btn-ghost');
+    const totalGb = Math.round((snap?.host_mem_total || 16 * GB) / GB), cores = snap?.cores || 4;
+    const watch = el('input', { type: 'checkbox', 'data-ace': 'switch', role: 'switch', 'aria-label': 'Watch for these programs' });
+    watch.checked = !!s.game_watch; watch.onchange = () => { s.game_watch = watch.checked; save(); };
+    const head = (...names) => el('div', { class: 'row-edit head' }, names.map(([n, w]) => el('div', { class: 'cell pixel muted', style: `flex:${w}` }, n)), el('div', { class: 'cell end' }));
+    page.replaceChildren(
+      el('header', {}, el('div', {}, el('h1', {}, 'Profiles and rules'), el('p', {}, 'Named limits, and what happens to WSL when a program such as a game starts.'))),
+      el('h2', { class: 'group' }, 'Profiles'),
+      el('div', { class: 'card' },
+        head(['Name', 3], ['Memory, GB', 1], ['Threads', 1]),
+        s.presets.map((p, i) => el('div', { class: 'row-edit' }, text(p, 'name', 'Profile name', 3), num(p, 'memory_gb', 'Memory in GB', totalGb), num(p, 'processors', 'Threads', cores), el('div', { class: 'cell end' }, remove(s.presets, i)))),
+        el('div', { class: 'actions', style: 'margin-top:10px' }, key('Add a profile', () => { s.presets.push({ name: 'New profile', memory_gb: Math.min(8, totalGb), processors: Math.max(1, Math.round(cores / 2)) }); redraw(); })),
+        el('p', { class: 'muted' }, 'Profiles appear as the preset keys in the tray menu and on the Limits page.')),
+      el('h2', { class: 'group' }, 'Rules'),
+      el('div', { class: 'card' },
+        el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, 'Watch for these programs'), el('div', { class: 'help' }, 'When one starts while WSL is running, do what its rule says. Whatever a rule changes is put back when the program closes.')), el('label', {}, watch)),
+        head(['Program', 3], ['When it starts', 4], ['Profile', 2], ['On', 1]),
+        s.rules.map((r, i) => {
+          const on = el('input', { type: 'checkbox', 'data-ace': 'switch', role: 'switch', 'aria-label': 'Rule enabled' });
+          on.checked = !!r.enabled; on.onchange = () => { r.enabled = on.checked; save(); };
+          if (r.action === 'live' && !s.presets.some((p) => p.name === r.profile)) r.profile = s.presets[0]?.name || '';
+          return el('div', { class: 'row-edit' },
+            text(r, 'process', 'Program name, for example vodka', 3),
+            pick(r, 'action', 'What to do', [['ask', 'Ask what to do'], ['live', 'Apply a profile, no restart'], ['shutdown', 'Shut WSL down'], ['none', 'Do nothing']], 4),
+            r.action === 'live' ? pick(r, 'profile', 'Profile', s.presets.map((p) => [p.name, p.name]), 2) : el('div', { class: 'cell muted', style: 'flex:2' }, ''),
+            el('div', { class: 'cell', style: 'flex:1' }, el('label', {}, on)),
+            el('div', { class: 'cell end' }, remove(s.rules, i)));
+        }),
+        el('div', { class: 'actions', style: 'margin-top:10px' }, key('Add a rule', () => { s.rules.push({ process: '', action: 'ask', profile: s.presets[0]?.name || '', enabled: true }); redraw(); })),
+        el('p', { class: 'muted' }, 'A program is named as Task Manager shows it, with or without .exe. Applying a profile without a restart takes WSL processors offline and caps its memory; it cannot raise WSL above what it started with.')));
+  },
+
+  options() {    const s = settings;
     const save = () => act(invoke('save_settings', { settings: s }));
     const sw = (prop, label, help) => {
       const input = el('input', { type: 'checkbox', 'data-ace': 'switch', role: 'switch', 'aria-label': label });
@@ -196,15 +248,34 @@ const pages = {
       input.onchange = () => { s[prop] = num ? Number(input.value) : input.value; save(); if (prop === 'theme') applyTheme(s.theme); };
       return el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, label), el('div', { class: 'help' }, help)), input);
     };
+    const markFile = { spliced: 'spliced', combined: 'combined', acemedia: 'acemedia', host: 'host' };
+    const mark = (name, tint) => {
+      const url = `url(marks/${markFile[name] || 'spliced'}.png)`;
+      return el('span', { class: 'mark-prev', style: /^#[0-9a-f]{6}$/i.test(tint) ? `background:${tint};-webkit-mask-image:${url};mask-image:${url}` : `background-image:${url}` });
+    };
+    const tiles = (prop, label, help, opts, extra) => {
+      const row = el('div', { class: 'tiles', role: 'radiogroup', 'aria-label': label }, opts.map(([v, t, preview]) =>
+        el('button', { type: 'button', class: 'tile', role: 'radio', 'aria-checked': String(String(s[prop]) === v), onclick: () => { s[prop] = v; save(); if (prop === 'theme') applyTheme(s.theme); pages.options(); } }, preview, el('span', {}, t))), extra);
+      return el('div', { class: 'field stack' }, el('div', {}, el('div', { class: 'name' }, label), el('div', { class: 'help' }, help)), row);
+    };
+    const known = ['', '#eeeef0', '#ff4fd8', '#f39510', '#3a86ff', '#4ade80', '#ffc23d'];
+    const picker = el('input', { type: 'color', value: /^#[0-9a-f]{6}$/i.test(s.tray_tint) ? s.tray_tint : '#ff4fd8', 'aria-label': 'Custom mark colour' });
+    picker.onchange = () => { s.tray_tint = picker.value; save(); pages.options(); };
+    const custom = el('label', { class: 'tile', 'aria-checked': String(!known.includes(s.tray_tint)) }, picker, el('span', {}, 'Custom'));
     page.replaceChildren(
       el('header', {}, el('div', {}, el('h1', {}, 'Options'), el('p', {}, 'How Ace Rig itself looks and behaves.'))),
       el('h2', { class: 'group' }, 'Appearance'),
       el('div', { class: 'card' },
-        sel('theme', 'Theme', 'Follow Windows, or always dark or light.', [['system', 'Follow Windows'], ['dark', 'Dark'], ['light', 'Light']])),
+        tiles('theme', 'Theme', 'Follow Windows, or always dark or light.', [['system', 'Follow Windows', el('span', { class: 'swatch theme-system' })], ['dark', 'Dark', el('span', { class: 'swatch theme-dark' })], ['light', 'Light', el('span', { class: 'swatch theme-light' })]])),
       el('h2', { class: 'group' }, 'Tray'),
       el('div', { class: 'card' },
-        sel('tray_icon', 'Tray mark', 'Which Ace mark sits in the tray. Changes at once.', [['spliced', 'Spliced A (Ace Pixel and Host)'], ['combined', 'Combined glitch A'], ['acemedia', 'Ace Media A'], ['host', 'AceMedia Host pixel A']]),
-        sel('tray_tint', 'Tray mark colour', 'Keep the mark\'s own colours or recolour it.', [['', 'Its own colours'], ['#eeeef0', 'White'], ['#ff4fd8', 'Pink'], ['#f39510', 'Orange'], ['#3a86ff', 'Blue'], ['#4ade80', 'Green'], ['#ffc23d', 'Gold']]),
+        el('div', { class: 'field stack' },
+          el('div', {}, el('div', { class: 'name' }, 'How it looks'), el('div', { class: 'help' }, 'The mark is shown in the tray, on the taskbar button and in the window corner.' + (s.glitch ? ' It glitches briefly now and then.' : ''))),
+          el('div', { class: 'tray-preview' + (s.glitch ? ' live' : ''), 'aria-hidden': 'true' },
+            s.show_cpu_icon ? el('span', { class: 'mini-chart' }) : null, s.show_mem_icon ? el('span', { class: 'mini-chart b' }) : null,
+            mark(s.tray_icon, s.tray_tint), el('span', { class: 'clock' }, new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })))),
+        tiles('tray_icon', 'Mark', 'Which Ace mark to use. Changes at once.', [['spliced', 'Spliced A'], ['combined', 'Combined glitch A'], ['acemedia', 'Ace Media A'], ['host', 'Host pixel A']].map(([v, t]) => [v, t, mark(v, s.tray_tint)])),
+        tiles('tray_tint', 'Mark colour', 'Keep the mark\'s own colours or recolour it.', [['', 'Its own'], ['#eeeef0', 'White'], ['#ff4fd8', 'Pink'], ['#f39510', 'Orange'], ['#3a86ff', 'Blue'], ['#4ade80', 'Green'], ['#ffc23d', 'Gold']].map(([v, t]) => [v, t, v ? el('span', { class: 'colour', style: `background:${v}` }) : mark(s.tray_icon, '')]), custom),
         sw('show_cpu_icon', 'CPU chart icon', 'A tray icon charting WSL\'s share of the PC\'s processor. Click it for detail.'),
         sw('show_mem_icon', 'Memory chart icon', 'A tray icon charting WSL\'s share of the PC\'s memory. Click it for detail.'),
         sw('glitch', 'Glitch when WSL is busy', 'The tray glyph glitches while WSL starts, stops or works hard.'),
@@ -214,7 +285,6 @@ const pages = {
       el('div', { class: 'card' },
         sw('close_to_tray', 'Close button keeps Ace Rig in the tray', 'Off: the close button quits Ace Rig.'),
         sw('confirm_shutdown', 'Ask before shutting WSL down', 'Shows what is running first.'),
-        sw('game_watch', 'Ask when a game starts', 'When a listed game starts while WSL is running, offer to shut WSL down or lower its memory limit, and put the limit back when the game closes. The game list comes from the Ace WSL config file.'),
         sw('run_hooks', 'Run Ace WSL hooks', 'Stop the keep-alive programs and run the after-restore commands set up for the original Ace WSL script.')));
   },
 
@@ -223,7 +293,7 @@ const pages = {
       el('header', {}, el('div', {}, el('h1', {}, 'About'), el('p', {}, 'Ace Rig 0.2.0 alpha 1'))),
       el('div', { class: 'card' },
         el('p', {}, 'A tray power tool for the Windows Subsystem for Linux, by Ace Media. Free software under the GNU General Public License, version 3 or later.'),
-        el('p', { class: 'muted', style: 'margin-top:10px' }, 'This is an early build. Profiles and rules, port forwarding, snapshots, USB devices and boot media are planned and not in this build. The tray glyph is a stand-in until the real artwork is added as glyph.png.')),
+        el('p', { class: 'muted', style: 'margin-top:10px' }, 'This is an early build. Port forwarding, snapshots, USB devices and boot media are planned and not in this build. The tray glyph is a stand-in until the real artwork is added as glyph.png.')),
       el('div', { class: 'card' }, el('div', { class: 'actions' }, key('Quit Ace Rig', () => invoke('quit'), 'btn-ghost'))));
   },
 };
@@ -261,7 +331,27 @@ function render() {
   const s = snap;
   const st = $('#tb-state');
   st.firstElementChild.className = 'dot' + (s.active ? ' busy' : s.wsl_running ? ' on' : '');
-  document.body.classList.toggle('glitching', !!s.active && settings.glitch);
+  // The wordmark glitches in the same short bursts as the tray and taskbar mark.
+  if (s.glitch && settings.glitch) {
+    document.body.classList.add('glitching');
+    clearTimeout(render.glitchTimer);
+    render.glitchTimer = setTimeout(() => document.body.classList.remove('glitching'), 1100);
+  }
+  const stats = $('#tb-stats');
+  if (!stats.childElementCount) {
+    for (const id of ['cpu', 'mem', 'gpu']) stats.append(el('button', { class: 'chip', 'data-chip': id, type: 'button', title: 'Open Overview', onclick: () => $('[data-tab="overview"]').click() },
+      el('span', { class: 'pixel' }, id.toUpperCase()), el('b'), el('i', { class: 'bar' }, el('i'))));
+    stats.append(el('button', { class: 'chip warn', 'data-chip': 'pending', type: 'button', title: 'WSL is still running with its earlier limits', onclick: () => $('[data-tab="limits"]').click() }, 'Restart to apply'));
+  }
+  const chip = (id, text, frac, show = true) => {
+    const c = $(`[data-chip="${id}"]`, stats);
+    c.hidden = !show;
+    if (text != null) { c.children[1].textContent = text; c.children[2].firstElementChild.style.width = Math.round(Math.min(1, Math.max(0, frac)) * 100) + '%'; }
+  };
+  chip('cpu', fmtPct(s.wsl_cpu), s.wsl_cpu);
+  chip('mem', fmtGb(s.wsl_mem), s.wsl_mem / ((s.limit_mem_gb ? s.limit_mem_gb * GB : s.host_mem_total) || 1));
+  chip('gpu', fmtPct(s.gpu_load), s.gpu_load, !!s.gpu_seen);
+  chip('pending', null, 0, !!s.config_pending);
   st.lastElementChild.textContent = s.wsl_running ? `WSL running, ${fmtGb(s.wsl_mem)}` : 'WSL stopped';
 
   if (tab === 'overview') {

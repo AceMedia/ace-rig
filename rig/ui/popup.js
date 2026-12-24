@@ -90,10 +90,11 @@ function build() {
         el('header', {}, wordmark(), el('span', { class: 'muted' }, 'Game started')),
         el('div', { class: 'game-msg' },
           el('p', {}, el('b', {}, n.game), ` has started and WSL is running, using ${n.used_gb.toFixed(1)} GB (limit ${n.limit}).`),
-          el('p', { class: 'muted' }, 'Shutting down or lowering stops anything running inside WSL. The limit is put back when the game closes.')),
+          el('p', { class: 'muted' }, 'Capping keeps everything in WSL running and squeezes its memory. Shutting down or restarting stops what is running inside. Either way it is put back when the game closes.')),
         el('div', { class: 'menu', role: 'menu' },
+          item(`Cap at ${n.low_gb} GB now`, () => answer('live'), 'no restart'),
           item('Shut down WSL', () => answer('shutdown'), 'frees it all'),
-          item(`Lower to ${n.low_gb} GB`, () => answer('lower'), 'restarts WSL'),
+          item(`Limit to ${n.low_gb} GB`, () => answer('lower'), 'restarts WSL'),
           item('Leave it', () => answer('leave'), 'Esc')));
       $$('.menu button', pop).pop()?.focus();
     } else {
