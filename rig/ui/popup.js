@@ -29,7 +29,13 @@ function limitsPanel(s) {
   });
   const show = () => {
     memOut.textContent = memIn.value + ' GB'; cpuOut.textContent = cpuIn.value + ' threads';
-    for (const k of presets) k.setAttribute('aria-pressed', String(k.dataset.mem === memIn.value && k.dataset.cpu === cpuIn.value));
+    for (const k of presets) {
+      const on = k.dataset.mem === memIn.value && k.dataset.cpu === cpuIn.value;
+      k.setAttribute('aria-pressed', String(on));
+      // The active profile takes the theme's accent; the others stay plain.
+      k.dataset.ace = on ? 'small' : 'small ghost';
+      k.classList.toggle('btn-ghost', !on);
+    }
   };
   async function apply(m, c) {
     if (applying) return;

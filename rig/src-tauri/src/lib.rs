@@ -758,13 +758,31 @@ fn show_popup(app: &AppHandle, mode: &str, at: PhysicalPosition<f64>) {
             at.x >= p.x as f64 && at.x < (p.x + s.width as i32) as f64 && at.y >= p.y as f64 && at.y < (p.y + s.height as i32) as f64
         });
         if let Some(m) = hit {
+            // Dock against the taskbar: inside the work area, touching the edge the
+            // taskbar is on, never over it.
+            let wa = m.work_area();
+            let (l, t) = (wa.position.x as f64, wa.position.y as f64);
+            let (r, b) = (l + wa.size.width as f64, t + wa.size.height as f64);
             let (mx, my) = (m.position().x as f64, m.position().y as f64);
-            let (mw, mh) = (m.size().width as f64, m.size().height as f64);
-            if at.y < my + mh / 2.0 {
-                y = at.y + 14.0;
+            let (mr, mb) = (mx + m.size().width as f64, my + m.size().height as f64);
+            // The side the click is past the work area on is the taskbar's side.
+            let side = 8.0;
+            if at.y >= b || at.y < t {
+                // Taskbar along the bottom or top: sit flush on it, near the click.
+                y = if at.y >= b { b - size.1 } else { t };
+                x = x.clamp(l + side, (r - size.0 - side).max(l + side));
+            } else if at.x >= r || at.x < l {
+                // Taskbar down a side: sit flush beside it, near the click.
+                x = if at.x >= r { r - size.0 } else { l };
+                y = (at.y - size.1 / 2.0).clamp(t + side, (b - size.1 - side).max(t + side));
+            } else {
+                // Auto-hidden taskbar or a click inside the work area: stay inside it.
+                if at.y < my + (mb - my) / 2.0 {
+                    y = at.y + 14.0;
+                }
+                x = x.clamp(mx + side, (mr - size.0 - side).max(mx + side));
+                y = y.clamp(my + side, (mb - size.1 - side).max(my + side));
             }
-            x = x.clamp(mx + 8.0, (mx + mw - size.0 - 8.0).max(mx + 8.0));
-            y = y.clamp(my + 8.0, (my + mh - size.1 - 8.0).max(my + 8.0));
         }
     }
     let _ = w.set_position(PhysicalPosition::new(x, y));
@@ -1045,7 +1063,19 @@ pub fn run() {
                 let h = handle.clone();
                 std::thread::spawn(move || {
                     std::thread::sleep(Duration::from_secs(5));
-                    show_popup(&h, &mode, PhysicalPosition::new(600.0, 700.0));
+                    // Stand in for a click on the tray: the bottom right corner of the
+                    // primary monitor, which is inside a bottom or right taskbar.
+                    let at = h
+                        .get_webview_window("popup")
+                        .and_then(|w| w.primary_monitor().ok().flatten())
+                        .map(|m| {
+                            PhysicalPosition::new(
+                                (m.position().x + m.size().width as i32 - 6) as f64,
+                                (m.position().y + m.size().height as i32 - 6) as f64,
+                            )
+                        })
+                        .unwrap_or(PhysicalPosition::new(600.0, 700.0));
+                    show_popup(&h, &mode, at);
                 });
             }
             // `--show --tab distros` opens the window on a given tab.

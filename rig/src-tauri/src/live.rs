@@ -9,6 +9,8 @@
 //!   pushes past it, without killing anything.
 //!
 //! Taking processors offline was tried and dropped: under Hyper-V only a few of them agree.
+//! The caps are handed to systemd as well as written to the files, because systemd rewrites
+//! the files from its own settings each time it reloads.
 //! Neither cap can go above what the machine was started with; that still needs a restart.
 
 use serde::Serialize;
@@ -57,12 +59,18 @@ pub fn clamp(memory_gb: u32, processors: u32, vm: &LiveState) -> (Option<u32>, O
 pub fn apply_script(cpu_cap: Option<u32>, cap_gb: Option<u32>) -> String {
     let cpu = cpu_cap.map(|n| (n as u64 * PERIOD).to_string()).unwrap_or_else(|| "max".into());
     let mem = cap_gb.map(|g| (g as u64 * GIB).to_string()).unwrap_or_else(|| "max".into());
+    // systemd owns these slices and rewrites their files from its own settings whenever it
+    // reloads, so a cap written straight to the file is lost at the next reload. Give systemd
+    // the cap first (until the machine stops), then write the files as well so it also takes
+    // hold where there is no systemd.
+    let quota = cpu_cap.map(|n| format!("{}%", n * 100)).unwrap_or_default();
+    let high = cap_gb.map(|g| (g as u64 * GIB).to_string()).unwrap_or_else(|| "infinity".into());
     format!(
         "n=0; for s in user.slice system.slice; do d=/sys/fs/cgroup/$s; \
+         command -v systemctl >/dev/null 2>&1 && systemctl set-property --runtime $s CPUQuota={quota} MemoryHigh={high} 2>/dev/null; \
          echo '{cpu} {PERIOD}' > $d/cpu.max || n=1; echo {mem} > $d/memory.high || n=1; done; exit $n"
     )
 }
-
 /// One sentence on what happened, for the popup and the Limits page.
 pub fn summary(memory_gb: u32, processors: u32, vm: &LiveState, cpu_cap: Option<u32>, cap: Option<u32>) -> String {
     let now = [
@@ -118,7 +126,9 @@ mod tests {
         assert!(s.contains("for s in user.slice system.slice"));
         assert!(s.contains("echo '400000 100000' > $d/cpu.max"));
         assert!(s.contains("echo 8589934592 > $d/memory.high"));
+        assert!(s.contains("set-property --runtime $s CPUQuota=400% MemoryHigh=8589934592"));
         let off = apply_script(None, None);
+        assert!(off.contains("CPUQuota= MemoryHigh=infinity"));
         assert!(off.contains("echo 'max 100000' > $d/cpu.max") && off.contains("echo max > $d/memory.high"));
     }
 
