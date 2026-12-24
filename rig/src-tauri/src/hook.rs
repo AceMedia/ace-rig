@@ -125,8 +125,14 @@ pub fn follow(rig: u32) -> Box<dyn FnOnce()> {
     os::follow(rig)
 }
 
+/// Why the taskbar keeps its size and shape although the library is on and was asked to change
+/// them. None when there is nothing to say.
+pub fn shortfall() -> Option<String> {
+    os::shortfall()
+}
+
 /// Waits a few seconds at most until the library that an ended Ace Rig had loaded has put the
-/// taskbar back and left. Returns at once when there is none.
+/// taskbar back. Returns at once when there is none, or only one that has let go already.
 pub fn wait_until_out() {
     os::wait_until_out();
 }
@@ -163,6 +169,9 @@ mod os {
     }
     pub fn wait_until_out() {}
     pub fn wait_until_ready() {}
+    pub fn shortfall() -> Option<String> {
+        None
+    }
     pub fn follow(_: u32) -> Box<dyn FnOnce()> {
         Box::new(|| {})
     }
@@ -266,6 +275,8 @@ mod os {
         /// Goes up with every enable and disable, so that a waiting reload can tell it is late.
         turn: u64,
         restarts: Vec<Instant>,
+        /// Why size and shape cannot be changed, as the library said.
+        unable: Option<String>,
     }
 
     struct Hub {
@@ -316,6 +327,20 @@ mod os {
             }
             Event::Menu { x, y } => tell(HookEvent::ContextMenu { x, y }),
             Event::Healthy => {}
+            Event::Unable(_) | Event::Able => {
+                let mut w = lock(&hub().work);
+                if w.turn != turn {
+                    return;
+                }
+                w.unable = if let Event::Unable(why) = e { Some(why) } else { None };
+                drop(w);
+                if status() == HookStatus::On {
+                    // Not kept as the last status, as it is not one that lasts.
+                    if let Some(f) = LISTENER.get() {
+                        f(HookEvent::Status(HookStatus::On));
+                    }
+                }
+            }
             Event::Left(_) => tell(HookEvent::Status(HookStatus::Off)),
             Event::Tripped(reason) => tell(HookEvent::Status(HookStatus::Tripped { reason })),
             Event::Closed => {
@@ -377,6 +402,7 @@ mod os {
 
     fn load(w: &mut Work, dir: &Path, c: &HookConfig) -> Result<(), String> {
         w.session = None;
+        w.unable = None;
         w.turn += 1;
         let turn = w.turn;
         w.config = c.clone();
@@ -419,6 +445,13 @@ mod os {
         }
     }
 
+    pub fn shortfall() -> Option<String> {
+        let w = hub().work.try_lock().ok()?;
+        w.session.as_ref().filter(|s| s.running())?;
+        let asked = w.config.thickness != 0 || w.config.look.shape == Shape::Dock;
+        w.unable.as_ref().filter(|_| asked).map(|why| format!("The taskbar keeps Windows' own size and shape, because its contents could not follow. {why}"))
+    }
+
     pub fn enable(c: &HookConfig) -> Result<(), String> {
         start(c, true)
     }
@@ -454,7 +487,7 @@ mod os {
 
     pub fn wait_until_out() {
         let begun = Instant::now();
-        while control::taskbar_process().is_some_and(proto::loaded_in) && begun.elapsed() < Duration::from_secs(4) {
+        while control::taskbar_process().is_some_and(proto::held_in) && begun.elapsed() < Duration::from_secs(4) {
             std::thread::sleep(Duration::from_millis(30));
         }
     }
@@ -517,7 +550,7 @@ mod os {
                 *lock(&STAND_IN) = Some((target, dir.join(LIBRARY)));
                 Host(child, from)
             }
-            fn say(&mut self, what: &str) {
+            pub fn say(&mut self, what: &str) {
                 writeln!(self.0.stdin.as_mut().unwrap(), "{what}").unwrap();
             }
             pub fn ask(&mut self, what: &str) -> String {
@@ -560,6 +593,25 @@ mod os {
             assert!(waiting.join().unwrap());
             assert!(there.elapsed() > Duration::from_secs(3), "and a little longer: {:?}", there.elapsed());
             drop(h);
+        }
+
+        #[test]
+        fn it_says_so_when_the_size_cannot_be_changed() {
+            let _alone = lock(&super::super::ALONE);
+            let dir = state_dir();
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("NO-XAML"), "").unwrap();
+            let mut h = Host::new("unable", &["--xaml"]);
+            assert_eq!(enable(&HookConfig::default()), Ok(()));
+            until("found out", || lock(&hub().work).unable.is_some());
+            assert_eq!(shortfall(), None, "nothing was asked for that needs it");
+            assert_eq!(enable(&HookConfig { thickness: 100, ..HookConfig::default() }), Ok(()));
+            assert!(shortfall().unwrap().contains("NO-XAML"));
+            assert_eq!((status(), h.ask("bridge")), (HookStatus::On, "48 1440".into()));
+            disable().unwrap();
+            assert_eq!(shortfall(), None);
+            drop(h);
+            let _ = std::fs::remove_dir_all(dir);
         }
 
         #[test]

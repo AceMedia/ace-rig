@@ -295,7 +295,7 @@ fn state(app: &AppHandle) -> BarState {
         slide_ms: bar.slide_ms,
         wanted: bar.hook,
         status: shown_status(hook::status(), &bar),
-        error: ERROR.lock().unwrap().clone(),
+        error: ERROR.lock().unwrap().clone().or_else(hook::shortfall),
         preset: preset_of(&config),
         config,
     }
@@ -575,9 +575,10 @@ pub fn start(app: &AppHandle) {
             let _ = s.send(e);
         }
     });
-    taskbar::recover();
     let app = app.clone();
     std::thread::spawn(move || {
+        // Asks Explorer things, so not on the thread that runs the windows.
+        taskbar::recover();
         apply_hide(&app);
         if saved(&app).hook {
             // Not here: this thread also passes the events on.
@@ -620,7 +621,11 @@ fn on_event(app: &AppHandle, event: HookEvent) {
             return;
         }
         HookEvent::Status(HookStatus::Tripped { reason }) => record_trip(app, &reason),
-        HookEvent::Status(_) => {}
+        HookEvent::Status(_) => {
+            if let Some(why) = hook::shortfall() {
+                log(&why);
+            }
+        }
     }
     announce(app);
 }

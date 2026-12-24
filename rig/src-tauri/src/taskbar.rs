@@ -492,6 +492,12 @@ pub fn ran_as_guard() -> bool {
     true
 }
 
+/// Whether the taskbar answers just now. Changing a tray icon waits for it, for seconds if need
+/// be, and does so on the thread that runs our windows. So ask first, from another thread.
+pub fn answers() -> bool {
+    os::answers(&os::Live)
+}
+
 /// Every taskbar, one per monitor that has one.
 pub fn bars() -> Vec<BarInfo> {
     os::bars()
@@ -1134,6 +1140,12 @@ mod os {
     pub fn bars() -> Vec<BarInfo> {
         let _px = RealPixels::new();
         find_bars(&Live).into_iter().map(|b| BarInfo { monitor: b.monitor.rect, primary: b.monitor.primary, edge: b.edge, rect: b.home, on_screen: b.visible && b.place == Place::Docked }).collect()
+    }
+
+    pub fn answers(desk: &dyn Desk) -> bool {
+        const PATIENCE_MS: u32 = 250;
+        let w = unsafe { FindWindowW(wide(desk.classes()[0]).as_ptr(), null()) };
+        !w.is_null() && unsafe { SendMessageTimeoutW(w, WM_NULL, 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, PATIENCE_MS, null_mut()) } != 0
     }
 
     pub fn save_edge(edge: Edge) -> Result<(), String> {
@@ -1812,6 +1824,34 @@ mod os {
             p.go();
             p.come(170);
             p.quit();
+        }
+
+        /// Ace Rig's own repair, coming late, must not put back the strip of a narrower bar.
+        #[test]
+        fn a_late_repair_leaves_the_space_of_a_wider_bar() {
+            let _alone = crate::hook::ALONE.lock().unwrap_or_else(|e| e.into_inner());
+            let _px = RealPixels::new();
+            let p = Pair::new("late", 64);
+            assert!(answers(&p.both));
+            let wide = (FAR.0, FAR.1, FAR.2 - 64, FAR.3);
+            for work in [wide, FAR] {
+                p.both.desk.set_work(work);
+                restore(&p.both);
+                std::thread::sleep(Duration::from_millis(300));
+                assert_eq!((p.both.desk.work(0), p.at()), (wide, (64, 64)));
+            }
+            crate::hook::disable().unwrap();
+        }
+
+        #[test]
+        fn a_busy_taskbar_does_not_answer() {
+            let _alone = crate::hook::ALONE.lock().unwrap_or_else(|e| e.into_inner());
+            let mut p = Pair::new("busy", 0);
+            p.host.say("hang 1500");
+            std::thread::sleep(Duration::from_millis(100));
+            let begun = Instant::now();
+            assert!(!answers(&p.both) && begun.elapsed() < Duration::from_millis(700), "{:?}", begun.elapsed());
+            crate::hook::disable().unwrap();
         }
 
         #[test]

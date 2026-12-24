@@ -67,6 +67,10 @@ pub enum Event {
     Menu { x: i32, y: i32 },
     /// It ran long enough: the crash guard is satisfied.
     Healthy,
+    /// The taskbar's size and shape cannot be changed, and why. They stay as Windows has them.
+    Unable(String),
+    /// Now they can, after all.
+    Able,
     /// The library took itself out, without a crash.
     Left(String),
     /// Explorer closed the ordinary way (a restart by the user). Safe to load again.
@@ -490,13 +494,13 @@ impl Follower {
                 let open = |pid| (pid, Handle(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, pid) }));
                 f.explorer = find().map(open).filter(|(_, h)| !h.0.is_null());
             }
-            f.loaded = f.explorer.as_ref().is_some_and(|(pid, _)| proto::loaded_in(*pid));
+            f.loaded = f.explorer.as_ref().is_some_and(|(pid, _)| proto::held_in(*pid));
             if rig.0.is_null() || unsafe { WaitForSingleObject(rig.0, 1000) } != WAIT_TIMEOUT {
                 break;
             }
         }
         if let Some((pid, _)) = &f.explorer {
-            f.loaded |= proto::loaded_in(*pid);
+            f.loaded |= proto::held_in(*pid);
             f.mark = f.guard.current(*pid);
             if f.mark.is_none() && f.loaded && !shutting_down() {
                 f.mark = f.guard.begin_leaving(*pid);
@@ -532,7 +536,7 @@ impl Follower {
                 }
                 return;
             }
-            if out_at.is_none() && !proto::loaded_in(*pid) {
+            if out_at.is_none() && !proto::held_in(*pid) {
                 out_at = Some(Instant::now());
             }
             if out_at.is_none() && begun.elapsed() > Duration::from_secs(600) {
@@ -548,6 +552,7 @@ fn watch(l: &Loaded, opt: &Options, on_event: &dyn Fn(Event)) {
     let begun = awake();
     let mut healthy = false;
     let mut seen = 0;
+    let mut able = true;
     let mut pulse = Pulse::new(l.block.beat.load(Relaxed), begun);
     let end = |e: Event| {
         l.done.store(true, Release);
@@ -596,6 +601,13 @@ fn watch(l: &Loaded, opt: &Options, on_event: &dyn Fn(Event)) {
             }
             proto::STATE_FAULT => return tripped(&l.block.reason()),
             _ => {}
+        }
+        let caps = l.block.caps.load(Acquire);
+        let can = caps & proto::CAP_THICKNESS != 0;
+        // Until the search has ended nothing is certain.
+        if can != able && (can || caps & proto::CAP_KNOWN != 0) {
+            able = can;
+            on_event(if can { Event::Able } else { Event::Unable(l.block.reason()) });
         }
         let now = awake();
         if pulse.silent(l.block.beat.load(Relaxed), now) > opt.hang {

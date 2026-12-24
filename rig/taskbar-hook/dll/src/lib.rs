@@ -61,6 +61,8 @@ struct Core {
     tray: usize,
     /// The taskbar thread has put everything back.
     clean: AtomicBool,
+    /// Says to other programs that the taskbar is not as Windows had it.
+    held: Mutex<Option<Handle>>,
     /// It is leaving without Ace Rig having asked for it, so nobody else may be there to show
     /// a taskbar that Ace Rig had hidden.
     rescue: AtomicBool,
@@ -209,9 +211,9 @@ fn start(window: HWND, block: Block) -> Result<(), (Block, String)> {
             }
             let config = block.read_config().ok_or("The settings were not understood.")?;
             let bar = Bar::new(window, &block, config)?;
-            Ok((owner, thread, nudge, stop, bar))
+            Ok((owner, thread, nudge, stop, bar, proto::hold()?))
         })();
-        let (owner, thread, nudge, stop, bar) = match made {
+        let (owner, thread, nudge, stop, bar, held) = match made {
             Ok(m) => m,
             Err(e) => return Err((block, e)),
         };
@@ -231,6 +233,7 @@ fn start(window: HWND, block: Block) -> Result<(), (Block, String)> {
             messages: Messages::register(),
             tray: window as usize,
             clean: AtomicBool::new(false),
+            held: Mutex::new(Some(held)),
             rescue: AtomicBool::new(false),
             work: work::Wanted::default(),
             look: AtomicBool::new(false),
@@ -416,6 +419,7 @@ fn run(module: *mut c_void) -> bool {
         }
     }
     work::settle(c, true);
+    drop(c.held.lock().unwrap_or_else(|e| e.into_inner()).take());
 
     if !scout.back(3000) {
         // Everything is as it was, so Ace Rig need not wait. But the scout is still in our code

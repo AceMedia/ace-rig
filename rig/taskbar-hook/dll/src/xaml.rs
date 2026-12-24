@@ -9,6 +9,7 @@
 use crate::{guarded, tap, Inside};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering::*};
+use std::time::{Duration, Instant};
 use taskbar_hook::geom::{self, Edge};
 use taskbar_hook::proto::{self, Config};
 use taskbar_xaml::*;
@@ -57,6 +58,8 @@ pub struct Around {
     pub dpi: u32,
     /// The bar has a size of ours, which the elements must follow.
     pub resized: bool,
+    /// Windows' own thickness in real pixels.
+    pub own: i32,
 }
 
 /// Our listeners on one element, for its two events that ask for a menu.
@@ -92,6 +95,8 @@ pub struct Xaml {
     grown: f64,
     pointer: Option<f64>,
     leaving: bool,
+    /// Since when some element has not been as thick as the bar.
+    short: Option<Instant>,
 }
 
 fn children(of: &DependencyObject) -> Vec<DependencyObject> {
@@ -159,6 +164,7 @@ impl Xaml {
             grown: 0.0,
             pointer: None,
             leaving: false,
+            short: None,
         };
         let mut open = vec![top];
         let mut seen = 0;
@@ -357,7 +363,7 @@ impl Xaml {
 
         // Without it both menus open, which is no reason to stop here.
         let _ = self.claim(c.menu && c.claim);
-        self.fill(across, v, around.resized)?;
+        self.fill(across, v, around.resized, around.own as f64 / unit)?;
         self.fade(c.opacity)?;
 
         let list = self.icon_list();
@@ -441,30 +447,78 @@ impl Xaml {
         }
     }
 
-    /// Explorer gives the taskbar's outermost element a fixed thickness. It must follow the
-    /// window's.
-    fn fill(&mut self, across: f64, vertical: bool, resized: bool) -> Result<()> {
-        let f = self.frame.clone();
-        let on: UIElement = f.cast()?;
+    /// The elements that have to be as thick as the bar, outermost first: those around the
+    /// taskbar's frame, the frame, and those from there to the background.
+    fn layers(&self) -> Vec<FrameworkElement> {
+        let mut all = Vec::new();
+        let mut at = self.background.clone().unwrap_or_else(|| self.frame.clone());
+        loop {
+            all.push(at.clone());
+            match VisualTreeHelper::GetParent(&at).and_then(|p| p.cast()) {
+                Ok(up) if all.len() < 100 => at = up,
+                _ => break,
+            }
+        }
+        all.reverse();
+        all
+    }
+
+    /// Explorer gives some element of the taskbar a fixed thickness. It must follow the
+    /// window's, or what shows is only a part of the bar.
+    fn fill(&mut self, across: f64, vertical: bool, resized: bool, own: f64) -> Result<()> {
+        let sizes = [FrameworkElement::WidthProperty()?, FrameworkElement::HeightProperty()?, FrameworkElement::MaxWidthProperty()?, FrameworkElement::MaxHeightProperty()?];
+        let (size, most) = if vertical { (&sizes[0], &sizes[2]) } else { (&sizes[1], &sizes[3]) };
         if !resized {
-            for what in [FrameworkElement::WidthProperty()?, FrameworkElement::HeightProperty()?] {
-                self.forget(&on, &what);
+            self.short = None;
+            while let Some(i) = self.noted.iter().position(|n| sizes.contains(&n.what)) {
+                Self::put_back(&self.noted.remove(i));
             }
             return Ok(());
         }
-        let now = if vertical { f.Width()? } else { f.Height()? };
-        if now.is_nan() || (now - across).abs() < 0.6 {
-            return Ok(());
+        let set = |f: &FrameworkElement, v: f64| if vertical { f.SetWidth(v) } else { f.SetHeight(v) };
+        let mut inside = false;
+        let mut short = None;
+        for f in self.layers() {
+            let on: UIElement = f.cast()?;
+            let fixed = if vertical { f.Width()? } else { f.Height()? };
+            let limit = if vertical { f.MaxWidth()? } else { f.MaxHeight()? };
+            let ours = self.noted.iter().any(|n| n.on == on && n.what == *size);
+            // Inside the frame, only what is as thick as Windows' own bar stands for all of it.
+            let counts = !inside || ours || (fixed - own).abs() < 2.0;
+            inside |= f == self.frame;
+            if limit < across && (!inside || limit > own - 2.0) && self.note(&on, most)? {
+                if vertical {
+                    f.SetMaxWidth(across)?;
+                } else {
+                    f.SetMaxHeight(across)?;
+                }
+            }
+            if !fixed.is_nan() && counts && (fixed - across).abs() >= 0.6 && self.note(&on, size)? {
+                set(&f, across)?;
+            }
+            let is = if vertical { f.ActualWidth()? } else { f.ActualHeight()? };
+            if short.is_none() && is > 0.0 && (is - across).abs() > 4.0 {
+                short = Some(f);
+            }
         }
-        let what = if vertical { FrameworkElement::WidthProperty()? } else { FrameworkElement::HeightProperty()? };
-        if self.note(&on, &what)? {
-            if vertical {
-                f.SetWidth(across)?;
-            } else {
-                f.SetHeight(across)?;
+        // The layout follows a moment later. Whoever is still too thin then is told outright.
+        match short {
+            None => self.short = None,
+            Some(f) => {
+                let late = self.short.get_or_insert_with(Instant::now).elapsed() > Duration::from_millis(400);
+                if late && self.note(&f.cast()?, size)? {
+                    set(&f, across)?;
+                }
             }
         }
         Ok(())
+    }
+
+    /// Says so when the elements have not followed the bar's size for some time.
+    pub fn complaint(&self) -> Option<String> {
+        self.short.filter(|s| s.elapsed() > Duration::from_secs(3))?;
+        let sizes: Vec<String> = self.layers().iter().map(|f| format!("{}x{}", f.ActualWidth().unwrap_or(-1.0).round(), f.ActualHeight().unwrap_or(-1.0).round())).collect();
+        Some(format!("The taskbar's contents do not fill it. Outermost first: {}.", sizes.join(", ")))
     }
 
     /// Puts one property back, if it was changed.
