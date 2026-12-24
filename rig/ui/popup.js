@@ -27,7 +27,7 @@ function limitsPanel(s) {
   const memOut = el('b'), cpuOut = el('b');
   const status = el('p', { class: 'muted live-note', id: 'p-live', role: 'status' }, liveNote || (s.wsl_running ? 'Changes apply to the running WSL at once where they can.' : 'WSL is stopped. Changes apply when it next starts.'));
   const presets = (settings?.presets || []).map((p) => {
-    const k = key(p.name, () => apply(p.memory_gb, p.processors), 'btn-ghost');
+    const k = key(p.name, () => apply(p.memory_gb, p.processors));
     k.title = `${p.memory_gb} GB / ${p.processors} threads`;
     k.dataset.mem = p.memory_gb; k.dataset.cpu = p.processors;
     return k;
@@ -36,10 +36,9 @@ function limitsPanel(s) {
     memOut.textContent = memIn.value + ' GB'; cpuOut.textContent = cpuIn.value + ' threads';
     for (const k of presets) {
       const on = k.dataset.mem === memIn.value && k.dataset.cpu === cpuIn.value;
+      // The active profile is held down. Every key stays the same kind of key, so they all
+      // keep the same layers; the colours for up and down are in app.css.
       k.setAttribute('aria-pressed', String(on));
-      // The active profile takes the theme's accent; the others stay plain.
-      k.dataset.ace = on ? 'small' : 'small ghost';
-      k.classList.toggle('btn-ghost', !on);
     }
   };
   async function apply(m, c) {

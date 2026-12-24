@@ -7,6 +7,7 @@ mod perf;
 mod switches;
 mod taskbar;
 mod update;
+mod wallpaper;
 mod win;
 mod wsl;
 
@@ -84,6 +85,8 @@ pub struct Settings {
     match_taskbar: bool,
     /// The animated background behind the window's pages: a scene name, or "none".
     backdrop: String,
+    /// The live wallpaper behind the desktop icons.
+    wallpaper: wallpaper::Wallpaper,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -106,6 +109,7 @@ impl Default for Settings {
             hover_open: true,
             match_taskbar: true,
             backdrop: "none".into(),
+            wallpaper: wallpaper::Wallpaper::default(),
         }
     }
 }
@@ -305,8 +309,67 @@ fn save_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> 
     if let Some(t) = app.tray_by_id("mem") {
         let _ = t.set_visible(s.show_mem_icon);
     }
+    let wallpaper_changed = state.settings.lock().unwrap().wallpaper != s.wallpaper;
     *state.settings.lock().unwrap() = s.clone();
     let _ = app.emit("settings", s);
+    if wallpaper_changed {
+        let app = app.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = wallpaper_sync(&app) {
+                game::log(&data_dir(), &format!("wallpaper: {e}"));
+                let _ = app.emit("wallpaper-error", e);
+            }
+        });
+    }
+    Ok(())
+}
+
+// ---------- live wallpaper ----------
+
+#[tauri::command]
+fn wallpaper_get(state: State<AppState>) -> wallpaper::Wallpaper {
+    state.settings.lock().unwrap().wallpaper.clone()
+}
+
+/// Makes the wallpaper window match the setting: opens it behind the desktop icons, tells it
+/// what to show, or closes it. Closing it leaves the normal Windows wallpaper showing.
+fn wallpaper_sync(app: &AppHandle) -> Result<(), String> {
+    let wp = app.state::<AppState>().settings.lock().unwrap().wallpaper.clone();
+    if !wp.active() {
+        if let Some(w) = app.get_webview_window("wallpaper") {
+            let _ = w.destroy();
+        }
+        return Ok(());
+    }
+    if wp.kind == "video" {
+        if !wallpaper::playable(&wp.video) || !PathBuf::from(&wp.video).is_file() {
+            return Err("Choose an existing video file (.mp4, .webm, .mkv, .mov or .m4v).".into());
+        }
+        // The page may read this one file and nothing else on the disk.
+        app.asset_protocol_scope().allow_file(&wp.video).map_err(|e| e.to_string())?;
+    }
+    if let Some(w) = app.get_webview_window("wallpaper") {
+        return w.emit("wallpaper", &wp).map_err(|e| e.to_string());
+    }
+    let size = app.primary_monitor().ok().flatten().map(|m| (m.size().width as i32, m.size().height as i32)).unwrap_or((1920, 1080));
+    let w = tauri::WebviewWindowBuilder::new(app, "wallpaper", tauri::WebviewUrl::App("wallpaper.html".into()))
+        .title("Ace Rig wallpaper")
+        .decorations(false)
+        .shadow(false)
+        .resizable(false)
+        .skip_taskbar(true)
+        .focused(false)
+        .visible(false)
+        .build()
+        .map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    let handle = w.hwnd().map_err(|e| e.to_string())?.0 as *mut std::ffi::c_void;
+    #[cfg(not(windows))]
+    let handle = std::ptr::null_mut();
+    if let Err(e) = wallpaper::attach(handle, size) {
+        let _ = w.destroy();
+        return Err(e);
+    }
     Ok(())
 }
 
@@ -1419,7 +1482,8 @@ pub fn run() {
             get_game_note,
             game_choice,
             update::update_check,
-            update::update_install
+            update::update_install,
+            wallpaper_get
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -1460,6 +1524,26 @@ pub fn run() {
                 std::thread::spawn(move || {
                     std::thread::sleep(Duration::from_secs(3));
                     show_main(h, Some(tab));
+                });
+            }
+            // The saved wallpaper comes back a moment after start. `--wallpaper grid` or
+            // `--wallpaper D:\clip.mp4` shows one without saving it, for testing.
+            {
+                let h = handle.clone();
+                let test = args.iter().position(|a| a == "--wallpaper").and_then(|i| args.get(i + 1)).cloned();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_secs(4));
+                    if let Some(t) = test {
+                        let video = wallpaper::playable(&t);
+                        h.state::<AppState>().settings.lock().unwrap().wallpaper = wallpaper::Wallpaper {
+                            kind: if video { "video" } else { "scene" }.into(),
+                            scene: if video { String::new() } else { t.clone() },
+                            video: if video { t } else { String::new() },
+                        };
+                    }
+                    if let Err(e) = wallpaper_sync(&h) {
+                        game::log(&data_dir(), &format!("wallpaper: {e}"));
+                    }
                 });
             }
             // `--backdrop grid` shows a background scene without saving it, for screenshots.

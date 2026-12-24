@@ -370,6 +370,27 @@ const pages = {
       el('div', { class: 'card' },
         tiles('theme', 'Theme', 'Follow Windows, or always dark or light.', [['system', 'Follow Windows', el('span', { class: 'swatch theme-system' })], ['dark', 'Dark', el('span', { class: 'swatch theme-dark' })], ['light', 'Light', el('span', { class: 'swatch theme-light' })]]),
         tiles('backdrop', 'Background', 'A moving scene behind the pages, in the theme\'s colours. Starfield, Code rain and Load pulse speed up as the PC works harder. Still if Windows is set to reduce motion.', [['none', 'None', el('span', { class: 'swatch backdrop-prev' })], ...Backdrop.names().map(([v, t]) => [v, t, Backdrop.preview(v)])])),
+      el('h2', { class: 'group' }, 'Desktop wallpaper'),
+      el('div', { class: 'card' }, (() => {
+        const wp = s.wallpaper || (s.wallpaper = { kind: 'none', scene: '', video: '' });
+        const on = (kind, scene) => wp.kind === kind && (kind !== 'scene' || wp.scene === scene);
+        const pick = (kind, scene) => { s.wallpaper = { ...wp, kind, scene: scene || wp.scene }; save(); pages.options(); };
+        const tile = (kind, scene, label, preview) => el('button', { type: 'button', class: 'tile', role: 'radio', 'aria-checked': String(on(kind, scene)), onclick: () => pick(kind, scene) }, preview, el('span', {}, label));
+        const path = el('input', { type: 'text', 'data-ace': true, value: wp.video || '', placeholder: 'D:\\Videos\\loop.mp4', 'aria-label': 'Video file', spellcheck: 'false' });
+        const useVideo = () => { if (!path.value.trim()) { toast('Type the full path of a video file first.', true); return; } s.wallpaper = { ...wp, kind: 'video', video: path.value.trim() }; save(); pages.options(); };
+        path.onkeydown = (e) => { if (e.key === 'Enter') useVideo(); };
+        return [
+          el('div', { class: 'field stack' },
+            el('div', {}, el('div', { class: 'name' }, 'Live wallpaper'), el('div', { class: 'help' }, 'A moving scene or a video behind your desktop icons, on the main screen. None puts the normal Windows wallpaper back, and so does quitting Ace Rig.')),
+            el('div', { class: 'tiles', role: 'radiogroup', 'aria-label': 'Live wallpaper' },
+              tile('none', '', 'None', el('span', { class: 'swatch backdrop-prev' })),
+              Backdrop.names().map(([v, t]) => tile('scene', v, t, Backdrop.preview(v))),
+              wp.video ? tile('video', '', 'Video', el('span', { class: 'swatch backdrop-prev video-prev' }, '▶')) : null)),
+          el('div', { class: 'field stack' },
+            el('div', {}, el('div', { class: 'name' }, 'Video file'), el('div', { class: 'help' }, 'The full path of an .mp4, .webm, .mkv, .mov or .m4v file. It plays muted, on a loop, filling the screen.')),
+            el('div', { class: 'row-input' }, path, cassette(key('Use this video', useVideo, 'btn-ghost')))),
+        ];
+      })()),
       el('h2', { class: 'group' }, 'Tray'),
       el('div', { class: 'card' },
         el('div', { class: 'field stack' },
@@ -549,6 +570,7 @@ async function go(name) {
   listen('snapshot', (e) => { snap = e.payload; Backdrop.setLoad(snap.host_cpu / 100); pushSnap(snap); render(); });
   listen('settings', (e) => { const was = settings?.backdrop; settings = e.payload; applyTheme(settings.theme); if (was !== settings.backdrop) Backdrop.set(settings.backdrop); });
   listen('goto', (e) => go(e.payload));
+listen('wallpaper-error', (e) => toast(e.payload, true));
 // A test hook: shows a scene without saving it as the setting.
 listen('backdrop', (e) => Backdrop.set(e.payload));
 listen('distro-job', (e) => { showDistroJob(e.payload); if (e.payload && e.payload.status !== 'running') toast(e.payload.message, e.payload.status === 'failed'); });
