@@ -357,7 +357,7 @@ const pages = {
     };
     const tiles = (prop, label, help, opts, extra) => {
       const row = el('div', { class: 'tiles', role: 'radiogroup', 'aria-label': label }, opts.map(([v, t, preview]) =>
-        el('button', { type: 'button', class: 'tile', role: 'radio', 'aria-checked': String(String(s[prop]) === v), onclick: () => { s[prop] = v; save(); if (prop === 'theme') applyTheme(s.theme); pages.options(); } }, preview, el('span', {}, t))), extra);
+        el('button', { type: 'button', class: 'tile', role: 'radio', 'aria-checked': String(String(s[prop]) === v), onclick: () => { s[prop] = v; save(); if (prop === 'theme') applyTheme(s.theme); if (prop === 'backdrop') Backdrop.set(v); pages.options(); } }, preview, el('span', {}, t))), extra);
       return el('div', { class: 'field stack' }, el('div', {}, el('div', { class: 'name' }, label), el('div', { class: 'help' }, help)), row);
     };
     const known = ['', '#eeeef0', '#ff4fd8', '#f39510', '#3a86ff', '#4ade80', '#ffc23d'];
@@ -368,7 +368,8 @@ const pages = {
       el('header', {}, el('div', {}, el('h1', {}, 'Options'), el('p', {}, 'How Ace Rig itself looks and behaves.'))),
       el('h2', { class: 'group' }, 'Appearance'),
       el('div', { class: 'card' },
-        tiles('theme', 'Theme', 'Follow Windows, or always dark or light.', [['system', 'Follow Windows', el('span', { class: 'swatch theme-system' })], ['dark', 'Dark', el('span', { class: 'swatch theme-dark' })], ['light', 'Light', el('span', { class: 'swatch theme-light' })]])),
+        tiles('theme', 'Theme', 'Follow Windows, or always dark or light.', [['system', 'Follow Windows', el('span', { class: 'swatch theme-system' })], ['dark', 'Dark', el('span', { class: 'swatch theme-dark' })], ['light', 'Light', el('span', { class: 'swatch theme-light' })]]),
+        tiles('backdrop', 'Background', 'A moving scene behind the pages, in the theme\'s colours. Starfield, Code rain and Load pulse speed up as the PC works harder. Still if Windows is set to reduce motion.', [['none', 'None', el('span', { class: 'swatch backdrop-prev' })], ...Backdrop.names().map(([v, t]) => [v, t, Backdrop.preview(v)])])),
       el('h2', { class: 'group' }, 'Tray'),
       el('div', { class: 'card' },
         el('div', { class: 'field stack' },
@@ -540,13 +541,16 @@ async function go(name) {
   $$('.nav button').forEach((b) => (b.onclick = () => go(b.dataset.tab)));
   settings = await invoke('get_settings');
   applyTheme(settings.theme);
+  Backdrop.set(settings.backdrop);
   matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => applyTheme(settings.theme));
   snap = await invoke('get_snapshot');
   if (snap.cores) pushSnap(snap);
   await go('overview');
-  listen('snapshot', (e) => { snap = e.payload; pushSnap(snap); render(); });
-  listen('settings', (e) => { settings = e.payload; applyTheme(settings.theme); });
+  listen('snapshot', (e) => { snap = e.payload; Backdrop.setLoad(snap.host_cpu / 100); pushSnap(snap); render(); });
+  listen('settings', (e) => { const was = settings?.backdrop; settings = e.payload; applyTheme(settings.theme); if (was !== settings.backdrop) Backdrop.set(settings.backdrop); });
   listen('goto', (e) => go(e.payload));
+// A test hook: shows a scene without saving it as the setting.
+listen('backdrop', (e) => Backdrop.set(e.payload));
 listen('distro-job', (e) => { showDistroJob(e.payload); if (e.payload && e.payload.status !== 'running') toast(e.payload.message, e.payload.status === 'failed'); });
   addEventListener('resize', render);
 })();
