@@ -2,6 +2,7 @@
 
 mod icons;
 mod perf;
+mod win;
 mod wsl;
 
 use serde::{Deserialize, Serialize};
@@ -78,6 +79,9 @@ pub struct Snapshot {
     wsl_disk: u64,
     wsl_net_rx: f64,
     wsl_net_tx: f64,
+    gpu_seen: bool,
+    gpu_load: f32,
+    gpu_mem: u64,
     limit_mem_gb: Option<f64>,
     limit_cpus: Option<u32>,
     config_pending: bool,
@@ -182,6 +186,28 @@ fn mark_busy(app: &AppHandle, secs: u64) {
 }
 
 // ---------- commands ----------
+
+#[tauri::command(async)]
+fn get_specs() -> Result<serde_json::Value, String> {
+    static CACHE: Mutex<Option<serde_json::Value>> = Mutex::new(None);
+    if let Some(v) = CACHE.lock().unwrap().clone() {
+        return Ok(v);
+    }
+    let v = win::specs()?;
+    *CACHE.lock().unwrap() = Some(v.clone());
+    Ok(v)
+}
+
+#[tauri::command(async)]
+fn get_power_plans() -> Result<Vec<win::PowerPlan>, String> {
+    win::power_plans()
+}
+
+#[tauri::command(async)]
+fn set_power_plan(guid: String) -> Result<Vec<win::PowerPlan>, String> {
+    win::set_power_plan(&guid)?;
+    win::power_plans()
+}
 
 #[tauri::command]
 fn get_snapshot(state: State<AppState>) -> Snapshot {
@@ -462,6 +488,7 @@ fn sampler(app: AppHandle) {
     let mut active = false;
     let mut running = false;
     let mut vm_cpu: Option<perf::VmCpu> = None;
+    let gpu = perf::Gpu::new();
 
     loop {
         std::thread::sleep(Duration::from_millis(140));
@@ -549,6 +576,7 @@ fn sampler(app: AppHandle) {
             cpu_hist.push_back((host_cpu, wsl_cpu));
             mem_hist.push_back((sys.used_memory() as f32 / total as f32, wsl_mem as f32 / total as f32));
 
+            let gpu_now = gpu.as_ref().and_then(|g| g.sample());
             let snap = Snapshot {
                 cores: cores as u32,
                 host_cpu,
@@ -564,6 +592,9 @@ fn sampler(app: AppHandle) {
                 wsl_disk: distros.iter().map(|d| d.disk_bytes).sum(),
                 wsl_net_rx: wrx as f64 / secs,
                 wsl_net_tx: wtx as f64 / secs,
+                gpu_seen: gpu_now.is_some(),
+                gpu_load: gpu_now.map(|g| g.0).unwrap_or(0.0),
+                gpu_mem: gpu_now.map(|g| g.1).unwrap_or(0),
                 limit_mem_gb,
                 limit_cpus,
                 config_pending: pending,
@@ -637,7 +668,10 @@ pub fn run() {
             distro_terminate,
             distro_start,
             distro_set_default,
-            distro_shell
+            distro_shell,
+            get_specs,
+            get_power_plans,
+            set_power_plan
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

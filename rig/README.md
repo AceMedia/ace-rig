@@ -6,7 +6,9 @@ The Tauri rewrite of Ace WSL: a tray power tool for the Windows Subsystem for Li
 
 - **Tray:** a glyph that glitches while WSL starts, stops or works hard, plus two chart icons for WSL's share of the PC's CPU and memory. Clicking the glyph opens a styled menu; clicking a chart opens the detail for that metric.
 - **Window:** its own title bar and window keys, no Windows frame.
-- **Overview:** one chart each for CPU, memory, disk and network, WSL against the whole PC. Click a chart for detail.
+- **Overview:** one chart each for CPU, GPU, memory, disk and network, WSL against the whole PC. Click a chart for detail. GPU load and memory come from Windows counters, so NVIDIA, AMD and Intel all work with no driver.
+- **Specs:** processor, graphics, memory, drives, board and Windows version, with copy-as-text. No serial numbers.
+- **Power:** see and switch the Windows power plan.
 - **Distros:** state, WSL version and disk size; open a shell, start, stop, make default.
 - **Limits:** memory and processor sliders and presets, written to `.wslconfig`.
 - **WSL settings:** the documented `.wslconfig` keys in groups. Only changed lines are rewritten.
@@ -38,13 +40,14 @@ Tests: `cargo test --lib` in `src-tauri`.
 
 - `src-tauri/src/lib.rs`: commands, tray, the sampling loop.
 - `src-tauri/src/wsl.rs`: `wsl.exe`, the Lxss registry key, line-preserving `.wslconfig` edits.
-- `src-tauri/src/perf.rs`: CPU time of the WSL virtual machine from Windows performance counters (its process is protected, so a process handle cannot read it).
+- `src-tauri/src/win.rs`: hardware details and power plans.
+- `src-tauri/src/perf.rs`: GPU load and memory, and CPU time of the WSL virtual machine, from Windows performance counters (its process is protected, so a process handle cannot read it).
 - `src-tauri/src/icons.rs`: tray glyph frames and chart icons, drawn in code.
 - `ui/`: the window and popup. `ui/vendor/ace-controls` is the published Ace Controls CSS; `ui/vendor/fonts` are Bricolage Grotesque and Press Start 2P from the Kit sites.
 - Settings: `%LOCALAPPDATA%\AceRig\settings.json`. Hooks are read from the existing `%LOCALAPPDATA%\AceWSL\config.json`.
 
 ## Artwork
 
-- The tray glyph is `src-tauri/icons/glyph.png`, a stand-in. A `glyph.png` in `%LOCALAPPDATA%\AceRig` or beside the exe replaces it.
+- The mark (app icon and tray glyph) splices the Ace Pixel blackletter A with the acemedia.host block A in bands. `docs/make-logo.ps1` is the script that drew it; it reads the two source SVGs from a scratch folder, so adjust its paths before re-running. A `glyph.png` in `%LOCALAPPDATA%\AceRig` or beside the exe replaces the tray glyph.
 - The "Ace Rig" wordmark in `ui/wordmark.js` is assembled from the Ace Pixel specimen artwork on font.acemedia.ninja ("Ace" from the brand mark; R, i and g cut from the specimens). Ace Pixel has no announced distribution licence, so settle that before a public release, and replace the wordmark with one set from the real font when it exists.
 - The accent colour `#ff4fd8` is provisional.

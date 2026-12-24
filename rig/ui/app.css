@@ -178,3 +178,18 @@ input:focus-visible, select:focus-visible { outline: none; border-color: var(--a
 .titlebar .winbtns > .cassette-aperture { gap: 3px; padding-inline: 0; }
 .ace-cassette > .cassette-aperture { gap: 4px; }
 .titlebar .winbtns.ace-cassette > .cassette-aperture { gap: 3px; }
+
+/* Sidebar sections, Specs and Power. */
+.nav { overflow-y: auto; }
+.nav button { padding-block: 8px; }
+.nav .sect { padding: 12px 12px 4px; font-size: 9px; letter-spacing: .06em; text-transform: uppercase; color: color-mix(in srgb, var(--muted) 75%, var(--bg-2)); }
+.nav .sect:first-child { padding-top: 0; }
+.spec-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+.spec-grid .card + .card { margin-top: 0; }
+.spec-grid .card h3 { font-family: var(--pixel); font-size: 10px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin: 0 0 10px; font-weight: 400; }
+.spec-grid .item + .item { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--hairline); }
+.spec-grid .item b { display: block; font-weight: 650; }
+.spec-grid .item span { display: block; color: var(--muted); font-size: 13px; }
+.plan { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 0; }
+.plan + .plan { border-top: 1px solid var(--hairline); }
+.plan b { font-weight: 650; }

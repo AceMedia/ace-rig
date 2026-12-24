@@ -50,10 +50,47 @@ const pages = {
         el('div', { class: 'pixel label' }, m.title),
         el('div', { class: 'big' }, el('span', { 'data-big': '' }, '--'), ' ', el('small', { 'data-unit': '' })),
         el('div', { class: 'sub', 'data-sub': '' }),
-        el('div', { class: 'legend' }, el('span', {}, el('i', { class: 'w' }), 'WSL'), el('span', {}, el('i', {}), 'Whole PC'))),
+        el('div', { class: 'legend' }, m.solo ? el('span', {}, el('i', { class: 'w' }), 'Whole PC') : [el('span', {}, el('i', { class: 'w' }), 'WSL'), el('span', {}, el('i', {}), 'Whole PC')])),
       el('canvas', { 'aria-label': m.title + ' history' }),
       el('div', { class: 'detail' + (open.has(id) ? '' : ' hidden'), 'data-detail': '' })));
     page.replaceChildren(head, pending, ...cards);
+  },
+
+  async specs() {
+    const body = el('div', { class: 'spec-grid' }, el('p', { class: 'muted' }, 'Reading this PC...'));
+    let text = '';
+    page.replaceChildren(
+      el('header', {}, el('div', {}, el('h1', {}, 'Specs'), el('p', {}, 'What this PC is made of. Nothing here identifies the machine, so it is safe to share.')),
+        el('div', { class: 'actions' }, key('Copy as text', () => text && act(navigator.clipboard.writeText(text), 'Specs copied')))),
+      body);
+    let d;
+    try { d = await invoke('get_specs'); } catch (e) { body.replaceChildren(el('p', { class: 'muted' }, String(e))); return; }
+    if (tab !== 'specs') return;
+    const gb = (b, dp = 0) => (b / GB).toFixed(dp) + ' GB';
+    const list = (v) => (Array.isArray(v) ? v : v ? [v] : []);
+    const groups = [
+      ['System', [[[d.system.maker, d.system.model].filter(Boolean).join(' '), d.os.name + ' ' + d.os.arch, 'Version ' + d.os.version]]],
+      ['Processor', list(d.cpu).map((c) => [c.name, `${c.cores} cores, ${c.threads} threads`, c.mhz ? (c.mhz / 1000).toFixed(1) + ' GHz base' : ''])],
+      ['Graphics', list(d.gpu).map((g) => [g.name, g.vendor, g.width ? `${g.width} x ${g.height} at ${g.hz} Hz` : 'No display attached', 'Driver ' + g.driver])],
+      ['Memory', [[gb(d.memory.total, 1) + ' installed', list(d.memory.sticks).length + ' modules'], ...list(d.memory.sticks).map((m) => [gb(m.size) + (m.mhz ? ' at ' + m.mhz + ' MHz' : ''), [m.maker, m.part].filter(Boolean).join(' ')])]],
+      ['Drives', list(d.drives).map((v) => [v.name, [gb(v.size), v.kind !== 'Unspecified' ? v.kind : '', v.bus].filter(Boolean).join(', '), 'Health: ' + v.health])],
+      ['Motherboard', [[[d.board.maker, d.board.model].filter(Boolean).join(' '), 'BIOS ' + d.board.bios]]],
+    ];
+    text = groups.map(([t, items]) => t + '\n' + items.map((i) => '  ' + i.filter(Boolean).join(' | ')).join('\n')).join('\n');
+    body.replaceChildren(...groups.map(([t, items]) => el('section', { class: 'card' }, el('h3', {}, t),
+      items.map((i) => { const [first, ...rest] = i.filter(Boolean); return el('div', { class: 'item' }, el('b', {}, first || 'Unknown'), rest.map((r) => el('span', {}, r))); }))));
+  },
+
+  async power() {
+    const body = el('div', { class: 'card' }, el('p', { class: 'muted' }, 'Reading power plans...'));
+    page.replaceChildren(
+      el('header', {}, el('div', {}, el('h1', {}, 'Power'), el('p', {}, 'The Windows power plan decides how hard the processor is allowed to work. Switching takes effect at once and can be switched back here.'))),
+      body);
+    const show = (plans) => body.replaceChildren(...(plans.length ? plans.map((p) => el('div', { class: 'plan' },
+      el('div', {}, el('b', {}, p.name), p.active ? [' ', el('span', { class: 'pill on' }, 'ACTIVE')] : null),
+      p.active ? null : key('Switch to this', async () => { try { show(await invoke('set_power_plan', { guid: p.guid })); toast(p.name + ' is now active'); } catch (e) { toast(e, true); } }, 'btn-ghost')))
+      : [el('p', { class: 'muted' }, 'Windows reported no power plans.')]));
+    try { const plans = await invoke('get_power_plans'); if (tab === 'power') show(plans); } catch (e) { body.replaceChildren(el('p', { class: 'muted' }, String(e))); }
   },
 
   distros() {
@@ -204,6 +241,7 @@ function detail(id, s) {
     kv(fmtGb(s.wsl_mem), 'WSL now'), kv(fmtGb(peak((h) => h.wsl_mem)), 'WSL peak'),
     kv(s.limit_mem_gb ? s.limit_mem_gb + ' GB' : 'Half of RAM (default)', 'Limit'),
     kv(fmtGb(s.host_mem_total - s.host_mem_used), 'Free on the PC')];
+  if (id === 'gpu') return [kv(fmtPct(s.gpu_load), 'Busiest 3D engine'), kv(fmtGb(s.gpu_mem), 'Dedicated memory in use'), kv('All vendors', 'From Windows counters, no driver'), kv('See Specs', 'For the cards fitted')];
   if (id === 'disk') return s.distros.length ? s.distros.map((d) => el('div', { class: 'kv' },
     el('b', {}, fmtGb(d.disk_bytes)), el('span', {}, d.name),
     el('div', { class: 'bar' }, el('i', { style: `width:${s.wsl_disk ? (d.disk_bytes / s.wsl_disk) * 100 : 0}%` })))) : [kv('None', 'No distros found')];
@@ -233,6 +271,8 @@ function render() {
     $('#ov-pending').classList.toggle('hidden', !s.config_pending);
     for (const [id, m] of Object.entries(METRICS)) {
       const card = $(`[data-metric="${id}"]`);
+      card.classList.toggle('hidden', !!m.seen && !m.seen(s));
+      if (m.seen && !m.seen(s)) continue;
       $('[data-big]', card).textContent = m.big(s);
       $('[data-unit]', card).textContent = typeof m.unit === 'function' ? m.unit(s) : m.unit;
       $('[data-sub]', card).textContent = m.sub(s);

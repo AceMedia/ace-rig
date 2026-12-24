@@ -57,6 +57,12 @@ const METRICS = {
     big: (s) => fmtPct(s.wsl_cpu), unit: 'of this PC',
     sub: (s) => 'PC total ' + fmtPct(s.host_cpu) + ' across ' + s.cores + ' threads',
   },
+  gpu: {
+    title: 'GPU', max: () => 1, solo: true, seen: (s) => s.gpu_seen,
+    host: (s) => s.gpu_load, wsl: (s) => s.gpu_load,
+    big: (s) => fmtPct(s.gpu_load), unit: 'busiest graphics card',
+    sub: (s) => fmtGb(s.gpu_mem) + ' of graphics memory in use',
+  },
   mem: {
     title: 'Memory', max: (s) => s.host_mem_total || 1,
     host: (s) => s.host_mem_used, wsl: (s) => s.wsl_mem,
@@ -99,7 +105,7 @@ function drawChart(canvas, metric) {
   const path = (get) => { c.beginPath(); history.forEach((s, i) => (i ? c.lineTo(x(i), y(get(s))) : c.moveTo(x(i), y(get(s))))); };
   path(m.wsl); c.lineTo(w, h); c.lineTo(x(0), h); c.closePath();
   c.globalAlpha = 0.28; c.fillStyle = accent; c.fill(); c.globalAlpha = 1;
-  path(m.host); c.strokeStyle = muted; c.lineWidth = 1.5; c.stroke();
+  if (!m.solo) { path(m.host); c.strokeStyle = muted; c.lineWidth = 1.5; c.stroke(); }
   path(m.wsl); c.strokeStyle = accent; c.lineWidth = 2; c.stroke();
 }
 
