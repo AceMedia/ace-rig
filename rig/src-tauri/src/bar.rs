@@ -328,6 +328,11 @@ fn apply_hide(app: &AppHandle, bar: &Bar) {
     if bar.hide == taskbar::hidden() {
         return;
     }
+    if bar.hide {
+        if let Err(e) = taskbar::start_guard() {
+            log(&format!("the taskbar guard did not start: {e}"));
+        }
+    }
     // The taskbar stays on screen while the tray menu is open.
     let app = app.clone();
     taskbar::set_hidden(bar.hide, move || popup_open(&app));

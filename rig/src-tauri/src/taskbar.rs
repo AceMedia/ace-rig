@@ -423,6 +423,41 @@ pub fn recover() {
     }
 }
 
+const GUARD_ARG: &str = "--taskbar-guard";
+
+/// Starts a second, windowless Ace Rig that waits for this one to end, however it ends, and
+/// then brings the taskbar back. Without it a crash, or Windows closing a hung Ace Rig,
+/// leaves the taskbar hidden until Ace Rig is started again.
+pub fn start_guard() -> std::io::Result<()> {
+    static STARTED: Mutex<Option<std::process::Child>> = Mutex::new(None);
+    let mut started = STARTED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(child) = started.as_mut() {
+        if matches!(child.try_wait(), Ok(None)) {
+            return Ok(());
+        }
+    }
+    let child = std::process::Command::new(std::env::current_exe()?).arg(GUARD_ARG).arg(std::process::id().to_string()).spawn()?;
+    *started = Some(child);
+    Ok(())
+}
+
+/// Runs as that guard when started as one. True means the work is done and the caller must
+/// not start the app.
+pub fn ran_as_guard() -> bool {
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() != Some(GUARD_ARG) {
+        return false;
+    }
+    if let Some(pid) = args.next().and_then(|a| a.parse::<u32>().ok()) {
+        os::wait_for_exit(pid);
+        // Leaves it alone if Ace Rig has already been started again and is hiding it.
+        recover();
+        // Time for the requests this posted, and the thread that tells Explorer.
+        std::thread::sleep(Duration::from_millis(1500));
+    }
+    true
+}
+
 /// Every taskbar, one per monitor that has one.
 pub fn bars() -> Vec<BarInfo> {
     os::bars()
@@ -447,7 +482,7 @@ mod os {
     use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
     use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
     use windows_sys::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
-    use windows_sys::Win32::System::Threading::{CreateMutexW, OpenMutexW};
+    use windows_sys::Win32::System::Threading::{CreateMutexW, OpenMutexW, OpenProcess, WaitForSingleObject, INFINITE};
     use windows_sys::Win32::UI::HiDpi::{SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_LWIN, VK_RWIN};
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -1061,6 +1096,17 @@ mod os {
         } else if !on && *held != 0 {
             unsafe { CloseHandle(*held as _) };
             *held = 0;
+        }
+    }
+
+    /// Returns once the process has ended, or at once if it is already gone.
+    pub fn wait_for_exit(pid: u32) {
+        unsafe {
+            let process = OpenProcess(SYNCHRONIZE, 0, pid);
+            if !process.is_null() {
+                WaitForSingleObject(process, INFINITE);
+                CloseHandle(process);
+            }
         }
     }
 
@@ -1700,6 +1746,7 @@ mod os {
     }
     pub fn nudge() {}
     pub fn mark(_on: bool) {}
+    pub fn wait_for_exit(_pid: u32) {}
     pub fn marked() -> bool {
         false
     }

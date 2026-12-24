@@ -1469,6 +1469,9 @@ fn sampler(app: AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if taskbar::ran_as_guard() {
+        return;
+    }
     let settings = load_settings();
     let (show_cpu, show_mem) = (settings.show_cpu_icon, settings.show_mem_icon);
     tauri::Builder::default()
