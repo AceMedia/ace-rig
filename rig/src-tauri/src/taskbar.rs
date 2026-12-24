@@ -1314,7 +1314,6 @@ mod os {
         }
     }
 
-
     pub fn marked() -> bool {
         let h = unsafe { OpenMutexW(SYNCHRONIZE, 0, wide(MARK).as_ptr()) };
         if h.is_null() {
@@ -1342,8 +1341,16 @@ mod os {
         const START: &str = "Windows.UI.Core.CoreWindow";
         const GENERIC_ALL: u32 = 0x1000_0000;
 
+        /// What stand-in taskbars went through: the window, its left side, whether it shows, and
+        /// whether ShowWindow told it. Noted by the window itself, so nothing is missed.
+        static NOTED: Mutex<Vec<(isize, i32, bool, bool)>> = Mutex::new(Vec::new());
+
         /// Refuses to be moved or resized, as Explorer's taskbar does.
         unsafe extern "system" fn bar_proc(w: HWND, msg: u32, wp: usize, lp: isize) -> isize {
+            if msg == WM_WINDOWPOSCHANGED || (msg == WM_SHOWWINDOW && lp == 0) {
+                let shown = if msg == WM_SHOWWINDOW { wp != 0 } else { visible(w) };
+                NOTED.lock().unwrap().push((w as isize, rect_of(w).unwrap().0, shown, msg == WM_SHOWWINDOW));
+            }
             if msg == WM_WINDOWPOSCHANGING {
                 (*(lp as *mut WINDOWPOS)).flags |= SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER;
                 return 0;
@@ -1809,6 +1816,71 @@ mod os {
             });
         }
 
+        /// Told by ShowWindow, Explorer takes its strip back, and so does this bar.
+        #[test]
+        fn hiding_is_one_step_that_explorer_is_not_asked_about() {
+            on_private_desktop("one-step", |all| {
+                let s = real_screen();
+                let (home, less) = (s.2 - 48, (s.0, s.1, s.2 - 48, s.3));
+                let desk = FakeDesk::new(vec![Monitor { rect: s, work: less, primary: true }]);
+                let bar = all.bar(BAR, (home, s.1, s.2, s.3));
+                let max = all.maximised(grow(less, 8));
+                let (mut w, mut now) = (Watcher::default(), 1000);
+                for slide_ms in [100, 0] {
+                    let o = HideOptions { reveal_ms: 0, linger_ms: 0, slide_ms };
+                    desk.pointer.set((s.2 - 1, s.1 + 300));
+                    pass(&mut w, &desk, &mut now, 400, o);
+                    assert!(visible(bar) && rect_of(bar).unwrap().0 == home);
+                    fits(max, less, s, || pass(&mut w, &desk, &mut now, 1000, o));
+                    NOTED.lock().unwrap().retain(|n| n.0 != bar as isize);
+                    desk.pointer.set((s.0 + 300, s.1 + 300));
+                    for _ in 0..100 {
+                        pass(&mut w, &desk, &mut now, 10, o);
+                        let told = NOTED.lock().unwrap().iter().any(|n| n.0 == bar as isize && !n.2 && n.3);
+                        if told {
+                            desk.set_work(less);
+                        }
+                        assert_eq!(desk.work(0), s, "the strip came back, sliding for {slide_ms} ms");
+                    }
+                    assert_eq!((visible(bar), rect_of(bar).unwrap().0, rect_of(max)), (false, home, Some(grow(s, 8))));
+                    let seen: Vec<_> = NOTED.lock().unwrap().iter().filter(|n| n.0 == bar as isize).map(|n| (n.1, n.2)).collect();
+                    let left = seen.iter().position(|n| n.0 != home).unwrap_or(0);
+                    assert!(!seen[left..].contains(&(home, true)), "seen at home while leaving: {seen:?}");
+                    assert_eq!(left > 0 || seen[0].0 != home, slide_ms > 0, "{seen:?}");
+                }
+            });
+        }
+
+        /// Explorer insists on its strip, so Ace Rig waits. Windows must not go back and forth.
+        #[test]
+        fn windows_keep_their_size_while_explorer_holds_the_strip() {
+            on_private_desktop("holds", |all| {
+                let s = real_screen();
+                let less = (s.0, s.1, s.2 - 48, s.3);
+                let desk = FakeDesk::new(vec![Monitor { rect: s, work: less, primary: true }]);
+                desk.pointer.set((s.0 + 300, s.1 + 300));
+                let bar = all.bar(BAR, (s.2 - 48, s.1, s.2, s.3));
+                let max = all.maximised(grow(less, 8));
+                let (mut w, mut now) = (Watcher::default(), 1000);
+                let o = HideOptions { reveal_ms: 0, linger_ms: 0, slide_ms: 0 };
+                pass(&mut w, &desk, &mut now, 400, o);
+                assert!(!visible(bar));
+                fits(max, less, s, || pass(&mut w, &desk, &mut now, 1000, o));
+                let mut held = 0;
+                for _ in 0..40 {
+                    desk.set_work(less);
+                    pass(&mut w, &desk, &mut now, 300, o);
+                    held += (desk.work(0) == less) as u32;
+                    assert_eq!(rect_of(max), Some(grow(s, 8)), "after {held} looks with the strip held");
+                }
+                assert!(held > 20, "{held}");
+                // Explorer lets go, and all is as it was.
+                desk.set_work(s);
+                pass(&mut w, &desk, &mut now, 1500, o);
+                assert_eq!((desk.work(0), rect_of(max)), (s, Some(grow(s, 8))));
+            });
+        }
+
         #[test]
         fn being_in_front_does_not_keep_it() {
             on_private_desktop("front", |all| {
@@ -2257,6 +2329,10 @@ mod os {
                 [BAR, BAR_2]
             }
             fn set_work(&self, _: Rect) {}
+            /// While a new taskbar is on trial it shows, and that is no rest.
+            fn trial_ms(&self, _: HWND) -> u64 {
+                0
+            }
         }
 
         #[test]
