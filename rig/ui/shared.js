@@ -24,24 +24,19 @@ function el(tag, attrs = {}, ...kids) {
   return n;
 }
 
-// Ace Controls keys need their recess, rim, glow and sheen layers around the label.
-function keycap(node) {
-  if (node.querySelector(':scope > .btn-text')) return node;
-  const text = el('span', { class: 'btn-text' });
-  text.append(...node.childNodes);
-  for (const c of ['arc-recess-socket', 'arc-recess-rim', 'arc-cap-glow', 'arc-cap-sheen']) node.append(el('span', { class: c, 'aria-hidden': 'true' }));
-  node.append(text);
-  if (node.tagName === 'BUTTON' && !node.type) node.type = 'button';
-  return node;
-}
+// Keys are plain buttons marked data-ace; the Ace Controls app kit (ace-app.js) adds the
+// layers when they reach the page. cls takes 'btn-ghost' for a quiet key, 'close' for a red one.
 function key(label, onclick, cls = '') {
-  return keycap(el('button', { class: ('btn btn-small ' + cls).trim(), type: 'button', onclick }, label));
+  const names = cls.split(/\s+/).filter(Boolean);
+  const ghost = names.includes('btn-ghost');
+  const rest = names.filter((n) => n !== 'btn-ghost').join(' ');
+  return el('button', { 'data-ace': ghost ? 'small ghost' : 'small', class: rest || null, type: 'button', onclick }, label);
 }
-function upgradeKeys(root = document) { $$('.btn', root).forEach(keycap); }
-
 function applyTheme(theme) {
   const light = theme === 'light' || (theme !== 'dark' && matchMedia('(prefers-color-scheme: light)').matches);
-  document.documentElement.dataset.theme = light ? 'light' : 'dark';
+  const mode = light ? 'light' : 'dark';
+  document.documentElement.dataset.theme = mode;
+  window.AceControls?.app?.setTheme(mode);
 }
 const cssVar = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 
@@ -123,7 +118,7 @@ async function act(promise, okMsg) {
 function cassette(...keys) {
   const list = keys.flat().filter(Boolean);
   if (!list.length) return null;
-  return el('div', { class: 'ace-cassette', style: '--ace-cassette-depth:.3', role: 'group' }, el('div', { class: 'cassette-aperture' }, list));
+  return el('div', { class: 'ace-cassette ace-tight', style: '--ace-cassette-depth:.3', role: 'group' }, el('div', { class: 'cassette-aperture' }, list));
 }
 
 // The Ace Rig wordmark, set in Ace Pixel. Three layers so it can glitch like the tray glyph.
