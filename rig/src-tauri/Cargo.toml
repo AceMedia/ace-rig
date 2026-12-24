@@ -1,7 +1,7 @@
 [package]
 name = "ace-rig"
 version = "0.2.0-alpha.1"
-description = "Tray power tool for WSL and other Linux environments"
+description = "Control centre for a Windows PC, with Linux through WSL"
 license = "GPL-3.0-or-later"
 edition = "2021"
 

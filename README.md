@@ -1,6 +1,6 @@
 # Ace Rig
 
-A tray power tool for WSL and Windows: monitor, limit and control your rig. Ace Rig is the Tauri app in [rig/](rig/README.md), in early alpha; the roadmap is in [docs/PLAN.md](docs/PLAN.md) and the work is tracked in this repository's issues. Licensed GPL-3.0-or-later.
+A control centre for your Windows PC: monitor, tune and control your rig, with Linux through WSL as one part of it. Ace Rig is the Tauri app in [rig/](rig/README.md), in early alpha; the roadmap is in [docs/PLAN.md](docs/PLAN.md) and the work is tracked in this repository's issues. Licensed GPL-3.0-or-later.
 
 It grows out of Ace WSL, the single-file PowerShell tray script below, which stays here and keeps working until Ace Rig replaces it.
 

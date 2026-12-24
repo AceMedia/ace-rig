@@ -1,6 +1,8 @@
-//! Ace Rig: tray power tool for WSL. Phase 0/1 core.
+//! Ace Rig: a control centre for this PC, with Linux (WSL) as one part of it.
 
 mod bar;
+#[allow(dead_code)]
+mod controls;
 mod game;
 mod hook;
 mod icons;
@@ -123,6 +125,8 @@ impl Default for Settings {
 #[derive(Serialize, Clone, Default, Debug)]
 pub struct Snapshot {
     cores: u32,
+    /// WSL is set up on this PC. Without it the pages and the tray leave Linux out.
+    wsl_installed: bool,
     host_cpu: f32,
     host_mem_total: u64,
     host_mem_used: u64,
@@ -1189,6 +1193,30 @@ fn distro_shell(name: String) -> Result<(), String> {
 
 // ---------- tray ----------
 
+/// What each tray icon says when pointed at: the PC first, then WSL's share while it runs.
+struct Tips {
+    cpu: String,
+    mem: String,
+    rig: String,
+}
+
+fn tray_tips(s: &Snapshot) -> Tips {
+    let gb = |b: u64| b as f64 / 1_073_741_824.0;
+    let cpu = format!("Processor: {:.0}%", s.host_cpu * 100.0);
+    let mem = format!("Memory: {:.1} of {:.0} GB", gb(s.host_mem_used), gb(s.host_mem_total));
+    let wsl = match (s.wsl_installed, s.wsl_running) {
+        (false, _) => String::new(),
+        (true, false) => "\nWSL stopped".into(),
+        (true, true) => format!("\nWSL running, {:.1} GB", gb(s.wsl_mem)),
+    };
+    let rig = format!("Ace Rig\n{cpu}\n{mem}{wsl}");
+    if s.wsl_installed && s.wsl_running {
+        Tips { cpu: format!("{cpu}, WSL {:.0}%", s.wsl_cpu * 100.0), mem: format!("{mem}, WSL {:.1} GB", gb(s.wsl_mem)), rig }
+    } else {
+        Tips { cpu, mem, rig }
+    }
+}
+
 fn icon(rgba: Vec<u8>) -> Image<'static> {
     Image::new_owned(rgba, icons::SIZE as u32, icons::SIZE as u32)
 }
@@ -1320,6 +1348,7 @@ fn sampler(app: AppHandle) {
     let mut glitch_until = Instant::now();
     let mut next_glitch = Instant::now() + Duration::from_secs(20);
     let mut running = false;
+    let mut wsl_installed = wsl::installed();
     let mut vm_cpu: Option<perf::VmCpu> = None;
     let gpu = perf::Gpu::new();
 
@@ -1389,7 +1418,8 @@ fn sampler(app: AppHandle) {
                 }
             }
             if last_distros.elapsed() > Duration::from_secs(5) || was_running != Some(running) {
-                distros = wsl::list_distros();
+                wsl_installed = running || wsl::installed();
+                distros = if wsl_installed { wsl::list_distros() } else { Vec::new() };
                 last_distros = Instant::now();
             }
             let cfg = wsl::read_config_text();
@@ -1419,12 +1449,15 @@ fn sampler(app: AppHandle) {
                 cpu_hist.pop_front();
                 mem_hist.pop_front();
             }
-            cpu_hist.push_back((host_cpu, wsl_cpu));
-            mem_hist.push_back((sys.used_memory() as f32 / total as f32, wsl_mem as f32 / total as f32));
+            // The charts pick out WSL's share in the accent colour. Without WSL the whole PC takes it.
+            let host_mem = sys.used_memory() as f32 / total as f32;
+            cpu_hist.push_back((host_cpu, if wsl_installed { wsl_cpu } else { host_cpu }));
+            mem_hist.push_back((host_mem, if wsl_installed { wsl_mem as f32 / total as f32 } else { host_mem }));
 
             let gpu_now = gpu.as_ref().and_then(|g| g.sample());
             let snap = Snapshot {
                 cores: cores as u32,
+                wsl_installed,
                 host_cpu,
                 host_mem_total: sys.total_memory(),
                 host_mem_used: sys.used_memory(),
@@ -1451,23 +1484,22 @@ fn sampler(app: AppHandle) {
             *st.snap.lock().unwrap() = snap.clone();
             let _ = app.emit("snapshot", &snap);
 
-            let gb = |b: u64| b as f64 / 1_073_741_824.0;
+            let tips = tray_tips(&snap);
             // Each tray change waits for Explorer, so hidden icons and unchanged tips are skipped.
             if let Some(t) = app.tray_by_id("cpu").filter(|_| settings.show_cpu_icon) {
                 let v: Vec<_> = cpu_hist.iter().copied().collect();
                 let _ = t.set_icon(Some(icon(icons::chart(&v, ACCENT))));
-                let _ = t.set_tooltip(Some(format!("CPU: WSL {:.0}% of PC, PC total {:.0}%", wsl_cpu * 100.0, host_cpu * 100.0)));
+                let _ = t.set_tooltip(Some(tips.cpu));
             }
             if let Some(t) = app.tray_by_id("mem").filter(|_| settings.show_mem_icon) {
                 let v: Vec<_> = mem_hist.iter().copied().collect();
                 let _ = t.set_icon(Some(icon(icons::chart(&v, ACCENT))));
-                let _ = t.set_tooltip(Some(format!("Memory: WSL {:.1} GB, PC {:.1} of {:.0} GB", gb(wsl_mem), gb(sys.used_memory()), gb(total))));
+                let _ = t.set_tooltip(Some(tips.mem));
             }
             if let Some(t) = app.tray_by_id("rig") {
-                let tip: String = if running { format!("Ace Rig: WSL running, {:.1} GB", gb(wsl_mem)) } else { "Ace Rig: WSL stopped".to_string() };
-                if tip != last_tip {
-                    let _ = t.set_tooltip(Some(&tip));
-                    last_tip = tip;
+                if tips.rig != last_tip {
+                    let _ = t.set_tooltip(Some(&tips.rig));
+                    last_tip = tips.rig;
                 }
             }
         }
@@ -1481,11 +1513,13 @@ fn sampler(app: AppHandle) {
         if glitching {
             frame = frame.wrapping_add(1);
         }
-        let want = (running, glitching, if glitching { frame } else { 0 });
+        // The mark dims while WSL is stopped. Without WSL there is nothing to be stopped.
+        let lit = running || !wsl_installed;
+        let want = (lit, glitching, if glitching { frame } else { 0 });
         if want != last_glyph {
             last_glyph = want;
             if let Some(t) = app.tray_by_id("rig") {
-                let _ = t.set_icon(Some(icon(icons::glyph(&glyph_base, frame, glitching, running))));
+                let _ = t.set_icon(Some(icon(icons::glyph(&glyph_base, frame, glitching, lit))));
             }
             // The taskbar and window icon carry the same mark, glitching with it.
             if let Some(w) = app.get_webview_window("main") {
@@ -1508,7 +1542,7 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState {
-            snap: Mutex::new(Snapshot::default()),
+            snap: Mutex::new(Snapshot { wsl_installed: wsl::installed(), ..Snapshot::default() }),
             settings: Mutex::new(settings),
             popup_mode: Mutex::new("menu".into()),
             busy_until: Mutex::new(Instant::now()),
@@ -1565,7 +1599,7 @@ pub fn run() {
             let handle = app.handle().clone();
             let blank = icons::chart(&[], ACCENT);
             build_tray(&handle, "mem", "Memory", blank.clone())?;
-            build_tray(&handle, "cpu", "CPU", blank)?;
+            build_tray(&handle, "cpu", "Processor", blank)?;
             build_tray(&handle, "rig", "Ace Rig", icons::glyph(&load_glyph("spliced", ""), 0, false, false))?;
             if let Some(t) = handle.tray_by_id("cpu") {
                 let _ = t.set_visible(show_cpu);
@@ -1667,6 +1701,29 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tray_tips_put_the_pc_first() {
+        let gb = 1_073_741_824u64;
+        let mut s = Snapshot { host_cpu: 0.21, host_mem_total: 32 * gb, host_mem_used: 12 * gb, wsl_cpu: 0.04, wsl_mem: 3 * gb, ..Snapshot::default() };
+        let t = tray_tips(&s);
+        assert_eq!((t.cpu.as_str(), t.mem.as_str()), ("Processor: 21%", "Memory: 12.0 of 32 GB"));
+        assert!(!t.rig.contains("WSL"), "nothing about WSL where it is not installed");
+        s.wsl_installed = true;
+        assert!(tray_tips(&s).rig.ends_with("WSL stopped"));
+        s.wsl_running = true;
+        let t = tray_tips(&s);
+        assert_eq!(t.cpu, "Processor: 21%, WSL 4%");
+        assert_eq!(t.rig, "Ace Rig\nProcessor: 21%\nMemory: 12.0 of 32 GB\nWSL running, 3.0 GB");
+        assert!(t.rig.len() < 128, "Windows cuts a longer tip off");
+    }
+
+    #[test]
+    fn settings_from_before_the_redesign_still_load() {
+        let s: Settings = serde_json::from_str(r#"{"theme":"dark","glitch":false,"run_hooks":false,"confirm_shutdown":false,"rules":[{"process":"vodka","action":"live","profile":"Gaming","enabled":true}],"presets":[{"name":"Gaming","memory_gb":8,"processors":4}]}"#).unwrap();
+        assert!(!s.glitch && !s.run_hooks && !s.confirm_shutdown && s.hover_open);
+        assert_eq!((s.rules[0].action.as_str(), s.presets[0].memory_gb), ("live", 8));
+    }
 
     #[test]
     fn taskbar_shades() {

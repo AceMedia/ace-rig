@@ -55,8 +55,8 @@
     "publisher": "Ace Media",
     "copyright": "Copyright (C) 2026 Ace Media. GPL-3.0-or-later.",
     "category": "Utility",
-    "shortDescription": "Tray power tool for WSL and this PC",
-    "longDescription": "Ace Rig watches and controls WSL from the tray: live CPU, memory, disk and GPU charts, limits, WSL settings, power plans, system specs, and a prompt when a game starts.",
+    "shortDescription": "Control centre for your Windows PC",
+    "longDescription": "Ace Rig watches and controls your PC from the tray: live processor, memory, graphics, disk and network charts, power plans, the taskbar, window tools, Windows settings and startup apps. Where WSL is installed it also looks after your Linux distros, their limits and settings.",
     "homepage": "https://github.com/AceMedia/ace-rig",
     "licenseFile": "../../LICENSE",
     "windows": {

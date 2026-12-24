@@ -6,7 +6,11 @@ let settings = null;
 let built = '';
 let note = null;
 // Which section of the tray menu is showing; kept while the app runs.
-let menuTab = 'limits';
+let menuTab = 'pc';
+// The sections, in order. The WSL one is only there when WSL is installed.
+const menuTabs = () => [['pc', 'This PC'], ['switches', 'Switches'], ...(hasWsl(snap) ? [['wsl', 'WSL']] : [])];
+// What --popup may name: the sections, and what they were called before.
+const TAB_NAMES = { pc: 'pc', charts: 'pc', switches: 'switches', wsl: 'wsl', limits: 'wsl' };
 // The quick switches as Windows last reported them; read again each time the tab opens.
 let board = null;
 // The taskbar as the core last described it, and whether its menu was opened from the tray menu.
@@ -40,7 +44,7 @@ function buildTaskbar() {
   };
   const hide = el('input', { type: 'checkbox', 'data-ace': 'switch', role: 'switch', 'aria-label': 'Hide the taskbar', 'data-k': 'hide' });
   hide.checked = s.hide; hide.onchange = () => barSend.send({ hide: hide.checked });
-  const why = { off: 'Size, alignment and shape are off. Turn them on from the taskbar page.', tripped: 'Size, alignment and shape were turned off by the guard. See the taskbar page.', unsupported: 'Size, alignment and shape cannot be used on this PC.' }[s.status.state];
+  const why = { off: 'Size, alignment and shape are off. Turn them on from the Taskbar page.', tripped: 'Size, alignment and shape were turned off by the guard. See the Taskbar page.', unsupported: 'Size, alignment and shape cannot be used on this PC.' }[s.status.state];
   const open = (id) => invoke('open_settings', { id }).then(() => invoke('hide_popup')).catch((e) => toast(e, true));
   redrawKeeping(pop, () => pop.replaceChildren(
     el('header', {}, el('span', { class: 'pixel' }, 'Taskbar'), fromMenu ? el('button', { type: 'button', class: 'settings-link', 'data-k': 'back', onclick: closeTaskbar }, 'Back') : null),
@@ -75,6 +79,8 @@ function moveInTaskbar(e) {
 
 async function loadBoard() { try { board = await invoke('get_switches'); } catch { board = null; } built = ''; build(); }
 
+// What a shutdown stops, beside the item that does it.
+const stops = (s) => { const n = runningDistros(s).length; return n ? `stops ${n} ${n === 1 ? 'distro' : 'distros'}` : ''; };
 const kv = (v, k) => el('div', { class: 'kv' }, el('b', {}, v), el('span', {}, k));
 const item = (label, onclick, hint, disabled) => el('button', { type: 'button', onclick, disabled: !!disabled }, el('span', {}, label), hint ? el('small', {}, hint) : null);
 
@@ -132,40 +138,43 @@ function build() {
   const s = snap;
   if (!s) return;
   if (mode === 'menu') {
-    const shown = ['cpu', 'mem', 'gpu'].filter((k) => !METRICS[k].seen || METRICS[k].seen(s));
-    const sig = 'menu' + menuTab + JSON.stringify(menuTab === 'switches' ? board : 0) + s.wsl_running + s.limit_mem_gb + s.limit_cpus + shown + JSON.stringify(settings?.presets);
+    if (!menuTabs().some(([id]) => id === menuTab)) menuTab = 'pc';
+    const linux = hasWsl(s), shown = ['cpu', 'mem', 'gpu', 'net'].filter((k) => !METRICS[k].seen || METRICS[k].seen(s));
+    const sig = 'menu' + menuTab + JSON.stringify(menuTab === 'switches' ? board : 0) + linux + s.wsl_running + runningDistros(s).length + s.distros.length + s.limit_mem_gb + s.limit_cpus + shown + JSON.stringify(settings?.presets);
     if (built !== sig) {
       built = sig;
       const tab = (id, label) => el('button', { type: 'button', role: 'tab', 'aria-selected': String(menuTab === id), tabindex: menuTab === id ? 0 : -1, onclick: () => { menuTab = id; if (id === 'switches') loadBoard(); built = ''; build(); $('.pop-tabs [aria-selected=true]', pop)?.focus(); } }, label);
-      const body = menuTab === 'charts'
+      const body = menuTab === 'pc'
         ? el('div', { class: 'pop-charts', role: 'tabpanel' },
           ...shown.map((k) => el('section', {},
             el('div', { class: 'chart-head' }, el('span', { class: 'pixel muted' }, METRICS[k].title), el('b', { id: 'pc-big-' + k }), el('small', { class: 'muted', id: 'pc-sub-' + k })),
-            el('canvas', { id: 'pc-' + k, 'aria-label': METRICS[k].title + ' history' }))),
-          el('div', { class: 'legend' }, el('span', {}, el('i', { class: 'w' }), 'WSL'), el('span', {}, el('i', {}), 'Whole PC')))
+            el('canvas', { id: 'pc-' + k, role: 'img', 'aria-label': METRICS[k].title + ' history' }))),
+          linux ? legend(s) : null)
         : menuTab === 'switches'
           ? el('div', { class: 'ace-controls pop-switches', role: 'tabpanel' }, board ? switchRows(board, (b) => { board = b; built = ''; build(); }, true, openTaskbar) : el('p', { class: 'muted' }, 'Reading Windows settings...'))
-          : el('div', { role: 'tabpanel' }, limitsPanel(s));
+          : el('div', { role: 'tabpanel' }, limitsPanel(s), el('div', { class: 'menu' },
+            s.wsl_running
+              ? item('Shut down WSL', () => { invoke('hide_popup'); invoke('wsl_shutdown'); }, stops(s))
+              : item('Start WSL', () => { invoke('hide_popup'); invoke('wsl_start'); }),
+            item('Distros', () => invoke('show_main', { tab: 'distros' }), s.distros.length + ' registered')));
       pop.replaceChildren(
         el('header', {}, wordmark(), el('span', { class: 'muted', id: 'p-state' })),
-        el('div', { class: 'pop-tabs', role: 'tablist', 'aria-label': 'Tray menu sections' }, tab('limits', 'Limits'), tab('charts', 'Charts'), tab('switches', 'Switches')),
+        el('div', { class: 'pop-tabs', role: 'tablist', 'aria-label': 'Tray menu sections' }, menuTabs().map(([id, label]) => tab(id, label))),
         body,
         el('div', { class: 'menu', role: 'menu' },
           el('hr'),
           item('Open Ace Rig', () => invoke('show_main', { tab: 'overview' })),
-          item('Distros', () => invoke('show_main', { tab: 'distros' }), s.distros.length + ' registered'),
-          s.wsl_running
-            ? item('Shut down WSL', () => { invoke('hide_popup'); invoke('wsl_shutdown'); })
-            : item('Start WSL', () => { invoke('hide_popup'); invoke('wsl_start'); }),
+          item('Task Manager', () => invoke('open_task_manager').then(() => invoke('hide_popup')).catch((e) => toast(e, true))),
           item('Options', () => invoke('show_main', { tab: 'options' })),
           item('Quit', () => invoke('quit'))));
     }
-    $('#p-state').textContent = s.wsl_running ? `Running, ${fmtGb(s.wsl_mem)}` : 'Stopped';
-    if (menuTab === 'charts') {
+    $('#p-state').textContent = !linux ? '' : s.wsl_running ? `WSL ${fmtGb(s.wsl_mem)}` : 'WSL stopped';
+    if (menuTab === 'pc') {
       for (const k of shown) {
         const m = METRICS[k];
         $('#pc-big-' + k).textContent = m.big(s);
-        $('#pc-sub-' + k).textContent = m.sub(s);
+        // WSL's share says more than the free space, when there is one.
+        $('#pc-sub-' + k).textContent = wslPart(m, s) || (k === 'net' ? m.sub(s) : k === 'gpu' ? fmtGb(s.gpu_mem) + ' in use' : unitOf(m, s));
         drawChart($('#pc-' + k), k);
       }
     }
@@ -201,25 +210,28 @@ function build() {
     return;
   }
   const m = METRICS[mode];
-  if (built !== mode) {
-    built = mode;
+  const linux = hasWsl(s);
+  if (built !== mode + linux) {
+    built = mode + linux;
     pop.replaceChildren(
-      el('header', {}, el('span', { class: 'pixel' }, m.title), el('span', { class: 'muted' }, 'WSL against this PC')),
+      el('header', {}, el('span', { class: 'pixel' }, m.title), el('span', { class: 'muted' }, 'This PC')),
       el('div', {}, el('span', { class: 'big', id: 'p-big' }), ' ', el('span', { class: 'muted', id: 'p-unit' })),
       el('canvas', { id: 'p-chart', 'aria-label': m.title + ' history' }),
-      el('div', { class: 'legend' }, el('span', {}, el('i', { class: 'w' }), 'WSL'), el('span', {}, el('i', {}), 'Whole PC')),
+      legend(s, m.solo),
       el('div', { class: 'grid', id: 'p-grid' }),
       el('div', { class: 'foot' }, cassette(
         key('Overview', () => invoke('show_main', { tab: 'overview' }), 'btn-ghost'),
-        key('Limits', () => invoke('show_main', { tab: 'limits' })))));
+        linux ? key('WSL limits', () => invoke('show_main', { tab: 'limits' })) : key('Task Manager', () => invoke('open_task_manager').then(() => invoke('hide_popup')).catch((e) => toast(e, true))))));
   }
   $('#p-big').textContent = m.big(s);
-  $('#p-unit').textContent = typeof m.unit === 'function' ? m.unit(s) : m.unit;
+  $('#p-unit').textContent = unitOf(m, s);
   drawChart($('#p-chart'), mode);
   const peak = (get) => Math.max(...history.map(get));
   $('#p-grid').replaceChildren(...(mode === 'cpu'
-    ? [kv(fmtPct(s.host_cpu), 'Whole PC now'), kv(fmtPct(peak((h) => h.wsl_cpu)), 'WSL peak'), kv(s.limit_cpus ? s.limit_cpus + ' of ' + s.cores : 'All ' + s.cores, 'Threads WSL may use'), kv(s.wsl_running ? 'Running' : 'Stopped', 'WSL')]
-    : [kv(fmtGb(s.host_mem_used) + ' of ' + fmtGb(s.host_mem_total, 0), 'Whole PC now'), kv(fmtGb(peak((h) => h.wsl_mem)), 'WSL peak'), kv(s.limit_mem_gb ? s.limit_mem_gb + ' GB' : 'Default', 'Limit'), kv(fmtGb(s.host_mem_total - s.host_mem_used), 'Free on the PC')]));
+    ? [kv(fmtPct(peak((h) => h.host_cpu)), 'Highest lately'), kv(s.cores, 'Threads'),
+      ...(linux ? [kv(fmtPct(s.wsl_cpu), 'WSL now'), kv(fmtPct(peak((h) => h.wsl_cpu)), 'WSL highest'), kv(s.limit_cpus ? s.limit_cpus + ' of ' + s.cores : 'All ' + s.cores, 'Threads WSL may use'), kv(s.wsl_running ? 'Running' : 'Stopped', 'WSL')] : [])]
+    : [kv(fmtGb(s.host_mem_total - s.host_mem_used), 'Free on the PC'), kv(fmtGb(peak((h) => h.host_mem_used)), 'Highest lately'),
+      ...(linux ? [kv(fmtGb(s.wsl_mem), 'WSL now'), kv(fmtGb(peak((h) => h.wsl_mem)), 'WSL highest'), kv(s.limit_mem_gb ? s.limit_mem_gb + ' GB' : 'Default', 'WSL limit'), kv(s.wsl_running ? 'Running' : 'Stopped', 'WSL')] : [])]));
 }
 
 // The tray menu dresses as an extension of the taskbar: its light or dark mode and, when
@@ -261,8 +273,8 @@ async function matchTaskbar() {
   settings = await invoke('get_settings');
   applyTheme(settings.theme);
   mode = await invoke('popup_mode');
-  // --popup charts opens the menu on its Charts section.
-  if (mode === 'charts' || mode === 'switches') { menuTab = mode; mode = 'menu'; if (menuTab === 'switches') loadBoard(); }
+  // --popup switches opens the menu on that section.
+  if (TAB_NAMES[mode]) { menuTab = TAB_NAMES[mode]; mode = 'menu'; if (menuTab === 'switches') loadBoard(); }
   if (mode === 'game') note = await invoke('get_game_note');
   if (mode === 'taskbar') loadBar();
   await matchTaskbar();
@@ -271,7 +283,7 @@ async function matchTaskbar() {
   build();
   listen('snapshot', (e) => { snap = e.payload; pushSnap(snap); build(); });
   listen('settings', async (e) => { settings = e.payload; await matchTaskbar(); built = ''; build(); });
-  listen('popup-mode', async (e) => { if (e.payload === 'charts' || e.payload === 'switches') menuTab = e.payload; if (menuTab === 'switches') loadBoard(); fromMenu = false; mode = METRICS[e.payload] || e.payload === 'game' || e.payload === 'taskbar' ? e.payload : 'menu'; if (mode === 'taskbar') { bar = null; await matchTaskbar(); await loadBar(); focusBar(); return; } if (mode === 'game') note = await invoke('get_game_note'); await matchTaskbar(); built = ''; build(); if (mode === 'game') return; const f = $('.menu button, .btn', pop); if (f) f.focus(); });
+  listen('popup-mode', async (e) => { if (TAB_NAMES[e.payload]) menuTab = TAB_NAMES[e.payload]; if (menuTab === 'switches') loadBoard(); fromMenu = false; mode = METRICS[e.payload] || e.payload === 'game' || e.payload === 'taskbar' ? e.payload : 'menu'; if (mode === 'taskbar') { bar = null; await matchTaskbar(); await loadBar(); focusBar(); return; } if (mode === 'game') note = await invoke('get_game_note'); await matchTaskbar(); built = ''; build(); if (mode === 'game') return; const f = $('.menu button, .btn', pop); if (f) f.focus(); });
   listen('taskbar', (e) => { if (barSend.waiting()) return; bar = e.payload; if (mode === 'taskbar') build(); });
   // Test hook: the core only sends this in a dry run started with ACE_RIG_TEST_CHOICE.
   listen('game-test-choice', (e) => invoke('game_choice', { choice: e.payload }));
@@ -279,7 +291,7 @@ async function matchTaskbar() {
     if (e.key === 'Escape') { if (mode === 'game') invoke('game_choice', { choice: 'leave' }); else invoke('hide_popup'); }
     if (mode === 'taskbar') moveInTaskbar(e);
     if (mode === 'game' && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { const items = $$('.menu button', pop); const i = items.indexOf(document.activeElement); items[(i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus(); e.preventDefault(); }
-    if (mode === 'menu' && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && document.activeElement?.getAttribute('role') === 'tab') { { const order = ['limits', 'charts', 'switches']; menuTab = order[(order.indexOf(menuTab) + (e.key === 'ArrowRight' ? 1 : -1) + order.length) % order.length]; if (menuTab === 'switches') loadBoard(); } built = ''; build(); $('.pop-tabs [aria-selected=true]', pop)?.focus(); e.preventDefault(); }
+    if (mode === 'menu' && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && document.activeElement?.getAttribute('role') === 'tab') { { const order = menuTabs().map(([id]) => id); menuTab = order[(order.indexOf(menuTab) + (e.key === 'ArrowRight' ? 1 : -1) + order.length) % order.length]; if (menuTab === 'switches') loadBoard(); } built = ''; build(); $('.pop-tabs [aria-selected=true]', pop)?.focus(); e.preventDefault(); }
     if (mode === 'menu' && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
       const items = $$('.menu button:not([disabled])', pop);
       const i = items.indexOf(document.activeElement);

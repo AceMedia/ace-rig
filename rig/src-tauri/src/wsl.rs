@@ -92,6 +92,20 @@ fn registry_distros() -> Vec<(String, String)> {
     Vec::new()
 }
 
+/// Is WSL set up here? wsl.exe itself proves nothing: Windows ships it as a stub that offers to
+/// install the rest. One of WSL's services, or a registered distro, does. Starts nothing.
+#[cfg(windows)]
+pub fn installed() -> bool {
+    use winreg::enums::HKEY_LOCAL_MACHINE;
+    use winreg::RegKey;
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    ["WSLService", "LxssManager"].iter().any(|s| hklm.open_subkey(format!("SYSTEM\\CurrentControlSet\\Services\\{s}")).is_ok()) || !registry_distros().is_empty()
+}
+#[cfg(not(windows))]
+pub fn installed() -> bool {
+    false
+}
+
 /// Listing distros does not start the WSL virtual machine.
 pub fn list_distros() -> Vec<Distro> {
     let reg = registry_distros();
