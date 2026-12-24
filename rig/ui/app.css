@@ -183,3 +183,9 @@ body.glitching .wordmark .g-m { animation: gl-m .9s steps(1) infinite; }
 .titlebar .winbtns { align-self: center; }
 .field .ace-control-well, .field .ace-range-well { width: 100%; }
 .ace-controls :is(input, select, textarea):focus-visible { outline: none; }
+/* Limits in the tray popup. */
+.pop-limits { display: flex; flex-direction: column; gap: 4px; padding: 2px 10px 0; }
+.pop-limits .ace-range-well { width: 100%; }
+.pop-limits .ace-cassette { margin: 6px 0 0; align-self: flex-start; }
+.pop-limits .live-note { margin: 4px 0 0; font-size: 13px; line-height: 1.35; min-height: 36px; }
+.pop { overflow-y: auto; }

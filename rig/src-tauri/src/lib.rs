@@ -2,6 +2,7 @@
 
 mod game;
 mod icons;
+mod live;
 mod perf;
 mod win;
 mod wsl;
@@ -355,6 +356,59 @@ fn set_limits(memory_gb: u32, processors: u32) -> Result<(), String> {
         ("wsl2".into(), "memory".into(), Some(format!("{memory_gb}GB"))),
         ("wsl2".into(), "processors".into(), Some(processors.to_string())),
     ])
+}
+
+/// Runs a script as root in a distro (the default one when `distro` is None).
+fn wsl_root(distro: Option<&str>, script: &str) -> Result<String, String> {
+    let mut args: Vec<&str> = Vec::new();
+    if let Some(d) = distro {
+        args.extend(["-d", d]);
+    }
+    args.extend(["-u", "root", "-e", "sh", "-c", script]);
+    wsl::run(&args)
+}
+
+#[derive(Serialize)]
+struct LiveResult {
+    running: bool,
+    message: String,
+    state: Option<live::LiveState>,
+}
+
+/// What the running machine has and what is in force now. None when WSL is stopped.
+#[tauri::command(async)]
+fn get_live(state: State<AppState>) -> Option<live::LiveState> {
+    if !state.snap.lock().unwrap().wsl_running {
+        return None;
+    }
+    wsl_root(None, live::state_script()).ok().map(|t| live::parse_state(&t)).filter(|s| s.vm_cpus > 0)
+}
+
+/// Saves the limit for the next start and applies as much of it as the running machine allows.
+#[tauri::command(async)]
+fn set_limits_live(state: State<AppState>, memory_gb: u32, processors: u32) -> Result<LiveResult, String> {
+    set_limits(memory_gb, processors)?;
+    let (running, distros) = {
+        let s = state.snap.lock().unwrap();
+        (s.wsl_running, s.distros.iter().filter(|d| d.state.eq_ignore_ascii_case("running")).map(|d| d.name.clone()).collect::<Vec<_>>())
+    };
+    let saved = format!("Saved {memory_gb} GB and {processors} threads for the next WSL start.");
+    if !running {
+        return Ok(LiveResult { running, message: saved, state: None });
+    }
+    let Some(vm) = wsl_root(None, live::state_script()).ok().map(|t| live::parse_state(&t)).filter(|s| s.vm_cpus > 0) else {
+        return Ok(LiveResult { running, message: format!("{saved} It could not be applied to the running WSL."), state: None });
+    };
+    let (cpus, cap) = live::clamp(memory_gb, processors, &vm);
+    // Processors belong to the one shared machine; the memory cap is set in each running distro.
+    let mut failed = wsl_root(None, &live::apply_script(cpus, cap, distros.is_empty())).is_err();
+    for d in &distros {
+        failed |= wsl_root(Some(d), &live::apply_script(cpus, cap, true)).is_err();
+    }
+    let after = wsl_root(None, live::state_script()).ok().map(|t| live::parse_state(&t));
+    game::log(&data_dir(), &format!("live limits: asked {memory_gb} GB / {processors}, applied {cpus} threads, cap {cap:?}, failed {failed}"));
+    let message = if failed { format!("{saved} Part of it could not be applied to the running WSL.") } else { live::summary(memory_gb, processors, &vm, cpus, cap) };
+    Ok(LiveResult { running, message, state: after })
 }
 
 fn raw_limits() -> (Option<String>, Option<String>) {
@@ -833,6 +887,8 @@ pub fn run() {
             wsl_shutdown,
             wsl_restart,
             set_limits,
+            set_limits_live,
+            get_live,
             read_wslconfig,
             write_wslconfig,
             distro_terminate,
