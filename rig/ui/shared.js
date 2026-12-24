@@ -243,5 +243,5 @@ function redrawKeeping(root, draw) {
   draw();
   // Dressing a new control moves it into its well, which would drop the focus, so do that first.
   window.AceControls?.app?.scan(root);
-  if (k) $(`[data-k="${k}"]`, root)?.focus({ preventScroll: true });
+  if (k) $(`[data-k="${CSS.escape(k)}"]`, root)?.focus({ preventScroll: true });
 }

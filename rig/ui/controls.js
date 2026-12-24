@@ -213,11 +213,13 @@ const KEY_NAMES = { ' ': 'Space', ArrowUp: 'Up', ArrowDown: 'Down', ArrowLeft: '
 // modifier on its own.
 function keyName(e) {
   if (['Meta', 'Control', 'Alt', 'AltGraph', 'Shift', 'OS'].includes(e.key)) return '';
-  const letter = /^Key([A-Z])$/.exec(e.code) || /^(?:Digit|Numpad)(\d)$/.exec(e.code);
+  const letter = /^Key([A-Z])$/.exec(e.code) || /^Digit(\d)$/.exec(e.code);
   if (letter) return letter[1];
+  // The number pad has keys of its own: Num5 is not 5.
+  if (/^Numpad(\d|Add|Subtract|Multiply|Divide|Decimal)$/.test(e.code)) return e.code.replace('Numpad', 'Num');
   if (/^F\d{1,2}$/.test(e.key) || ['Tab', 'Enter', 'Backspace', 'Delete', 'Insert', 'Home', 'End', 'PageUp', 'PageDown', 'Pause', 'PrintScreen'].includes(e.key)) return e.key;
   if (KEY_NAMES[e.key]) return KEY_NAMES[e.key];
-  return { Minus: '-', Equal: '=', Comma: ',', Period: '.', Slash: '/', Backslash: '\\', Semicolon: ';', Quote: "'", BracketLeft: '[', BracketRight: ']', Backquote: '`' }[e.code] || '';
+  return { Minus: 'Minus', Equal: '=', Comma: 'Comma', Period: 'Period', Slash: '/', Backslash: '\\', Semicolon: ';', Quote: "'", BracketLeft: '[', BracketRight: ']', Backquote: '`' }[e.code] || '';
 }
 
 // ---------- curves ----------

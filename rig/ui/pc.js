@@ -113,7 +113,7 @@ const systemPages = {
 
   async startup() {
     const count = el('p', { class: 'muted count', role: 'status' }), body = el('div', {}, reading('Reading what starts with Windows...'));
-    page.replaceChildren(pageHead('Startup apps', 'What starts by itself when you sign in. Turning one off does not remove it, and you can still open it yourself.'), count, body);
+    page.replaceChildren(pageHead('Startup apps', 'What starts by itself when you sign in. Turning one off does not remove it, and you can still open it yourself. Store apps and scheduled tasks are not listed here.'), count, body);
     const show = (list) => {
       if (tab !== 'startup') return;
       const on = list.filter((a) => a.enabled).length, top = page.scrollTop;
@@ -275,10 +275,10 @@ const Gpu = (() => {
     if (settingsDrawn === sig || inUse(root)) return;
     settingsDrawn = sig;
     const reset = async () => {
-      if (!(await confirmBox('Put this card back to standard?', `Every setting on this page for ${a.name} goes back to what its maker set. Clock, voltage and memory changes made in the maker's own program are cleared too.`, 'Put it back'))) return;
-      try { const next = await API.gpuReset(a.id); drafts.clear(); settingsDrawn = ''; take(next); toast('The card is back to standard'); } catch (e) { toast(e?.message ?? e, true); }
+      if (!(await confirmBox('Reset power and fan?', `Power, fan, clock, voltage and memory settings for ${a.name} go back to what its maker set. That includes changes made in the maker's own program, and it cannot be undone. The game and display settings on this page stay as they are.`, 'Reset', true))) return;
+      try { const next = await API.gpuReset(a.id); drafts.clear(); settingsDrawn = ''; take(next); toast('Power, fan and clocks are back to standard'); } catch (e) { toast(e?.message ?? e, true); }
     };
-    const top = page.scrollTop, resetKey = key('Put this card back to standard', reset, 'btn-ghost');
+    const top = page.scrollTop, resetKey = key('Reset power and fan', reset, 'btn-ghost');
     resetKey.dataset.k = 'gpu-reset';
     redrawKeeping(root, () => root.replaceChildren(...(a.controls.length
       ? [...controlList(a.controls, ctx), el('div', { class: 'actions after' }, cassette(resetKey))]
