@@ -289,3 +289,11 @@ body.popup.on-accent { --muted: color-mix(in srgb, var(--ink) 72%, transparent);
 .distro-job { display: grid; gap: 4px; margin-top: 12px; border-left: 3px solid var(--accent); }
 .distro-job[hidden] { display: none; }
 .distro-job[data-status="failed"] { border-left-color: var(--danger, #e5484d); }
+/* Animated background behind the pages. */
+.shell { position: relative; }
+#backdrop { position: absolute; inset: 0 0 0 196px; width: calc(100% - 196px); height: 100%; pointer-events: none; z-index: 0; opacity: .75; }
+.shell > .nav, .shell > .page { position: relative; z-index: 1; }
+body:not(.has-backdrop) #backdrop { display: none; }
+body.has-backdrop .card { background: color-mix(in srgb, var(--bg-2) 84%, transparent); backdrop-filter: blur(3px); }
+.backdrop-prev { background: var(--below); }
+.backdrop-prev::before, .backdrop-prev::after { content: none; }

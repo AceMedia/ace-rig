@@ -82,6 +82,8 @@ pub struct Settings {
     hover_open: bool,
     /// The tray menu takes the taskbar's colour.
     match_taskbar: bool,
+    /// The animated background behind the window's pages: a scene name, or "none".
+    backdrop: String,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -103,6 +105,7 @@ impl Default for Settings {
             rules_imported: false,
             hover_open: true,
             match_taskbar: true,
+            backdrop: "none".into(),
         }
     }
 }
@@ -1457,6 +1460,14 @@ pub fn run() {
                 std::thread::spawn(move || {
                     std::thread::sleep(Duration::from_secs(3));
                     show_main(h, Some(tab));
+                });
+            }
+            // `--backdrop grid` shows a background scene without saving it, for screenshots.
+            if let Some(scene) = args.iter().position(|a| a == "--backdrop").and_then(|i| args.get(i + 1)).cloned() {
+                let h = handle.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_secs(5));
+                    let _ = h.emit("backdrop", scene);
                 });
             }
             std::thread::spawn(move || sampler(handle));
