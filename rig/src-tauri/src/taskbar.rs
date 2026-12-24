@@ -464,11 +464,32 @@ pub fn start_guard() -> std::io::Result<()> {
 fn guard_program() -> std::io::Result<std::path::PathBuf> {
     let own = std::env::current_exe()?;
     let Some(base) = std::env::var_os("LOCALAPPDATA") else { return Ok(own) };
-    let folder = std::path::PathBuf::from(base).join("AceRig");
-    let copy = folder.join("taskbar-guard.exe");
-    let _ = std::fs::create_dir_all(&folder);
-    // Fails while an earlier guard is still finishing. Without a fresh copy, use our own file.
-    Ok(if std::fs::copy(&own, &copy).is_ok() { copy } else { own })
+    guard_copy(&own, &std::path::PathBuf::from(base).join("AceRig"))
+}
+
+/// A copy of `own` in `folder` that can be run. A name whose file is still in use, by an earlier
+/// guard that is finishing, will do if it is the same program; otherwise there is a second name.
+/// Never `own` itself: that guard would end together with Ace Rig when it matters.
+fn guard_copy(own: &std::path::Path, folder: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    const NAMES: [&str; 2] = ["taskbar-guard.exe", "taskbar-guard-2.exe"];
+    std::fs::create_dir_all(folder)?;
+    let mut result = Err(std::io::ErrorKind::NotFound.into());
+    for copy in NAMES.map(|n| folder.join(n)) {
+        result = std::fs::copy(own, &copy).map(|_| copy.clone()).or_else(|e| match (std::fs::read(own), std::fs::read(&copy)) {
+            (Ok(a), Ok(b)) if a == b => Ok(copy),
+            _ => Err(e),
+        });
+        if result.is_ok() {
+            break;
+        }
+    }
+    if let Ok(used) = &result {
+        // One that still runs cannot be deleted. The next start tries again.
+        for old in NAMES.map(|n| folder.join(n)).iter().filter(|p| *p != used) {
+            let _ = std::fs::remove_file(old);
+        }
+    }
+    result
 }
 
 /// Runs as that guard when started as one. True means the work is done and the caller must
@@ -496,6 +517,11 @@ pub fn ran_as_guard() -> bool {
 /// be, and does so on the thread that runs our windows. So ask first, from another thread.
 pub fn answers() -> bool {
     os::answers(&os::Live)
+}
+
+/// The same for a window class of one's choice.
+pub fn answers_as(class: &str) -> bool {
+    os::answers_as(class)
 }
 
 /// Every taskbar, one per monitor that has one.
@@ -1143,8 +1169,12 @@ mod os {
     }
 
     pub fn answers(desk: &dyn Desk) -> bool {
+        answers_as(desk.classes()[0])
+    }
+
+    pub fn answers_as(class: &str) -> bool {
         const PATIENCE_MS: u32 = 250;
-        let w = unsafe { FindWindowW(wide(desk.classes()[0]).as_ptr(), null()) };
+        let w = unsafe { FindWindowW(wide(class).as_ptr(), null()) };
         !w.is_null() && unsafe { SendMessageTimeoutW(w, WM_NULL, 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, PATIENCE_MS, null_mut()) } != 0
     }
 
@@ -2054,6 +2084,35 @@ mod tests {
     use super::*;
 
     const SCREEN: Rect = (0, 0, 2560, 1440);
+
+    #[cfg(windows)]
+    #[test]
+    fn the_guard_never_runs_from_our_own_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("ace-guard-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (own, folder) = (dir.join("ace-rig.exe"), dir.join("AceRig"));
+        let (first, second) = (folder.join("taskbar-guard.exe"), folder.join("taskbar-guard-2.exe"));
+        // A program that runs can be read, but neither written nor deleted.
+        let running = |p: &std::path::Path| std::fs::OpenOptions::new().read(true).share_mode(1).open(p).unwrap();
+        std::fs::write(&own, "one").unwrap();
+        assert_eq!(guard_copy(&own, &folder).unwrap(), first);
+        let old = running(&first);
+        assert_eq!(guard_copy(&own, &folder).unwrap(), first, "the same program");
+        std::fs::write(&own, "two").unwrap();
+        assert_eq!(guard_copy(&own, &folder).unwrap(), second);
+        assert_eq!((std::fs::read(&first).unwrap(), std::fs::read(&second).unwrap()), (b"one".to_vec(), b"two".to_vec()));
+        let newer = running(&second);
+        std::fs::write(&own, "three").unwrap();
+        assert!(guard_copy(&own, &folder).is_err(), "neither is free");
+        drop(old);
+        assert_eq!(guard_copy(&own, &folder).unwrap(), first);
+        assert!(second.exists(), "it still runs");
+        drop(newer);
+        assert_eq!(guard_copy(&own, &folder).unwrap(), first);
+        assert!(!second.exists(), "cleaned up");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
     /// A second monitor to the left and higher up, at another scaling.
     const FAR: Rect = (-3840, -500, 0, 1660);
 
