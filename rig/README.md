@@ -13,11 +13,12 @@ The Tauri rewrite of Ace WSL: a tray power tool for the Windows Subsystem for Li
 - **Limits:** memory and processor sliders and presets, written to `.wslconfig`.
 - **WSL settings:** the documented `.wslconfig` keys in groups. Only changed lines are rewritten.
 - **Game watch:** when a game listed in `%LOCALAPPDATA%\AceWSL\config.json` starts while WSL is running, a prompt offers to shut WSL down, lower its memory limit and restart it, or leave it. The earlier limit is put back when the game closes. Same behaviour and hooks as the script. Ace Rig must be running for it to work; it does not start at login yet.
-- **Live limits:** the tray menu has memory and processor sliders and the presets. A change is saved to `.wslconfig` for the next start and applied to the running WSL at once where Linux allows it: processors are taken offline or brought back, and memory gets a soft cap (`memory.high` on the systemd slices). Going above what WSL started with, and the hard memory limit, still need a restart. Needs a distro running systemd with cgroup v2.
+- **Live limits:** the tray menu has memory and processor sliders and the profile keys. A change is saved to `.wslconfig` for the next start and applied to the running WSL at once through Linux control groups: a processor-time quota (`cpu.max`) and a soft memory cap (`memory.high`) on the systemd slices. Going above what WSL started with, and the hard memory limit, still need a restart. Needs a distro running systemd with cgroup v2.
+- **Profiles and rules:** profiles are named limits. A rule names a program and says what happens to WSL when it starts: ask, apply a profile without a restart, shut WSL down, or nothing. Whatever a rule changes is put back when the program closes. The game list from the Ace WSL script is copied in as "ask" rules the first time.
 - **Installer:** `npx tauri build` writes a per-user NSIS installer to `src-tauri/target/release/bundle/nsis`. It is unsigned, so Windows SmartScreen warns.
 - **Options:** theme, tray icons, glitch, refresh rate, close-to-tray, shutdown confirmation, Ace WSL hooks.
 
-Not in this build: profiles and rules beyond the built-in game watch, per-distro `wsl.conf`, export/import/clone/move/resize, port forwarding, snapshots, USB devices, boot media, installer, updater, signing.
+Not in this build: per-distro `wsl.conf`, export/import/clone/move/resize, port forwarding, snapshots, USB devices, boot media, installer, updater, signing.
 
 ## Build and run
 

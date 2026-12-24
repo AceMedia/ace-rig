@@ -189,3 +189,62 @@ body.glitching .wordmark .g-m { animation: gl-m .9s steps(1) infinite; }
 .pop-limits .ace-cassette { margin: 6px 0 0; align-self: flex-start; }
 .pop-limits .live-note { margin: 4px 0 0; font-size: 13px; line-height: 1.35; min-height: 36px; }
 .pop { overflow-y: auto; }
+
+/* Editable rows on the Profiles and rules page. */
+.row-edit { display: flex; align-items: center; gap: 10px; padding: 5px 0; }
+.row-edit .cell { min-width: 0; }
+.row-edit .cell.end { flex: 0 0 104px; display: flex; justify-content: flex-end; }
+.row-edit .ace-control-well { width: 100%; }
+.row-edit.head { padding-bottom: 0; font-size: 9px; }
+
+/* ----- Title bar: compact, with live readouts ----- */
+.frame { grid-template-rows: 46px 1fr; }
+.titlebar { gap: 14px; }
+.titlebar .wordmark { height: 30px; }
+.titlebar .winbtns { zoom: .68; }
+.titlebar .state { font-size: 15px; font-weight: 650; color: var(--ink); gap: 9px; white-space: nowrap; }
+.dot { width: 9px; height: 9px; border-radius: 50%; }
+.dot.on { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 22%, transparent), 0 0 12px 2px color-mix(in srgb, var(--ok) 65%, transparent); animation: breathe 2.8s ease-in-out infinite; }
+.dot.busy { background: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent), 0 0 14px 3px color-mix(in srgb, var(--accent) 75%, transparent); animation: breathe .9s ease-in-out infinite; }
+@keyframes breathe { 50% { box-shadow: 0 0 0 5px color-mix(in srgb, currentColor 0%, transparent), 0 0 6px 0 color-mix(in srgb, var(--ok) 30%, transparent); opacity: .8; } }
+.tb-stats { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; }
+.chip { all: unset; display: grid; grid-template-columns: auto auto; column-gap: 7px; align-items: baseline; padding: 4px 9px 5px; background: var(--bg-2); border: 1px solid var(--hairline); cursor: pointer; font-size: 13px; white-space: nowrap; }
+.chip[hidden] { display: none; }
+.chip:hover { border-color: color-mix(in srgb, var(--accent) 50%, var(--hairline)); }
+.chip .pixel { font-size: 8px; color: var(--muted); }
+.chip b { font-variant-numeric: tabular-nums; font-weight: 650; }
+.chip .bar { grid-column: 1 / -1; height: 2px; margin-top: 3px; background: var(--below); position: relative; display: block; }
+.chip .bar > i { position: absolute; inset: 0 auto 0 0; background: var(--accent); transition: width .4s; }
+.chip.warn { display: block; color: var(--hot); border-color: color-mix(in srgb, var(--hot) 45%, var(--hairline)); font-weight: 650; }
+.chip.warn[hidden] { display: none; }
+@media (max-width: 980px) { .chip[data-chip="gpu"] { display: none; } }
+@media (prefers-reduced-motion: reduce) { .dot.on, .dot.busy { animation: none; } }
+
+/* ----- Options: pickers with previews ----- */
+.field.stack { display: block; }
+.field.stack > .tiles, .field.stack > .tray-preview { margin-top: 10px; }
+.tiles { display: flex; flex-wrap: wrap; gap: 8px; }
+.tile { all: unset; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; gap: 7px; min-width: 92px; padding: 10px 10px 8px; background: var(--below); border: 1px solid var(--hairline); cursor: pointer; font-size: 13px; color: var(--muted); }
+.tile:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--hairline)); color: var(--ink); }
+.tile[aria-checked="true"] { border-color: var(--accent); color: var(--ink); box-shadow: inset 0 -3px 0 var(--accent); background: color-mix(in srgb, var(--accent) 9%, var(--below)); }
+.tile input[type="color"] { width: 40px; height: 40px; padding: 0; border: 1px solid var(--k-outline); background: none; cursor: pointer; }
+.mark-prev { width: 40px; height: 40px; display: block; background-size: contain; background-repeat: no-repeat; background-position: center; -webkit-mask-size: contain; mask-size: contain; -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat; -webkit-mask-position: center; mask-position: center; image-rendering: pixelated; }
+.colour { width: 40px; height: 40px; display: block; border: 1px solid var(--k-outline); }
+.swatch { width: 76px; height: 46px; display: block; border: 1px solid var(--k-outline); position: relative; overflow: hidden; }
+.swatch::before { content: ""; position: absolute; inset: 0 0 auto 0; height: 11px; }
+.swatch::after { content: ""; position: absolute; left: 8px; bottom: 8px; width: 30px; height: 9px; background: #ff4fd8; }
+.theme-dark { background: #1a1b1e; } .theme-dark::before { background: #0f1012; }
+.theme-light { background: #f1f1f3; } .theme-light::before { background: #cfcfd6; } .theme-light::after { background: #d81fb0; }
+.theme-system { background: linear-gradient(115deg, #1a1b1e 50%, #f1f1f3 50%); } .theme-system::before { background: linear-gradient(115deg, #0f1012 50%, #cfcfd6 50%); }
+.tray-preview { display: inline-flex; align-items: center; gap: 12px; padding: 8px 16px; background: #0d0e10; border: 1px solid var(--k-outline); color: #e8e8ea; font-size: 12px; }
+.tray-preview .mark-prev { width: 24px; height: 24px; }
+.tray-preview.live .mark-prev { animation: mark-gl 7s steps(1) infinite; }
+@keyframes mark-gl { 0%, 91%, 100% { transform: none; filter: none; clip-path: none; } 92% { transform: translate(-3px, 0); filter: drop-shadow(3px 0 0 #00e5ff) drop-shadow(-2px 0 0 #ff2d6f); } 94% { transform: translate(2px, 1px); clip-path: inset(30% 0 35% 0); } 96% { transform: translate(-1px, 0); filter: drop-shadow(-3px 0 0 #00e5ff); } 98% { transform: translate(3px, 0); clip-path: inset(60% 0 8% 0); } }
+.mini-chart { width: 22px; height: 22px; display: block; background: linear-gradient(to top, #ff4fd8 0 38%, #5a5b63 38% 70%, transparent 70%) 0 0 / 5px 100%, linear-gradient(to top, #ff4fd8 0 55%, #5a5b63 55% 85%, transparent 85%) 6px 0 / 5px 100%, linear-gradient(to top, #ff4fd8 0 30%, #5a5b63 30% 60%, transparent 60%) 12px 0 / 5px 100%, linear-gradient(to top, #ff4fd8 0 62%, #5a5b63 62% 90%, transparent 90%) 18px 0 / 5px 100%; background-repeat: no-repeat; }
+.mini-chart.b { filter: hue-rotate(40deg); }
+@media (prefers-reduced-motion: reduce) { .tray-preview.live .mark-prev { animation: none; } }
+
+/* Preset keys in the tray menu: one shallow group as wide as the sliders. */
+.pop-limits .ace-cassette { align-self: stretch; --ace-cassette-depth: .15 !important; }
+.pop-limits .ace-cassette > .cassette-aperture { display: flex; width: 100%; }
+.pop-limits .ace-cassette > .cassette-aperture > .btn { flex: 1 1 0; min-width: 0; justify-content: center; }

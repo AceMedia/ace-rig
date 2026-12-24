@@ -34,6 +34,24 @@ impl Default for Preset {
     }
 }
 
+/// What to do with WSL when a named program starts.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct Rule {
+    /// Process name as Windows shows it, with or without `.exe`.
+    process: String,
+    /// "ask", "live" (apply a profile to the running WSL, no restart), "shutdown" or "none".
+    action: String,
+    /// The profile a "live" rule applies.
+    profile: String,
+    enabled: bool,
+}
+impl Default for Rule {
+    fn default() -> Self {
+        Rule { process: String::new(), action: "ask".into(), profile: String::new(), enabled: true }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Settings {
@@ -53,6 +71,9 @@ pub struct Settings {
     tray_tint: String,
     /// Ask what to do with WSL when a listed game starts.
     game_watch: bool,
+    rules: Vec<Rule>,
+    /// False until the game list from the Ace WSL script has been copied into the rules.
+    rules_imported: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -70,6 +91,8 @@ impl Default for Settings {
             tray_icon: "spliced".into(),
             tray_tint: String::new(),
             game_watch: true,
+            rules: Vec::new(),
+            rules_imported: false,
         }
     }
 }
@@ -97,6 +120,8 @@ pub struct Snapshot {
     limit_cpus: Option<u32>,
     config_pending: bool,
     active: bool,
+    /// True on the samples where the mark starts a glitch burst.
+    glitch: bool,
     distros: Vec<wsl::Distro>,
 }
 
@@ -127,6 +152,8 @@ struct Game {
     running: Option<String>,
     /// Raw `memory` and `processors` values from before a game changed them.
     saved: Option<(Option<String>, Option<String>)>,
+    /// Processors online and memory cap from before a rule changed the running WSL.
+    live_saved: Option<(Option<u32>, Option<u32>)>,
     note: Option<GameNote>,
 }
 
@@ -140,6 +167,10 @@ fn load_settings() -> Settings {
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default();
+    if !s.rules_imported {
+        s.rules = game::config_file().processes.into_iter().map(|process| Rule { process, ..Rule::default() }).collect();
+        s.rules_imported = true;
+    }
     if s.presets.is_empty() {
         let mut sys = System::new();
         sys.refresh_memory();
@@ -400,13 +431,9 @@ fn set_limits_live(state: State<AppState>, memory_gb: u32, processors: u32) -> R
         return Ok(LiveResult { running, message: format!("{saved} It could not be applied to the running WSL."), state: None });
     };
     let (cpus, cap) = live::clamp(memory_gb, processors, &vm);
-    // Processors belong to the one shared machine; the memory cap is set in each running distro.
-    let mut failed = wsl_root(None, &live::apply_script(cpus, cap, distros.is_empty())).is_err();
-    for d in &distros {
-        failed |= wsl_root(Some(d), &live::apply_script(cpus, cap, true)).is_err();
-    }
+    let failed = !apply_live(&distros, cpus, cap);
     let after = wsl_root(None, live::state_script()).ok().map(|t| live::parse_state(&t));
-    game::log(&data_dir(), &format!("live limits: asked {memory_gb} GB / {processors}, applied {cpus} threads, cap {cap:?}, failed {failed}"));
+    game::log(&data_dir(), &format!("live limits: asked {memory_gb} GB / {processors}, applied cpu cap {cpus:?}, memory cap {cap:?}, failed {failed}"));
     let message = if failed { format!("{saved} Part of it could not be applied to the running WSL.") } else { live::summary(memory_gb, processors, &vm, cpus, cap) };
     Ok(LiveResult { running, message, state: after })
 }
@@ -467,6 +494,19 @@ async fn game_choice(app: AppHandle, state: State<'_, AppState>, choice: String)
     }
     let dry = game::dry_run();
     game::log(&data_dir(), &format!("game {} started, choice: {choice}{}", note.game, if dry { " (dry run)" } else { "" }));
+    if choice == "live" {
+        if dry {
+            state.game.lock().unwrap().live_saved = Some((None, None));
+            return Ok(());
+        }
+        let (distros, low) = (running_distros(&state), note.low_gb);
+        let saved = tauri::async_runtime::spawn_blocking(move || temp_live(&distros, None, Some(low))).await.map_err(|e| e.to_string())?;
+        if saved.is_none() {
+            return Err("The running WSL could not be changed.".into());
+        }
+        state.game.lock().unwrap().live_saved = saved;
+        return Ok(());
+    }
     if choice != "shutdown" && choice != "lower" {
         return Ok(());
     }
@@ -491,22 +531,91 @@ async fn game_choice(app: AppHandle, state: State<'_, AppState>, choice: String)
 }
 
 /// Called from the sampler with the listed game that is running now, if any.
-fn game_watch(app: &AppHandle, st: &AppState, now: Option<String>, cfg: &game::GameConfig, wsl_running: bool, wsl_mem: u64, enabled: bool) {
+/// The enabled rules, plus a stand-in from `ACE_RIG_TEST_GAME` (action from `ACE_RIG_TEST_ACTION`).
+fn effective_rules(settings: &Settings) -> Vec<Rule> {
+    let mut rules: Vec<Rule> = settings.rules.iter().filter(|r| r.enabled && !r.process.trim().is_empty()).cloned().collect();
+    if let Ok(name) = std::env::var("ACE_RIG_TEST_GAME") {
+        if !name.trim().is_empty() {
+            let action = std::env::var("ACE_RIG_TEST_ACTION").unwrap_or_else(|_| "ask".into());
+            let profile = settings.presets.first().map(|p| p.name.clone()).unwrap_or_default();
+            rules.push(Rule { process: name.trim().into(), action, profile, enabled: true });
+        }
+    }
+    rules
+}
+
+fn running_distros(st: &AppState) -> Vec<String> {
+    st.snap.lock().unwrap().distros.iter().filter(|d| d.state.eq_ignore_ascii_case("running")).map(|d| d.name.clone()).collect()
+}
+
+/// Caps are set inside each running distro (the default one if none is listed).
+fn apply_live(distros: &[String], cpus: Option<u32>, cap: Option<u32>) -> bool {
+    let script = live::apply_script(cpus, cap);
+    if distros.is_empty() {
+        return wsl_root(None, &script).is_ok();
+    }
+    distros.iter().fold(true, |ok, d| wsl_root(Some(d), &script).is_ok() && ok)
+}
+
+/// Lowers the running WSL for a while. Returns what was in force before, to put back later.
+fn temp_live(distros: &[String], cpus: Option<u32>, memory_gb: Option<u32>) -> Option<(Option<u32>, Option<u32>)> {
+    let vm = wsl_root(None, live::state_script()).ok().map(|t| live::parse_state(&t)).filter(|s| s.vm_cpus > 0)?;
+    let (c, cap) = live::clamp(memory_gb.unwrap_or(vm.vm_mem_gb), cpus.unwrap_or(vm.vm_cpus), &vm);
+    // A choice that names only one of the two leaves the other as it is.
+    let c = if cpus.is_some() { c } else { vm.cpu_cap };
+    let cap = if memory_gb.is_some() { cap } else { vm.cap_gb };
+    apply_live(distros, c, cap).then_some((vm.cpu_cap, vm.cap_gb))
+}
+
+fn game_watch(app: &AppHandle, st: &AppState, now: Option<Rule>, cfg: &game::GameConfig, wsl_running: bool, wsl_mem: u64, enabled: bool) {
     let was = st.game.lock().unwrap().running.clone();
     match (was, now) {
-        (None, Some(game)) => {
+        (None, Some(rule)) => {
+            let game = rule.process.clone();
             st.game.lock().unwrap().running = Some(game.clone());
-            if enabled && cfg.prompt && wsl_running {
+            let dry = game::dry_run();
+            if enabled && wsl_running && rule.action == "live" {
+                let preset = st.settings.lock().unwrap().presets.iter().find(|p| p.name == rule.profile).cloned();
+                game::log(&data_dir(), &format!("rule {game}: apply profile {:?} live{}", rule.profile, if dry { " (dry run)" } else { "" }));
+                if let Some(p) = preset {
+                    if dry {
+                        st.game.lock().unwrap().live_saved = Some((None, None));
+                    } else {
+                        let (app, distros) = (app.clone(), running_distros(st));
+                        std::thread::spawn(move || {
+                            let saved = temp_live(&distros, Some(p.processors), Some(p.memory_gb));
+                            if let Some(st) = app.try_state::<AppState>() {
+                                st.game.lock().unwrap().live_saved = saved;
+                            }
+                        });
+                    }
+                }
+            } else if enabled && wsl_running && rule.action == "shutdown" {
+                game::log(&data_dir(), &format!("rule {game}: shut WSL down{}", if dry { " (dry run)" } else { "" }));
+                if !dry {
+                    let hooks = st.settings.lock().unwrap().run_hooks;
+                    mark_busy(app, 12);
+                    std::thread::spawn(move || { let _ = shutdown_blocking(hooks); });
+                }
+            } else if enabled && cfg.prompt && wsl_running && rule.action == "ask" {
                 let limit = raw_limits().0.unwrap_or_else(|| "the default".into());
                 show_game_popup(app, GameNote { kind: "ask".into(), game, used_gb: wsl_mem as f64 / 1_073_741_824.0, limit, low_gb: cfg.low_gb, wsl_running });
             }
         }
         (Some(game), None) => {
-            let saved = {
+            let (saved, live_saved) = {
                 let mut g = st.game.lock().unwrap();
                 g.running = None;
-                g.saved.take()
+                (g.saved.take(), g.live_saved.take())
             };
+            if let Some((cpus, cap)) = live_saved {
+                let dry = game::dry_run();
+                game::log(&data_dir(), &format!("{game} closed, running WSL put back{}", if dry { " (dry run)" } else { "" }));
+                if !dry && wsl_running {
+                    let distros = running_distros(st);
+                    std::thread::spawn(move || { apply_live(&distros, cpus, cap); });
+                }
+            }
             // An unanswered question no longer applies once the game has gone.
             if st.game.lock().unwrap().note.as_ref().map(|n| n.kind == "ask").unwrap_or(false) {
                 st.game.lock().unwrap().note = None;
@@ -701,6 +810,9 @@ fn sampler(app: AppHandle) {
     let mut frame: u32 = 0;
     let mut last_glyph: (bool, bool, u32) = (false, false, u32::MAX);
     let mut active = false;
+    // The mark glitches in short bursts: now and then while WSL runs, more often while it is busy.
+    let mut glitch_until = Instant::now();
+    let mut next_glitch = Instant::now() + Duration::from_secs(20);
     let mut running = false;
     let mut vm_cpu: Option<perf::VmCpu> = None;
     let gpu = perf::Gpu::new();
@@ -734,8 +846,10 @@ fn sampler(app: AppHandle) {
                 }
             }
             let game_cfg = game::config();
-            let game_now = game::find(sys.processes().values().filter_map(|p| p.name().to_str()), &game_cfg.processes);
-            game_watch(&app, &st, game_now, &game_cfg, running, wsl_mem, settings.game_watch);
+            let rules = effective_rules(&settings);
+            let names: Vec<String> = rules.iter().map(|r| r.process.clone()).collect();
+            let rule_now = game::find(sys.processes().values().filter_map(|p| p.name().to_str()), &names).and_then(|g| rules.iter().find(|r| r.process == g).cloned());
+            game_watch(&app, &st, rule_now, &game_cfg, running, wsl_mem, settings.game_watch);
             // The VM is a protected process: its CPU time comes from performance counters.
             if running {
                 if vm_cpu.is_none() {
@@ -785,6 +899,13 @@ fn sampler(app: AppHandle) {
             let wsl_cpu = (wsl_cpu / cores / 100.0).clamp(0.0, 1.0);
             let busy = *st.busy_until.lock().unwrap() > Instant::now();
             active = busy || state_changed_at.elapsed() < Duration::from_secs(4) || (running && wsl_cpu * 100.0 >= settings.glitch_cpu_percent);
+            let now = Instant::now();
+            let changed = busy || state_changed_at.elapsed() < Duration::from_secs(2);
+            let glitch_fire = settings.glitch && (changed || (running && now >= next_glitch));
+            if glitch_fire {
+                glitch_until = now + Duration::from_millis(1100);
+                next_glitch = now + Duration::from_secs(if active { 14 } else { 70 });
+            }
 
             let total = sys.total_memory().max(1);
             if cpu_hist.len() == HISTORY {
@@ -817,6 +938,7 @@ fn sampler(app: AppHandle) {
                 limit_cpus,
                 config_pending: pending,
                 active,
+                glitch: glitch_fire,
                 distros: distros.clone(),
             };
             *st.snap.lock().unwrap() = snap.clone();
@@ -844,7 +966,7 @@ fn sampler(app: AppHandle) {
             glyph_base = load_glyph(&glyph_key.0, &glyph_key.1);
             last_glyph = (false, false, u32::MAX);
         }
-        let glitching = active && settings.glitch;
+        let glitching = settings.glitch && Instant::now() < glitch_until;
         if glitching {
             frame = frame.wrapping_add(1);
         }
@@ -853,6 +975,10 @@ fn sampler(app: AppHandle) {
             last_glyph = want;
             if let Some(t) = app.tray_by_id("rig") {
                 let _ = t.set_icon(Some(icon(icons::glyph(&glyph_base, frame, glitching, running))));
+            }
+            // The taskbar and window icon carry the same mark, glitching with it.
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.set_icon(icon(icons::glyph(&glyph_base, frame, glitching, true)));
             }
         }
     }

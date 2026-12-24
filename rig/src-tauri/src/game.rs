@@ -36,17 +36,16 @@ pub fn parse_config(text: &str) -> GameConfig {
     cfg
 }
 
-/// `ACE_RIG_TEST_GAME` adds one process name, so the watch can be tried with a harmless program.
-pub fn config() -> GameConfig {
+/// The Ace WSL script's own settings: the prompt switch, the gaming memory, and the game list
+/// that Ace Rig copies into its rules the first time it runs.
+pub fn config_file() -> GameConfig {
     let base = std::env::var("LOCALAPPDATA").unwrap_or_default();
     let text = std::fs::read_to_string(PathBuf::from(base).join("AceWSL").join("config.json")).unwrap_or_default();
-    let mut cfg = parse_config(&text);
-    if let Ok(extra) = std::env::var("ACE_RIG_TEST_GAME") {
-        if !extra.trim().is_empty() {
-            cfg.processes.push(extra.trim().to_string());
-        }
-    }
-    cfg
+    parse_config(&text)
+}
+
+pub fn config() -> GameConfig {
+    config_file()
 }
 
 /// With `ACE_RIG_GAME_DRYRUN` set, choices are logged but WSL and its settings are left alone.
