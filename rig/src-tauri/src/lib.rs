@@ -8,6 +8,8 @@ mod hook;
 mod icons;
 mod live;
 mod perf;
+mod reg;
+mod startup;
 mod switches;
 mod taskbar;
 mod update;
@@ -1530,7 +1532,9 @@ pub fn run() {
             bar::taskbar_state,
             bar::taskbar_change,
             bar::taskbar_reset,
-            bar::open_task_manager
+            bar::open_task_manager,
+            startup::startup_list,
+            startup::startup_set
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
