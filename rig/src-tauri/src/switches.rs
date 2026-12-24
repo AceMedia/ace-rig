@@ -33,7 +33,8 @@ pub struct Board {
 const SWITCHES: &[(&str, &str, &str, &str)] = &[
     ("dark", "Dark mode", "Windows and apps use the dark theme.", "Appearance"),
     ("transparency", "Transparency effects", "See-through taskbar, Start and menus.", "Appearance"),
-    ("taskbar_autohide", "Hide the taskbar", "The taskbar slides away until the pointer reaches its edge.", "Appearance"),
+    ("taskbar_hide", "Hide the taskbar", "The taskbar goes away and returns when the pointer touches its screen edge. Works for a taskbar docked at the side. Off again when Ace Rig quits.", "Appearance"),
+    ("taskbar_autohide", "Windows auto-hide", "Windows' own taskbar auto-hide. Some Windows builds ignore it for a taskbar docked at the side.", "Appearance"),
     ("game_mode", "Game Mode", "Windows gives a running game priority and holds back updates.", "Power and performance"),
     ("keep_awake", "Keep awake", "Stops the PC and screen sleeping while Ace Rig runs. Off again when Ace Rig quits.", "Power and performance"),
 ];
@@ -76,6 +77,7 @@ pub fn open(id: &str) -> Result<(), String> {
 pub fn state(id: &str) -> bool {
     match id {
         "keep_awake" => KEEP_AWAKE.load(Ordering::SeqCst),
+        "taskbar_hide" => crate::taskbar::hidden(),
         _ => os::state(id),
     }
 }
