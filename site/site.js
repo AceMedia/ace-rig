@@ -252,7 +252,7 @@
       return face([P(a, B, z), P(A, B, z), P(A, B, t), P(a, B, t)], extra) + face([P(A, b, z), P(A, B, z), P(A, B, t), P(A, b, t)], extra) + face([P(a, b, t), P(A, b, t), P(A, B, t), P(a, B, t)], extra); };
     const mark = (pts, close = ' Z') => `<path class="ink" d="M${pts.join(' L')}${close}" stroke="var(--accent)" pathLength="1"/>`;
     const ring = (cx, r, z) => mark(Array.from({ length: 16 }, (_, i) => P(cx + r * Math.cos(i * Math.PI / 8), r * Math.sin(i * Math.PI / 8), z)));
-    const U = 46, OX = 68, OY = 44, S = (x, y) => [OX + (x - y) * U, OY + (x + y) * U / 2];
+    const U = 46, OX = 80, OY = 44, S = (x, y) => [OX + (x - y) * U, OY + (x + y) * U / 2];
     const line = pts => 'M' + pts.map(([x, y]) => S(x, y).map(v => +v.toFixed(1)).join(' ')).join(' L');
     const node = (x, y, role, inner) => { const [sx, sy] = S(x, y); return [x + y, `<g data-role="${role}" transform="translate(${sx.toFixed(1)} ${sy.toFixed(1)})">${inner}</g>`]; };
     const HUB = [9.5, 1.5], ins = [-1.5, .5, 2.5, 4.5], outs = [-6, -3, 0];
