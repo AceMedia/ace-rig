@@ -22,7 +22,7 @@ function confirmBox(title, body, okLabel = 'OK', danger = false) {
     const done = (v) => { close(); resolve(v); };
     const ok = key(okLabel, () => done(true), danger ? 'close' : '');
     const cancel = key('Cancel', () => done(false), 'btn-ghost');
-    const close = openBox(title, () => done(false), el('p', {}, body), el('div', { class: 'actions' }, cassette(cancel, ok)));
+    const close = openBox(title, () => done(false), ...[body].flat().map((p) => el('p', {}, p)), el('div', { class: 'actions' }, cassette(cancel, ok)));
     cancel.focus();
   });
 }
@@ -515,11 +515,43 @@ function taskbarPreview(edge, hide, c) {
     el('div', { class: 'bar-prev-win' }), el('div', { class: 'bar-prev-bar' }, el('div', { class: 'bar-prev-icons' }, Array.from({ length: 6 }, () => el('i')))));
 }
 
-async function restartExplorer() {
-  if (!(await confirmBox('Restart Windows Explorer?', 'The taskbar and the desktop go away for a few seconds. Open folder windows will close. Other programs stay open. Wait for any file copy or move to finish first.', 'Restart Explorer'))) return;
-  try { drawTaskbar(await invoke('taskbar_restart_explorer')); toast('Windows Explorer has restarted'); } catch (e) { toast(e, true); }
+async function signOut() {
+  if (!(await confirmBox('Sign out of Windows?', ['All your apps will close. Save your work first.', 'What waits on this page takes effect when you sign in again.'], 'Sign out', true))) return;
+  invoke('taskbar_sign_out').catch((e) => toast(e, true));
 }
 
+// Asks before the part inside Explorer is turned on, unless that was settled before. Adds what
+// was agreed to the change, or says no.
+async function agreeToHook(s, change) {
+  const tripped = s.status.state === 'tripped';
+  change.hook = true;
+  if (s.allowed && !s.off_file && !tripped) return true;
+  const body = [
+    tripped && 'The guard turned this off earlier. ' + s.status.reason,
+    'Windows does not let programs change the size, shape or alignment of its taskbar from outside. So Ace Rig loads a small part into Windows Explorer, the program that draws the taskbar.',
+    'A fault in it could restart the taskbar. If that happens, a guard turns this off and keeps it off until you turn it on again.',
+    'You can turn it off on this page at any time. Going back from a size of your own or the dock may need you to sign out of Windows and in again.',
+    s.off_file && `The emergency switch is set: the file ${s.off_file} keeps this part out, also while Ace Rig is closed. Turning it on removes that file.`,
+  ].filter(Boolean);
+  if (!(await confirmBox('Let Ace Rig work inside Explorer?', body, 'Turn it on'))) return false;
+  change.allow = true;
+  change.clear_off = !!s.off_file;
+  return true;
+}
+
+// A look or shape was chosen. It needs the part inside Explorer, and a taskbar that does not hide.
+async function chooseLook(s, change) {
+  change = { ...change };
+  if (s.hide) {
+    const body = ['The taskbar cannot hide and have its own look at the same time. Windows Explorer would keep bringing it back.',
+      s.stays ? 'With hiding off, the new look shows the next time you sign in to Windows.' : 'With hiding off, the new look shows at once.',
+      s.used ? 'Hiding already waits until you next sign in, because the taskbar has had a size from Ace Rig.' : 'If you turn hiding on again after that, it waits until you have signed out of Windows and in again.'];
+    if (!(await confirmBox('Turn hiding off?', body, 'Turn hiding off'))) return;
+    change.hide = false;
+  }
+  if (s.status.state !== 'on' && !(await agreeToHook(s, change))) return;
+  taskbarSend.send(change);
+}
 function drawTaskbar(s) {
   const body = $('#taskbar-body');
   // While a change is on its way, its reply is the state to show.
@@ -547,26 +579,36 @@ function drawTaskbar(s) {
     return field(label, help, el('div', { class: 'slide' }, out, input));
   };
   const time = (none) => (v) => (!v ? none : v < 1000 ? v + ' ms' : (v / 1000).toFixed(2).replace(/\.?0+$/, '') + ' s');
-  const st = s.status.state, turnOn = () => taskbarSend.send({ hook: true });
+  const st = s.status.state;
+  const turnOn = async () => { const c = {}, yes = await agreeToHook(s, c); if (yes) taskbarSend.send(c); return yes; };
   const pill = el('span', { class: 'pill ' + ({ on: 'on', tripped: 'bad' }[st] || '') }, st.toUpperCase());
   const note = st === 'tripped' ? el('div', { class: 'banner bad', role: 'status' }, el('span', {}, 'The guard turned this off. ' + s.status.reason + ' It stays off until you turn it on again.'), key('Turn it on again', turnOn))
     : st === 'unsupported' ? el('div', { class: 'banner', role: 'status' }, el('span', {}, 'This cannot be used on this PC. ' + s.status.reason + ' Position and hiding still work.'))
+      : st === 'off' && s.off_file ? el('div', { class: 'banner', role: 'status' }, el('span', {}, `The emergency switch is set: the file ${s.off_file} keeps this off. You can remove it by turning this on.`))
       : st === 'off' && s.error ? el('div', { class: 'banner bad', role: 'status' }, el('span', {}, 'It could not be started. ' + s.error))
         : on && s.error ? el('div', { class: 'banner bad', role: 'status' }, el('span', {}, s.error)) : null;
   const master = el('input', { type: 'checkbox', 'data-ace': 'switch', role: 'switch', 'aria-label': 'Change the taskbar from inside Explorer', 'data-k': 'hook', disabled: st === 'unsupported' });
-  // Also while it only waits for Explorer to restart.
-  master.checked = on || !!(s.waiting && s.wanted && st === 'off'); master.onchange = () => taskbarSend.send({ hook: master.checked });
+  // Also while it only waits for the next sign-in.
+  const inUse = on || !!(s.waiting && s.wanted && st === 'off');
+  master.checked = inUse;
+  master.onchange = async () => { if (!master.checked) taskbarSend.send({ hook: false }); else if (!(await turnOn())) master.checked = false; };
+  // Without the part inside Explorer the taskbar has Windows' own look, whatever is saved.
+  const shown = inUse ? s.preset : 'windows', shape = inUse ? look.shape : 'bar', here = 'at-' + s.edge;
   const mini = (cls, style) => el('span', { class: 'swatch bar-swatch ' + cls, style }, el('i'));
   // A taskbar that hides keeps Windows' own size and look.
   const off = !on, shapeless = off || s.hide;
-  const later = s.waiting ? el('div', { class: 'banner', role: 'status' }, el('span', {}, s.waiting), key('Restart Windows Explorer', restartExplorer)) : null;
+  const later = s.waiting ? el('div', { class: 'banner', role: 'status' }, el('span', {}, s.waiting), key('Sign out of Windows', signOut)) : null;
 
   const scroll = page.scrollTop;
   redrawKeeping(body, () => body.replaceChildren(
     prev, ...(later ? [later] : []),
-    el('h2', { class: 'group' }, 'Position and hiding'),
+    el('h2', { class: 'group' }, 'Position and look'),
     el('div', { class: 'card' },
       pickTiles('edge', 'Position', 'Moves the taskbar at once.', EDGES.map(([v, t]) => [v, t, mini('at-' + v)]), s.edge, (v) => taskbarSend.send({ edge: v })),
+      pickTiles('preset', 'Ready-made look', 'Sets size, alignment and look together, on whichever edge the taskbar is. Slim keeps your alignment. Change anything further down to make it your own.', [
+        ['windows', 'Windows', mini(here)], ['dock', 'Mac-style dock', mini(here + ' dock')], ['slim', 'Slim', mini(here + ' slim')]], shown, (v) => { if (v !== shown) chooseLook(s, { preset: v }); }, st === 'unsupported')),
+    el('h2', { class: 'group' }, 'Hiding'),
+    el('div', { class: 'card' },
       toggle('hide', 'Hide the taskbar', 'The taskbar goes off the screen, so windows maximise into all of it. Touch the edge with the pointer to bring the taskbar back over them. It returns when Ace Rig quits and hides again when Ace Rig starts. While this is on, the taskbar keeps Windows\' own size and look, because Explorer would bring a changed one back into view. Your size and look are kept for when you turn this off.', s.hide, (v) => taskbarSend.send({ hide: v })),
       slider('reveal', 'Wait before showing', 'How long the pointer rests on the edge before a hidden taskbar comes back.', 0, 2000, 10, s.reveal_ms, time('At once'), (v) => ({ reveal_ms: v })),
       slider('linger', 'Stay for', 'How long the taskbar stays after the pointer leaves it.', 0, 5000, 50, s.linger_ms, time('Leave at once'), (v) => ({ linger_ms: v })),
@@ -574,26 +616,24 @@ function drawTaskbar(s) {
     el('h2', { class: 'group' }, 'Inside Explorer'),
     el('div', { class: 'card' },
       el('div', { class: 'field' },
-        el('div', {}, el('div', { class: 'name' }, 'Change the taskbar from inside Explorer ', pill), el('div', { class: 'help' }, 'Size, alignment and the dock look need this. Windows does not allow them from outside, so Ace Rig loads a small library into Explorer, the program that draws the taskbar. A fault there could restart the taskbar. If that happens, a guard turns this off.')),
+        el('div', {}, el('div', { class: 'name' }, 'Change the taskbar from inside Explorer ', pill), el('div', { class: 'help' }, 'Size, alignment and the dock look need this. Windows does not allow them from outside, so Ace Rig loads a small part into Explorer, the program that draws the taskbar. It asks you first.')),
         el('label', {}, master)),
       note),
-    el('h2', { class: 'group' }, 'Size, alignment and look'),
+    el('h2', { class: 'group' }, 'Size, alignment and shape'),
     el('div', { class: 'card' + (off ? ' waiting' : '') },
       off ? el('p', { class: 'muted needs' }, 'These work once "Change the taskbar from inside Explorer" is on.')
-        : s.hide ? el('p', { class: 'muted needs' }, 'Size, shape and look are set aside while the taskbar hides, because the two cannot work together. They come back when you turn off "Hide the taskbar".') : null,
-      pickTiles('preset', 'Ready-made look', 'Sets size, alignment and look together. Slim keeps your alignment. Change anything below to make it your own.', [
-        ['windows', 'Windows', mini('at-bottom')], ['dock', 'Mac-style dock', mini('at-bottom dock')], ['slim', 'Slim', mini('at-bottom slim')]], s.preset, (v) => taskbarSend.send({ preset: v }), shapeless),
+        : s.hide ? el('p', { class: 'muted needs' }, 'Size, shape and look are set aside while the taskbar hides, because the two cannot work together. They come back when you turn off "Hide the taskbar", and choosing a dock offers to do that.') : null,
       slider('size', side ? 'Width' : 'Height', `In pixels at 100% scaling. All the way down keeps Windows' own size. The sides and the top or bottom each remember theirs.`, 31, 400, 1, c.thickness || 31, (v) => (v < 32 ? 'Windows\' own' : v + ' px'), (v) => { c.thickness = v < 32 ? 0 : v; return { thickness: c.thickness }; }, shapeless),
       toggle('drag', 'Drag the edge to resize', 'Drag the taskbar\'s inner edge to make it larger or smaller.', c.drag_resize, (v) => taskbarSend.send({ drag_resize: v }), shapeless),
       toggle('context', 'Ace Rig menu on right-click', 'A right-click on an empty part of the taskbar opens Ace Rig\'s menu. Task Manager and the Windows taskbar settings are in it too.', c.context_menu, (v) => taskbarSend.send({ context_menu: v }), off),
       pickTiles('align', 'Alignment', `Where the icons sit ${side ? 'down' : 'along'} the taskbar. The first choice keeps Windows' own alignment.`, alignNames(s.edge).map(([v, t]) => [v, t, mini(`at-${s.edge} align-${v}`)]), c.align, (v) => taskbarSend.send({ align: v }), off),
-      pickTiles('shape', 'Shape', 'A bar fills the edge. A dock floats clear of it, only as long as its icons need.', [['bar', 'Bar', mini('at-' + s.edge)], ['dock', 'Dock', mini(`at-${s.edge} dock`)]], look.shape, (v) => taskbarSend.send({ shape: v }), shapeless),
-      look.shape === 'dock' ? [
+      pickTiles('shape', 'Shape', 'A bar fills the edge. A dock floats clear of it, only as long as its icons need.', [['bar', 'Bar', mini(here)], ['dock', 'Dock', mini(here + ' dock')]], shape, (v) => { if (v !== shape) chooseLook(s, { shape: v }); }, st === 'unsupported'),
+      shape === 'dock' ? [
         slider('gap', 'Gap', 'The space between the dock and the screen edge.', 0, 40, 1, look.gap, (v) => v + ' px', (v) => { look.gap = v; return { gap: v }; }, shapeless),
         slider('radius', 'Corner radius', 'How round the dock\'s corners are.', 0, 40, 1, look.radius, (v) => v + ' px', (v) => { look.radius = v; return { radius: v }; }, shapeless)] : null,
-      slider('magnify', 'Icon growth', 'How large an icon grows under the pointer.', 100, 200, 5, look.magnify, (v) => (v === 100 ? 'Off' : v + '%'), (v) => { look.magnify = v; return { magnify: v }; }, shapeless),
-      toggle('own-bg', 'Windows\' own background', 'Off: choose how strong the background is.', look.opacity == null, (v) => taskbarSend.send({ opacity: v ? null : 80 }), shapeless),
-      look.opacity == null ? null : slider('opacity', 'Background strength', '0% is clear, 100% is solid.', 0, 100, 5, look.opacity, (v) => v + '%', (v) => { look.opacity = v; return { opacity: v }; }, shapeless))));
+      slider('magnify', 'Icon growth (experimental)', 'How large an icon grows under the pointer. Not tried on a real taskbar yet.', 100, 200, 5, look.magnify, (v) => (v === 100 ? 'Off' : v + '%'), (v) => { look.magnify = v; return { magnify: v }; }, shapeless),
+      toggle('own-bg', 'Windows\' own background', 'Off: choose how strong the background is. That is experimental, and not tried on a real taskbar yet.', look.opacity == null, (v) => taskbarSend.send({ opacity: v ? null : 80 }), shapeless),
+      look.opacity == null ? null : slider('opacity', 'Background strength (experimental)', '0% is clear, 100% is solid.', 0, 100, 5, look.opacity, (v) => v + '%', (v) => { look.opacity = v; return { opacity: v }; }, shapeless))));
   preview();
   page.scrollTop = scroll;
 }

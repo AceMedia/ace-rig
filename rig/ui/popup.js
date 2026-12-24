@@ -16,7 +16,9 @@ let board = null;
 // The taskbar as the core last described it, and whether its menu was opened from the tray menu.
 let bar = null;
 let fromMenu = false;
-const barSend = taskbarSender((s) => { bar = s; built = ''; build(); });
+// The shape that was chosen while the taskbar hides, until the question about that is answered.
+let shapeAsked = null;
+const barSend = taskbarSender((s) => { bar = s; shapeAsked = null; built = ''; build(); });
 async function loadBar() { try { bar = await invoke('taskbar_state'); } catch (e) { toast(e, true); } built = ''; build(); }
 async function openTaskbar() { fromMenu = true; mode = 'taskbar'; built = ''; await loadBar(); focusBar(); }
 function closeTaskbar() { mode = 'menu'; built = ''; build(); loadBoard().then(() => $('[data-k="open-taskbar"]', pop)?.focus()); }
@@ -26,7 +28,8 @@ const focusBar = () => ($('.pop-bar [aria-pressed="true"]', pop) || $('.menu but
 function buildTaskbar() {
   const s = bar;
   if (!s) { pop.replaceChildren(el('p', { class: 'muted' }, 'Reading the taskbar...')); return; }
-  const sig = 'taskbar' + fromMenu + JSON.stringify(s);
+  if (!s.hide) shapeAsked = null;
+  const sig = 'taskbar' + fromMenu + shapeAsked + JSON.stringify(s);
   if (built === sig) return;
   built = sig;
   const on = s.status.state === 'on', c = s.config;
@@ -44,7 +47,10 @@ function buildTaskbar() {
   };
   const hide = el('input', { type: 'checkbox', 'data-ace': 'switch', role: 'switch', 'aria-label': 'Hide the taskbar', 'data-k': 'hide' });
   hide.checked = s.hide; hide.onchange = () => barSend.send({ hide: hide.checked });
-  const why = s.waiting ? s.waiting + ' The Taskbar page has a button for that.' : { off: 'Size, alignment and shape are off. Turn them on from the Taskbar page.', tripped: 'Size, alignment and shape were turned off by the guard. See the Taskbar page.', unsupported: 'Size, alignment and shape cannot be used on this PC.' }[s.status.state] || (s.hide ? 'Size and shape are set aside while the taskbar hides, because the two cannot work together.' : null);
+  const why = s.waiting ? s.waiting : { off: 'Size, alignment and shape are off. Turn them on from the Taskbar page.', tripped: 'Size, alignment and shape were turned off by the guard. See the Taskbar page.', unsupported: 'Size, alignment and shape cannot be used on this PC.' }[s.status.state] || (s.hide ? 'Size and shape are set aside while the taskbar hides, because the two cannot work together.' : null);
+  const ask = (v) => { shapeAsked = v; build(); if (v) $('[data-k="hide-off"]', pop)?.focus(); };
+  const yes = key('Turn hiding off', () => barSend.send({ hide: false, shape: shapeAsked }));
+  yes.dataset.k = 'hide-off';
   const open = (id) => invoke('open_settings', { id }).then(() => invoke('hide_popup')).catch((e) => toast(e, true));
   redrawKeeping(pop, () => pop.replaceChildren(
     el('header', {}, el('span', { class: 'pixel' }, 'Taskbar'), fromMenu ? el('button', { type: 'button', class: 'settings-link', 'data-k': 'back', onclick: closeTaskbar }, 'Back') : null),
@@ -52,9 +58,10 @@ function buildTaskbar() {
       row('edge', 'Position', EDGES, s.edge, (v) => barSend.send({ edge: v })),
       el('label', { class: 'bar-hide' }, el('span', {}, 'Hide the taskbar'), hide),
       row('align', 'Alignment', alignNames(s.edge), c.align, (v) => barSend.send({ align: v }), !on),
-      row('shape', 'Shape', SHAPES, c.look.shape, (v) => barSend.send({ shape: v }), !on || s.hide),
+      row('shape', 'Shape', SHAPES, c.look.shape, (v) => { if (!s.hide) barSend.send({ shape: v }); else if (v !== c.look.shape) ask(v); }, !on),
       row('size', 'Size', sizeNames(s.edge), c.thickness, (v) => barSend.send({ thickness: v }), !on || s.hide),
-      why ? el('p', { class: 'muted bar-why' }, why) : null),
+      shapeAsked ? el('div', {}, el('p', { class: 'bar-why', role: 'status' }, 'The taskbar cannot hide and be a dock at the same time. If you turn hiding on again later, it waits until you have signed out of Windows and in again.'), cassette(key('Keep hiding', () => ask(null), 'btn-ghost'), yes))
+        : why ? el('p', { class: 'muted bar-why' }, why) : null),
     el('div', { class: 'menu' },
       el('hr'),
       item('Task Manager', () => invoke('open_task_manager').then(() => invoke('hide_popup')).catch((e) => toast(e, true))),

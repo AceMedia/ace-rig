@@ -4,7 +4,7 @@
 //! deliver one message. The library then holds itself in and the hook is removed.
 
 use crate::geom::Rect;
-use crate::guard::{Guard, Mark};
+use crate::guard::{self, Guard, Mark};
 use crate::proto::{self, wide, Block, Config, Handle, Messages, Setup};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::*};
@@ -19,19 +19,22 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 /// The name of the library's hook procedure.
 pub const EXPORT: &str = "ace_taskbar_hook";
-/// The owner's agreement to touch the real taskbar, as a file in the state folder.
-pub const LIVE_FILE: &str = "ALLOW-LIVE";
+/// The only program that may touch the real taskbar. Tests and the stand-in have other names.
+const PROGRAM: &str = "ace-rig.exe";
 
 /// Why it cannot be loaded into an Explorer that it could not leave.
-pub const STAYS: &str = "The taskbar part from before is still in Windows Explorer. It works again after Windows Explorer has restarted.";
+pub const STAYS: &str = "The taskbar part from before is still in Windows Explorer. It works again the next time you sign in to Windows.";
 
-/// Proof that the owner agreed to use the real taskbar. There is no other way to get one.
+/// Says that the user agreed to use the real taskbar. There is no other way to load into it.
 #[derive(Clone)]
 pub struct LiveConsent(());
 
 impl LiveConsent {
-    pub fn from_file(dir: &Path) -> Option<Self> {
-        ["", ".txt"].iter().any(|e| dir.join(format!("{LIVE_FILE}{e}")).exists()).then_some(LiveConsent(()))
+    /// To be called only with the user's saved yes. Any program but Ace Rig itself, such as
+    /// every test, gets none.
+    pub fn given() -> Option<Self> {
+        let own = std::env::current_exe().ok()?;
+        own.file_name()?.eq_ignore_ascii_case(PROGRAM).then_some(LiveConsent(()))
     }
 }
 
@@ -136,32 +139,41 @@ fn find(target: &Target) -> Result<(HWND, u32, u32, String), Refusal> {
             };
             Ok((w, *pid, owner_of(w).1, class.clone()))
         }
-        Target::Live(_) => {
-            let all = windows_of_class(std::ptr::null_mut(), proto::LIVE_CLASS);
-            let [w] = all[..] else {
-                return no("There is not exactly one Windows taskbar.");
-            };
-            let (pid, tid) = owner_of(w);
-            if !image_of(pid).is_some_and(|p| p.eq_ignore_ascii_case(&explorer())) {
-                return no("The taskbar does not belong to Windows Explorer.");
-            }
-            for child in ["Windows.UI.Composition.DesktopWindowContentBridge", "Start", "TrayNotifyWnd", "ReBarWindow32"] {
-                let found = windows_of_class(w, child);
-                if found.len() != 1 || owner_of(found[0]) != (pid, tid) {
-                    return Err(Refusal::Unsupported(format!("This version of Windows builds its taskbar another way ({child}).")));
-                }
-            }
-            Ok((w, pid, tid, proto::LIVE_CLASS.into()))
-        }
+        Target::Live(_) => find_live(),
     }
 }
 
-/// Whether the target looks like something the library can work on. Changes nothing.
-pub fn check(target: &Target) -> Result<(), Refusal> {
-    process(target).map(|_| ())
+/// The real taskbar. What may only be a matter of waiting is not called unsupported.
+fn find_live() -> Result<(HWND, u32, u32, String), Refusal> {
+    let no = |s: &str| Err(Refusal::Unsupported(s.to_string()));
+    let all = windows_of_class(std::ptr::null_mut(), proto::LIVE_CLASS);
+    let w = match all[..] {
+        [w] => w,
+        [] => return Err(Refusal::Failed("Windows shows no taskbar just now.".into())),
+        _ => return no("There is more than one Windows taskbar on the main screen."),
+    };
+    let (pid, tid) = owner_of(w);
+    if !image_of(pid).is_some_and(|p| p.eq_ignore_ascii_case(&explorer())) {
+        return no("The taskbar does not belong to Windows Explorer.");
+    }
+    for child in ["Windows.UI.Composition.DesktopWindowContentBridge", "Start", "TrayNotifyWnd", "ReBarWindow32"] {
+        let found = windows_of_class(w, child);
+        if found.len() != 1 || owner_of(found[0]) != (pid, tid) {
+            if guard::age(pid).is_none_or(|a| a < Duration::from_secs(30)) {
+                return Err(Refusal::Failed("Windows is still building its taskbar.".into()));
+            }
+            return Err(Refusal::Unsupported(format!("This version of Windows builds its taskbar another way ({child}).")));
+        }
+    }
+    Ok((w, pid, tid, proto::LIVE_CLASS.into()))
 }
 
-/// The same, and says which process the taskbar is in.
+/// Whether the library could work on the real taskbar, consent or not. Looks only.
+pub fn check_live() -> Result<(), Refusal> {
+    find_live().map(|_| ())
+}
+
+/// Which process the target's taskbar is in, or why it cannot be worked on. Changes nothing.
 pub fn process(target: &Target) -> Result<u32, Refusal> {
     find(target).map(|f| f.1)
 }
@@ -270,7 +282,7 @@ impl Drop for Library {
 }
 
 /// Windows is signing out or shutting down, so Explorer closes too.
-pub fn shutting_down() -> bool {
+fn shutting_down() -> bool {
     unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 }
 }
 

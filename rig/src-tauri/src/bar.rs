@@ -6,7 +6,7 @@ use crate::taskbar::{self, BarInfo, Edge, HideOptions, Rect};
 use crate::{data_dir, game, show_popup, store_settings, AppState};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Mutex, MutexGuard, TryLockError};
+use std::sync::{mpsc, Mutex, TryLockError};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition};
 
@@ -22,6 +22,8 @@ pub struct Bar {
     pub slide_ms: u32,
     /// The user wants the part inside Explorer on. Cleared when the crash guard trips.
     pub hook: bool,
+    /// The user was told what that part does and said yes. Without it nothing is loaded.
+    pub allowed: bool,
     /// Why the crash guard last turned it off, until the user turns it on again.
     pub trip: Option<String>,
     /// Where the taskbar was before Ace Rig first moved it.
@@ -45,6 +47,7 @@ impl Default for Bar {
             linger_ms: hide.linger_ms,
             slide_ms: hide.slide_ms,
             hook: false,
+            allowed: false,
             trip: None,
             edge_before: None,
             size_side: hook.thickness,
@@ -83,6 +86,8 @@ fn is_side(edge: Edge) -> bool {
 
 impl Bar {
     fn clean(mut self) -> Self {
+        // Saved by a version that did not ask yet.
+        self.hook &= self.allowed;
         self.reveal_ms = self.reveal_ms.min(2000);
         self.linger_ms = self.linger_ms.min(5000);
         self.slide_ms = self.slide_ms.min(600);
@@ -131,8 +136,18 @@ impl Bar {
         if self.hide && c.hide != Some(false) && c.shapes() {
             return Err(NOT_WHILE_HIDING.into());
         }
+        if c.hook == Some(true) && !(self.allowed || c.allow) {
+            return Err(NOT_ASKED.into());
+        }
+        self.allowed |= c.allow;
         if let Some(id) = &c.preset {
             let (size, align, look) = preset(id).ok_or_else(|| format!("unknown look: {id}"))?;
+            // A dock is one on every edge, and Windows' own look too. A size already chosen for
+            // the other way round stays for a dock.
+            let other = if is_side(edge) { Edge::Bottom } else { Edge::Left };
+            if id == "windows" || (id == "dock" && self.size(other) == 0) {
+                self.set_size(other, size);
+            }
             self.set_size(edge, size);
             self.align = align.unwrap_or(self.align);
             self.look = look;
@@ -185,12 +200,13 @@ impl Bar {
 }
 
 const NOT_WHILE_HIDING: &str = "The taskbar cannot hide and have its own size or look at the same time: Windows Explorer would keep bringing it back. Turn off \"Hide the taskbar\" first.";
-const HIDES_LATER: &str = "The taskbar will hide after Windows Explorer restarts. Until then Explorer would keep bringing back the size the taskbar had before.";
-const WORKS_LATER: &str = "Size, alignment and shape will work after Windows Explorer restarts. The part that Ace Rig loaded earlier is still in it, and keeps the taskbar at Windows' own size.";
-const STILL_IN: &str = "This is off, but the part that Ace Rig loaded stays in Windows Explorer until Explorer restarts. It only keeps the taskbar at Windows' own size.";
-const SIZE_BACK: &str = "The taskbar is back at Windows' own size. If it does not look right, it will after Windows Explorer restarts.";
+const NOT_ASKED: &str = "Turn on \"Change the taskbar from inside Explorer\" on the Taskbar page. It tells you first what that does.";
+const HIDES_LATER: &str = "The taskbar will hide the next time you sign in to Windows. Until then Windows Explorer would keep bringing back the size the taskbar had before.";
+const WORKS_LATER: &str = "Size, alignment and shape will work the next time you sign in to Windows. The part that Ace Rig loaded earlier is still in Windows Explorer, and keeps the taskbar at Windows' own size.";
+const STILL_IN: &str = "This is off, but the part that Ace Rig loaded stays in Windows Explorer until you sign out. It only keeps the taskbar at Windows' own size.";
+const SIZE_BACK: &str = "The taskbar is back at Windows' own size. If it does not look right, it will the next time you sign in to Windows.";
 
-/// What is waiting for Explorer to restart, if anything. `used` and `stays` as in `hook`.
+/// What is waiting for the next Explorer, if anything. `used` and `stays` as in `hook`.
 fn waiting(bar: &Bar, edge: Edge, used: bool, stays: bool) -> Option<&'static str> {
     let c = bar.config(edge);
     match () {
@@ -205,11 +221,12 @@ fn waiting(bar: &Bar, edge: Edge, used: bool, stays: bool) -> Option<&'static st
 /// The ready-made looks: size, alignment and look together.
 const PRESETS: [&str; 3] = ["windows", "dock", "slim"];
 
-/// Size, alignment (None leaves it as it is) and look.
+/// Size, alignment (None leaves it as it is) and look. The dock leaves icon growth and the
+/// background alone until both have been seen to work on a real taskbar.
 fn preset(id: &str) -> Option<(u32, Option<Align>, Look)> {
     match id {
         "windows" => Some((0, Some(Align::Windows), Look::default())),
-        "dock" => Some((64, Some(Align::Center), Look { shape: Shape::Dock, gap: 8, radius: 18, magnify: 150, opacity: Some(60) })),
+        "dock" => Some((64, Some(Align::Center), Look { shape: Shape::Dock, gap: 8, radius: 18, ..Look::default() })),
         "slim" => Some((36, None, Look::default())),
         _ => None,
     }
@@ -230,6 +247,10 @@ pub struct Change {
     linger_ms: Option<i64>,
     slide_ms: Option<i64>,
     hook: Option<bool>,
+    /// The user has just said yes to what `hook` does.
+    allow: bool,
+    /// The user was told about the kill switch file and wants it gone.
+    clear_off: bool,
     preset: Option<String>,
     thickness: Option<i64>,
     align: Option<Align>,
@@ -265,11 +286,18 @@ pub struct BarState {
     slide_ms: u32,
     /// The user asked for the part inside Explorer, whether or not it is running.
     wanted: bool,
+    /// Whether the user has agreed to it.
+    allowed: bool,
+    /// The kill switch file, if there is one.
+    off_file: Option<String>,
     status: HookStatus,
     /// Why it is not running although it was asked for.
     error: Option<String>,
-    /// What takes effect only after Explorer restarts, in words for the user.
+    /// What takes effect only at the next sign-in, in words for the user.
     waiting: Option<&'static str>,
+    /// As in `hook`: this Explorer has had a size of ours, or cannot take a new one.
+    used: bool,
+    stays: bool,
     preset: Option<&'static str>,
     config: HookConfig,
 }
@@ -282,8 +310,7 @@ static APPLIED: Mutex<Option<HookConfig>> = Mutex::new(None);
 static SEEN: Mutex<Option<Edge>> = Mutex::new(None);
 /// One change to Explorer at a time.
 static APPLYING: Mutex<()> = Mutex::new(());
-/// Explorer is being restarted, and there may be no taskbar until that is done.
-static RESTARTING: AtomicBool = AtomicBool::new(false);
+
 /// Ace Rig is on its way out: nothing may load the library again.
 static QUITTING: AtomicBool = AtomicBool::new(false);
 /// A library that is not at work was in Explorer when last looked at.
@@ -311,6 +338,7 @@ fn update(app: &AppHandle, f: impl FnOnce(&mut Bar) -> Result<(), String>) -> Re
     let mut next = settings.clone();
     f(&mut next.taskbar)?;
     store_settings(&next)?;
+    hook::allow(next.taskbar.allowed);
     *settings = next;
     Ok(settings.taskbar.clone())
 }
@@ -327,7 +355,7 @@ fn state(app: &AppHandle) -> BarState {
     let bar = saved(app);
     let edge = edge_now().unwrap_or(Edge::Bottom);
     let config = bar.config(edge);
-    let stays = hook::stays();
+    let (used, stays) = (hook::used(), hook::stays());
     BarState {
         edge,
         hide: bar.hide,
@@ -335,10 +363,14 @@ fn state(app: &AppHandle) -> BarState {
         linger_ms: bar.linger_ms,
         slide_ms: bar.slide_ms,
         wanted: bar.hook,
+        allowed: bar.allowed,
+        off_file: hook::off_file().map(|f| f.display().to_string()),
         status: shown_status(hook::status(), &bar),
         // While a library stays in, `waiting` says why another cannot be loaded.
         error: ERROR.lock().unwrap().clone().or_else(hook::shortfall).filter(|_| !stays),
-        waiting: waiting(&bar, edge, hook::used(), stays),
+        waiting: waiting(&bar, edge, used, stays),
+        used,
+        stays,
         preset: preset_of(&config),
         config,
     }
@@ -359,6 +391,9 @@ fn announce_soon(app: &AppHandle) {
         if let Some((x, y)) = at.filter(|_| popup_open(&app) && !crate::game_popup_open(&app)) {
             dock_popup(&app, PhysicalPosition::new(x, y));
         }
+        // It was given the size for its new edge in advance. If it has not moved, that is wrong.
+        std::thread::sleep(Duration::from_secs(3));
+        fit(&app);
     });
 }
 
@@ -479,6 +514,16 @@ fn load_at_start(app: &AppHandle) {
     announce(app);
 }
 
+/// Gives the taskbar what is saved for the edge it is on, if it has something else. A move made
+/// from Ace Rig has already been given its size.
+fn fit(app: &AppHandle) {
+    let bar = saved(app);
+    let config = bar.config(edge_now().unwrap_or(Edge::Bottom));
+    if bar.hook && APPLIED.lock().unwrap().as_ref().is_some_and(|a| *a != config) {
+        let _ = apply_hook(app, false, None);
+    }
+}
+
 /// Called now and then. When the taskbar was moved, perhaps in Windows Settings, the size saved
 /// for its new edge applies.
 pub fn check_edge(app: &AppHandle) {
@@ -506,12 +551,7 @@ pub fn check_edge(app: &AppHandle) {
     }
     let app = app.clone();
     std::thread::spawn(move || {
-        let bar = saved(&app);
-        let config = bar.config(edge_now().unwrap_or(Edge::Bottom));
-        // A move made from Ace Rig has already been given its size.
-        if bar.hook && APPLIED.lock().unwrap().as_ref().is_some_and(|a| *a != config) {
-            let _ = apply_hook(&app, false, None);
-        }
+        fit(&app);
         announce(&app);
     });
 }
@@ -551,7 +591,8 @@ fn change(app: &AppHandle, c: Change) -> Result<BarState, String> {
     let changed = c.hook.is_some() || c.edge.is_some() || was.config(edge) != bar.config(edge);
     if changed && (bar.hook || c.hook.is_some()) {
         let going = c.edge.filter(|_| result.is_ok());
-        if let Err(e) = apply_hook(app, asked, going) {
+        let cleared = if asked && c.clear_off { hook::clear_off() } else { Ok(()) };
+        if let Err(e) = cleared.and_then(|_| apply_hook(app, asked, going)) {
             // It did not start, so the switch goes back to off, unless it only has to wait.
             if asked && !hook::stays() {
                 let _ = update(app, |b| {
@@ -581,7 +622,7 @@ fn change(app: &AppHandle, c: Change) -> Result<BarState, String> {
 pub fn set_hide(app: &AppHandle, on: bool) -> Result<(), String> {
     let now = change(app, Change { hide: Some(on), ..Change::default() })?;
     if on && now.waiting.is_some() {
-        // Its page says why nothing happens yet, and has the button for it.
+        // Its page says why nothing happens yet.
         crate::show_main(app.clone(), Some("taskbar".into()));
     }
     Ok(())
@@ -590,51 +631,6 @@ pub fn set_hide(app: &AppHandle, on: bool) -> Result<(), String> {
 /// Whether the taskbar is to hide, for the quick switch.
 pub fn hide_wanted(app: &AppHandle) -> bool {
     saved(app).hide
-}
-
-/// A flag that is up for as long as this lives.
-struct Raised<'a>(&'a AtomicBool);
-
-impl Raised<'_> {
-    /// None when somebody else has raised it. Only theirs takes it down then.
-    fn new(flag: &AtomicBool) -> Option<Raised<'_>> {
-        (!flag.swap(true, Ordering::SeqCst)).then(|| Raised(flag))
-    }
-}
-
-impl Drop for Raised<'_> {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::SeqCst);
-    }
-}
-
-/// Restarts Explorer. Only the button for it leads here, after its question was answered.
-fn restart_explorer(app: &AppHandle) -> Result<BarState, String> {
-    let done = {
-        // Cleared only after the lock is free, for `turn`.
-        let _busy = Raised::new(&RESTARTING).ok_or("Explorer is already being restarted.")?;
-        let _one = APPLYING.lock().unwrap_or_else(|e| e.into_inner());
-        if QUITTING.load(Ordering::SeqCst) {
-            return Err("Ace Rig is closing.".into());
-        }
-        // It starts Explorer if this Ace Rig is ended before that is done.
-        taskbar::start_guard().map_err(|e| format!("The taskbar guard did not start: {e}"))?;
-        *APPLIED.lock().unwrap() = None;
-        // First, so that the crash guard sees an ordinary restart.
-        if let Err(e) = hook::disable() {
-            log(&format!("the Explorer part did not leave cleanly: {e}"));
-        }
-        log("Windows Explorer is restarted, as the user asked");
-        hook::restart_explorer()
-    };
-    STAYED.store(false, Ordering::SeqCst);
-    apply_hide(app);
-    if saved(app).hook {
-        let app = app.clone();
-        std::thread::spawn(move || load_at_start(&app));
-    }
-    announce(app);
-    done.map(|_| state(app))
 }
 
 fn reset(app: &AppHandle) -> Result<BarState, String> {
@@ -685,9 +681,29 @@ pub async fn taskbar_reset(app: AppHandle) -> Result<BarState, String> {
     off_thread(move || reset(&app)).await
 }
 
+/// Signs the user out of Windows. Only the Taskbar page's button leads here, after its question
+/// was answered. Apps may still object to closing with unsaved work.
 #[tauri::command]
-pub async fn taskbar_restart_explorer(app: AppHandle) -> Result<BarState, String> {
-    off_thread(move || restart_explorer(&app)).await
+pub fn taskbar_sign_out(window: tauri::WebviewWindow) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("Sign out from the Taskbar page.".into());
+    }
+    log("signing out of Windows, as the user asked");
+    sign_out()
+}
+
+#[cfg(all(windows, not(test)))]
+fn sign_out() -> Result<(), String> {
+    use windows_sys::Win32::System::Shutdown::*;
+    match unsafe { ExitWindowsEx(EWX_LOGOFF, SHTDN_REASON_MAJOR_APPLICATION | SHTDN_REASON_FLAG_PLANNED) } {
+        0 => Err(format!("Windows did not sign out: {}", std::io::Error::last_os_error())),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(any(test, not(windows)))]
+fn sign_out() -> Result<(), String> {
+    Err("Not here.".into())
 }
 
 #[tauri::command(async)]
@@ -707,6 +723,7 @@ pub fn start(app: &AppHandle) {
             let _ = s.send(e);
         }
     });
+    hook::allow(saved(app).allowed);
     let app = app.clone();
     std::thread::spawn(move || {
         // Asks Explorer things, so not on the thread that runs the windows.
@@ -773,26 +790,19 @@ pub fn stopped() -> bool {
     QUITTING.load(Ordering::SeqCst)
 }
 
-/// Waits for a change in progress, but not for ever: for `most`, or for `restart` while
-/// Explorer is being restarted.
-fn turn<'a>(applying: &'a Mutex<()>, restarting: &AtomicBool, most: Duration, restart: Duration) -> Option<MutexGuard<'a, ()>> {
-    let begun = Instant::now();
-    loop {
-        let limit = if restarting.load(Ordering::SeqCst) { restart } else { most };
-        match applying.try_lock() {
-            Ok(g) => return Some(g),
-            Err(TryLockError::Poisoned(e)) => return Some(e.into_inner()),
-            Err(TryLockError::WouldBlock) if begun.elapsed() < limit => std::thread::sleep(Duration::from_millis(20)),
-            Err(TryLockError::WouldBlock) => return None,
-        }
-    }
-}
-
-/// On the way out: the library leaves Explorer first, then a hidden taskbar comes back. After
-/// a restart of Explorer only once that is done, or the user could be left without a desktop.
+/// On the way out: the library leaves Explorer first, then a hidden taskbar comes back.
 pub fn stop() {
     let again = QUITTING.swap(true, Ordering::SeqCst);
-    let _one = turn(&APPLYING, &RESTARTING, Duration::from_secs(3), Duration::from_secs(45));
+    // Waits for a change in progress, but not for ever.
+    let begun = Instant::now();
+    let _one = loop {
+        match APPLYING.try_lock() {
+            Ok(g) => break Some(g),
+            Err(TryLockError::Poisoned(e)) => break Some(e.into_inner()),
+            Err(TryLockError::WouldBlock) if begun.elapsed() < Duration::from_secs(3) => std::thread::sleep(Duration::from_millis(20)),
+            Err(TryLockError::WouldBlock) => break None,
+        }
+    };
     if !again {
         if let Err(e) = hook::disable() {
             log(&format!("the Explorer part did not leave cleanly: {e}"));
@@ -890,9 +900,52 @@ mod tests {
     #[test]
     fn settings_round_trip() {
         let mut s = Settings::default();
-        s.taskbar = Bar { hide: true, hook: true, size_side: 180, edge_before: Some(Edge::Bottom), trip: Some("why".into()), align: Align::End, ..Bar::default() };
+        s.taskbar = Bar { hide: true, hook: true, allowed: true, size_side: 180, edge_before: Some(Edge::Bottom), trip: Some("why".into()), align: Align::End, ..Bar::default() };
         let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(back.taskbar, s.taskbar);
+    }
+
+    #[test]
+    fn it_stays_off_until_the_user_has_said_yes() {
+        // An earlier version had it on without asking.
+        let s: Settings = serde_json::from_value(json!({ "taskbar": { "hook": true, "size_side": 64, "align": "center" } })).unwrap();
+        let mut b = s.taskbar;
+        assert_eq!((b.hook, b.allowed, b.size_side, b.align), (false, false, 64, Align::Center));
+        for v in [json!({ "hook": true }), json!({ "hook": true, "preset": "dock" }), json!({ "hook": true, "clear_off": true })] {
+            let was = b.clone();
+            assert_eq!(edit(&mut b, Edge::Left, v), Err(NOT_ASKED.into()));
+            assert_eq!(b, was);
+        }
+        edit(&mut b, Edge::Left, json!({ "preset": "dock" })).unwrap();
+        assert!(!b.hook && !b.allowed, "a look is no yes");
+        edit(&mut b, Edge::Left, json!({ "hook": true, "allow": true })).unwrap();
+        assert!(b.hook && b.allowed);
+        // Asked once. Off and on again is a click.
+        edit(&mut b, Edge::Left, json!({ "hook": false })).unwrap();
+        edit(&mut b, Edge::Left, json!({ "hook": true })).unwrap();
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&Settings { taskbar: b.clone(), ..Settings::default() }).unwrap()).unwrap();
+        assert!(back.taskbar == b && b.hook);
+    }
+
+    #[test]
+    fn a_dock_is_a_dock_on_every_edge() {
+        for (at, other) in [(Edge::Right, Edge::Bottom), (Edge::Top, Edge::Left)] {
+            let mut b = Bar::default();
+            edit(&mut b, at, json!({ "preset": "dock" })).unwrap();
+            for edge in EVERY_EDGE {
+                let c = b.config(edge);
+                assert_eq!((c.thickness, c.look.shape, c.look.magnify, c.look.opacity, preset_of(&c)), (64, Shape::Dock, 100, None, Some("dock")));
+            }
+            // Each way round keeps its own size after that, also for the next dock.
+            edit(&mut b, other, json!({ "thickness": 90 })).unwrap();
+            edit(&mut b, at, json!({ "preset": "dock" })).unwrap();
+            assert_eq!((b.config(at).thickness, b.config(other).thickness), (64, 90));
+            // A size that comes with a new position is for that position.
+            edit(&mut b, other, json!({ "edge": "left", "thickness": 100 })).unwrap();
+            assert_eq!((b.config(at).thickness, b.config(other).thickness), (64, 100));
+            edit(&mut b, at, json!({ "preset": "windows" })).unwrap();
+            assert!(EVERY_EDGE.iter().all(|e| b.config(*e) == HookConfig::default()));
+        }
     }
 
     #[test]
@@ -984,7 +1037,7 @@ mod tests {
     fn hiding_and_a_size_of_ours_exclude_each_other() {
         // A settings file with both keeps hiding, and does not lose the size.
         let s: Settings = serde_json::from_value(json!({ "taskbar": { "hide": true, "hook": true, "size_side": 64, "size_flat": 36, "align": "center", "look": { "shape": "dock", "magnify": 150, "opacity": 60 } } })).unwrap();
-        let mut b = s.taskbar;
+        let mut b = Bar { allowed: true, ..s.taskbar };
         exclusive(&b);
         assert_eq!((b.hide, b.size_side, b.size_flat, b.look.shape), (true, 64, 36, Shape::Dock));
         // Nothing gives it a size or look while it hides, and what is saved stays as it was.
@@ -1057,54 +1110,8 @@ mod tests {
     }
 
     #[test]
-    fn a_second_restart_is_refused_and_leaves_the_first_alone() {
-        let flag = AtomicBool::new(false);
-        let first = Raised::new(&flag);
-        assert!(first.is_some());
-        for _ in 0..2 {
-            assert!(Raised::new(&flag).is_none());
-            assert!(flag.load(Ordering::SeqCst), "the first still runs");
-        }
-        drop(first);
-        assert!(!flag.load(Ordering::SeqCst));
-        assert!(Raised::new(&flag).is_some(), "and later there can be another");
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn quitting_waits_for_a_restart_of_explorer() {
-        let _alone = hook::ALONE.lock().unwrap_or_else(|e| e.into_inner());
-        static ONE: Mutex<()> = Mutex::new(());
-        static BUSY: AtomicBool = AtomicBool::new(false);
-        let short = Duration::from_millis(200);
-        let old = hook::Host::new("quit-old", &[]);
-        *hook::shell::NEXT.lock().unwrap() = Some("quit-new");
-        let (ready, go) = mpsc::channel();
-        let work = std::thread::spawn(move || {
-            let _busy = Raised::new(&BUSY).unwrap();
-            let _one = ONE.lock().unwrap();
-            ready.send(()).unwrap();
-            hook::restart_explorer()
-        });
-        go.recv().unwrap();
-        assert!(turn(&ONE, &BUSY, short, Duration::from_secs(30)).is_some());
-        assert!(hook::shell::taskbar().is_some(), "never without one");
-        assert_eq!(work.join().unwrap(), Ok(()));
-        drop(old);
-        hook::shell::CAME.lock().unwrap().clear();
-        // Anything else is not worth the wait, and a restart is not worth waiting for ever.
-        let _one = ONE.lock().unwrap();
-        for restart in [false, true] {
-            BUSY.store(restart, Ordering::SeqCst);
-            let begun = Instant::now();
-            assert!(std::thread::spawn(move || turn(&ONE, &BUSY, short, short * 5).is_none()).join().unwrap());
-            assert_eq!(begun.elapsed() >= short * 5, restart);
-        }
-    }
-
-    #[test]
     fn a_trip_shows_until_it_is_turned_on_again() {
-        let mut b = Bar { trip: Some("Explorer stopped".into()), ..Bar::default() };
+        let mut b = Bar { trip: Some("Explorer stopped".into()), allowed: true, ..Bar::default() };
         assert_eq!(shown_status(HookStatus::Off, &b), HookStatus::Tripped { reason: "Explorer stopped".into() });
         edit(&mut b, Edge::Left, json!({ "align": "end" })).unwrap();
         assert!(b.trip.is_some() && !b.hook);
@@ -1138,6 +1145,21 @@ mod tests {
             assert_eq!(at(Edge::Right, (2540, 700)), (2512 - 340, 405));
             assert_eq!(at(Edge::Top, (1000, 10)), (830, 48));
             assert_eq!(at(Edge::Bottom, (1000, 1430)), (830, 1392 - 590));
+        }
+    }
+
+    /// A dock's window reaches to the edge, so its thickness is with the gap. Each way at 150%.
+    #[test]
+    fn popup_docks_beside_a_dock_on_every_edge() {
+        let (l, t, r, b) = MAIN;
+        for (edge, rect, want) in [
+            (Edge::Left, (l, t, l + 108, b), (108, 405)),
+            (Edge::Right, (r - 108, t, r, b), (2452 - 340, 405)),
+            (Edge::Top, (l, t, r, t + 108), (830, 108)),
+            (Edge::Bottom, (l, b - 108, r, b), (830, 1332 - 590)),
+        ] {
+            let info = BarInfo { monitor: MAIN, primary: true, edge, rect, on_screen: true };
+            assert_eq!(place((1000, 700), POPUP, MAIN, Some(&info)), want, "{edge:?}");
         }
     }
 

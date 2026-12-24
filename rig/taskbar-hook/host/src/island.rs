@@ -56,6 +56,28 @@ thread_local! {
     static KEEP: RefCell<Option<(WindowsXamlManager, DesktopWindowXamlSource, FrameworkElement)>> = const { RefCell::new(None) };
     /// An icon list that came later. It has names of its own.
     static ICONS: RefCell<Option<FrameworkElement>> = const { RefCell::new(None) };
+    /// What enlarges the contents, as the scaling of a real screen does, and by how much.
+    static SCALED: RefCell<Option<(FrameworkElement, f64)>> = const { RefCell::new(None) };
+}
+
+/// Shows the contents, inside what enlarges them if there is something.
+fn show(source: &DesktopWindowXamlSource, root: &FrameworkElement) -> windows_core::Result<()> {
+    SCALED.with_borrow(|s| {
+        let Some((outer, _)) = s else { return source.SetContent(root) };
+        let all = children(outer)?;
+        all.Clear()?;
+        all.Append(&root.cast::<UIElement>()?)?;
+        source.SetContent(outer)
+    })
+}
+
+/// The scaled contents fill an island of this many pixels.
+pub fn fit(w: i32, h: i32) -> windows_core::Result<()> {
+    SCALED.with_borrow(|s| {
+        let Some((outer, by)) = s else { return Ok(()) };
+        outer.SetMinWidth(w as f64 / by)?;
+        outer.SetMinHeight(h as f64 / by)
+    })
 }
 
 fn named(root: &FrameworkElement, name: &str) -> windows_core::Result<FrameworkElement> {
@@ -148,7 +170,7 @@ pub fn new_icons(vertical: bool) -> windows_core::Result<()> {
 pub fn contents(there: bool) -> windows_core::Result<()> {
     KEEP.with_borrow(|k| {
         let Some((_, source, root)) = k else { return Ok(()) };
-        if there { source.SetContent(root) } else { source.SetContent(None::<&UIElement>) }
+        if there { show(source, root) } else { source.SetContent(None::<&UIElement>) }
     })
 }
 
@@ -192,7 +214,7 @@ fn markup(vertical: bool) -> String {
          </Grid>"
     )
 }
-pub fn start(parent: HWND, vertical: bool) -> windows_core::Result<HWND> {
+pub fn start(parent: HWND, vertical: bool, scale: f64) -> windows_core::Result<HWND> {
     let manager = WindowsXamlManager::InitializeForCurrentThread()?;
     let source = DesktopWindowXamlSource::new()?;
     let native: IDesktopWindowXamlSourceNative = source.cast()?;
@@ -204,7 +226,13 @@ pub fn start(parent: HWND, vertical: bool) -> windows_core::Result<HWND> {
     let root: FrameworkElement = XamlReader::Load(&HSTRING::from(markup(vertical)))?.cast()?;
     listen(&root)?;
     lay_out(&root, vertical)?;
-    source.SetContent(&root)?;
+    if scale != 1.0 {
+        let outer = XamlReader::Load(&HSTRING::from(format!(
+            "<Grid {NS} HorizontalAlignment='Left' VerticalAlignment='Top'><Grid.RenderTransform><ScaleTransform ScaleX='{scale}' ScaleY='{scale}'/></Grid.RenderTransform></Grid>"
+        )))?;
+        SCALED.set(Some((outer.cast()?, scale)));
+    }
+    show(&source, &root)?;
     KEEP.set(Some((manager, source, root)));
     Ok(w)
 }
@@ -229,6 +257,6 @@ pub fn renew(vertical: bool) -> windows_core::Result<()> {
         *root = XamlReader::Load(&HSTRING::from(markup(vertical)))?.cast()?;
         listen(root)?;
         lay_out(root, vertical)?;
-        source.SetContent(&*root)
+        show(source, root)
     })
 }
