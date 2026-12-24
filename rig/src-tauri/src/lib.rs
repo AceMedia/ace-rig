@@ -1307,6 +1307,7 @@ fn sampler(app: AppHandle) {
         if last_sample.elapsed() >= Duration::from_millis(settings.sample_ms) {
             let secs = last_sample.elapsed().as_secs_f64().min(30.0).max(0.2);
             last_sample = Instant::now();
+            bar::check_edge(&app);
             sys.refresh_cpu_usage();
             sys.refresh_memory();
             sys.refresh_processes(ProcessesToUpdate::All, true);

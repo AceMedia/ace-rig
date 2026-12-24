@@ -123,8 +123,9 @@ impl Bar {
     /// Applies a change from a window. Every number is brought into range.
     fn change(&mut self, c: &Change, edge: Edge) -> Result<(), String> {
         if let Some(id) = &c.preset {
-            let (size, look) = preset(id).ok_or_else(|| format!("unknown look: {id}"))?;
+            let (size, align, look) = preset(id).ok_or_else(|| format!("unknown look: {id}"))?;
             self.set_size(edge, size);
+            self.align = align.unwrap_or(self.align);
             self.look = look;
         }
         if let Some(v) = c.hide {
@@ -174,16 +175,22 @@ impl Bar {
     }
 }
 
-/// The ready-made looks: size and look together.
+/// The ready-made looks: size, alignment and look together.
 const PRESETS: [&str; 3] = ["windows", "dock", "slim"];
 
-fn preset(id: &str) -> Option<(u32, Look)> {
+/// Size, alignment (None leaves it as it is) and look.
+fn preset(id: &str) -> Option<(u32, Option<Align>, Look)> {
     match id {
-        "windows" => Some((0, Look::default())),
-        "dock" => Some((64, Look { shape: Shape::Dock, gap: 8, radius: 18, magnify: 150, opacity: Some(60) })),
-        "slim" => Some((36, Look::default())),
+        "windows" => Some((0, Some(Align::Windows), Look::default())),
+        "dock" => Some((64, Some(Align::Center), Look { shape: Shape::Dock, gap: 8, radius: 18, magnify: 150, opacity: Some(60) })),
+        "slim" => Some((36, None, Look::default())),
         _ => None,
     }
+}
+
+/// The ready-made look that `config` is, if any.
+fn preset_of(config: &HookConfig) -> Option<&'static str> {
+    PRESETS.into_iter().find(|id| preset(id).is_some_and(|(size, align, look)| size == config.thickness && look == config.look && align.is_none_or(|a| a == config.align)))
 }
 
 /// A change from a window: only the named parts change.
@@ -233,6 +240,10 @@ pub struct BarState {
 
 /// Why the part inside Explorer last failed to start.
 static ERROR: Mutex<Option<String>> = Mutex::new(None);
+/// What the part inside Explorer was last given, while it is running.
+static APPLIED: Mutex<Option<HookConfig>> = Mutex::new(None);
+/// The edge the taskbar was last seen on.
+static SEEN: Mutex<Option<Edge>> = Mutex::new(None);
 /// One change to Explorer at a time.
 static APPLYING: Mutex<()> = Mutex::new(());
 /// Ace Rig is on its way out: nothing may load the library again.
@@ -285,7 +296,7 @@ fn state(app: &AppHandle) -> BarState {
         wanted: bar.hook,
         status: shown_status(hook::status(), &bar),
         error: ERROR.lock().unwrap().clone(),
-        preset: PRESETS.into_iter().find(|id| preset(id) == Some((config.thickness, config.look.clone()))),
+        preset: preset_of(&config),
         config,
     }
 }
@@ -335,13 +346,15 @@ fn record_trip(app: &AppHandle, reason: &str) {
 }
 
 /// Makes the part inside Explorer match the saved choices. `asked` is true only when the user
-/// has just turned it on: nothing else may start it again after the crash guard tripped.
-fn apply_hook(app: &AppHandle, asked: bool) -> Result<(), String> {
+/// has just turned it on: nothing else may start it again after the crash guard tripped. `edge`
+/// is where the taskbar is going, when it has only just been told to move.
+fn apply_hook(app: &AppHandle, asked: bool, edge: Option<Edge>) -> Result<(), String> {
     let _one = APPLYING.lock().unwrap_or_else(|e| e.into_inner());
     if QUITTING.load(Ordering::SeqCst) {
         return Ok(());
     }
     let bar = saved(app);
+    *APPLIED.lock().unwrap() = None;
     if !bar.hook {
         *ERROR.lock().unwrap() = None;
         return hook::disable();
@@ -352,8 +365,12 @@ fn apply_hook(app: &AppHandle, asked: bool) -> Result<(), String> {
             return Ok(());
         }
     }
-    let result = hook::enable(&bar.config(edge_now().unwrap_or(Edge::Bottom)));
+    let config = bar.config(edge.or_else(edge_now).unwrap_or(Edge::Bottom));
+    let result = hook::enable(&config);
     *ERROR.lock().unwrap() = result.clone().err();
+    if result.is_ok() {
+        *APPLIED.lock().unwrap() = Some(config);
+    }
     if let Err(e) = &result {
         log(&format!("the Explorer part: {e}"));
         if let HookStatus::Tripped { reason } = hook::status() {
@@ -361,6 +378,31 @@ fn apply_hook(app: &AppHandle, asked: bool) -> Result<(), String> {
         }
     }
     result
+}
+
+/// Notes where the taskbar is and says whether it has moved. A moment without a taskbar, while
+/// Explorer restarts, is not a move.
+fn moved(seen: &mut Option<Edge>, now: Option<Edge>) -> bool {
+    let Some(now) = now else { return false };
+    seen.replace(now).is_some_and(|was| was != now)
+}
+
+/// Called now and then. When the taskbar was moved, perhaps in Windows Settings, the size saved
+/// for its new edge applies.
+pub fn check_edge(app: &AppHandle) {
+    if !moved(&mut SEEN.lock().unwrap(), edge_now()) {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let bar = saved(&app);
+        let config = bar.config(edge_now().unwrap_or(Edge::Bottom));
+        // A move made from Ace Rig has already been given its size.
+        if bar.hook && APPLIED.lock().unwrap().as_ref().is_some_and(|a| *a != config) {
+            let _ = apply_hook(&app, false, None);
+        }
+        announce(&app);
+    });
 }
 
 fn change(app: &AppHandle, c: Change) -> Result<BarState, String> {
@@ -395,7 +437,8 @@ fn change(app: &AppHandle, c: Change) -> Result<BarState, String> {
     let asked = c.hook == Some(true);
     let changed = c.hook.is_some() || c.edge.is_some() || was.config(edge) != bar.config(edge);
     if changed && (bar.hook || c.hook.is_some()) {
-        if let Err(e) = apply_hook(app, asked) {
+        let going = c.edge.filter(|_| result.is_ok());
+        if let Err(e) = apply_hook(app, asked, going) {
             // It did not start, so the switch goes back to off.
             if asked {
                 let _ = update(app, |b| {
@@ -428,7 +471,7 @@ fn reset(app: &AppHandle) -> Result<BarState, String> {
         *b = Bar { edge_before: before, ..Bar::default() };
         Ok(())
     })?;
-    let mut result = apply_hook(app, false);
+    let mut result = apply_hook(app, false, None);
     apply_hide(app, &Bar::default());
     if let Some(edge) = before {
         let moved = taskbar::set_edge(edge);
@@ -493,7 +536,7 @@ pub fn start(app: &AppHandle) {
         let bar = saved(&app);
         apply_hide(&app, &bar);
         if bar.hook {
-            let _ = apply_hook(&app, false);
+            let _ = apply_hook(&app, false, None);
         }
         announce(&app);
         for e in events {
@@ -519,7 +562,7 @@ fn on_event(app: &AppHandle, event: HookEvent) {
                 Ok(())
             });
             if saved.is_ok() {
-                let _ = apply_hook(app, false);
+                let _ = apply_hook(app, false, None);
             }
         }
         HookEvent::ContextMenu { x, y } => {
@@ -702,6 +745,39 @@ mod tests {
         assert_eq!((b.config(Edge::Left).thickness, b.config(Edge::Bottom).thickness), (220, 0));
         edit(&mut b, Edge::Bottom, json!({ "preset": "slim" })).unwrap();
         assert_eq!((b.config(Edge::Right).thickness, b.config(Edge::Top).thickness), (220, 36));
+    }
+
+    #[test]
+    fn alignment_is_left_to_windows_unless_chosen() {
+        assert_eq!(Bar::default().align, Align::Windows);
+        let s: Settings = serde_json::from_value(json!({ "taskbar": { "hide": true } })).unwrap();
+        assert_eq!((s.taskbar.hide, s.taskbar.align), (true, Align::Windows));
+        let mut b = Bar::default();
+        edit(&mut b, Edge::Left, json!({ "preset": "dock" })).unwrap();
+        assert_eq!((b.align, preset_of(&b.config(Edge::Left))), (Align::Center, Some("dock")));
+        // Slim keeps the alignment. Windows gives it back.
+        edit(&mut b, Edge::Left, json!({ "align": "end" })).unwrap();
+        assert_eq!(preset_of(&b.config(Edge::Left)), None);
+        edit(&mut b, Edge::Left, json!({ "preset": "slim" })).unwrap();
+        assert_eq!((b.align, preset_of(&b.config(Edge::Left))), (Align::End, Some("slim")));
+        edit(&mut b, Edge::Left, json!({ "preset": "windows" })).unwrap();
+        assert_eq!((b.align, preset_of(&b.config(Edge::Left))), (Align::Windows, Some("windows")));
+        edit(&mut b, Edge::Left, json!({ "align": "start" })).unwrap();
+        edit(&mut b, Edge::Left, json!({ "align": "windows" })).unwrap();
+        assert_eq!(b.align, Align::Windows);
+    }
+
+    #[test]
+    fn notices_a_move_once() {
+        let mut seen = None;
+        assert!(!moved(&mut seen, Some(Edge::Left)));
+        assert!(!moved(&mut seen, Some(Edge::Left)));
+        assert!(moved(&mut seen, Some(Edge::Bottom)));
+        assert!(!moved(&mut seen, Some(Edge::Bottom)));
+        // Explorer restarting, then the taskbar back where it was, is not a move.
+        assert!(!moved(&mut seen, None));
+        assert!(!moved(&mut seen, Some(Edge::Bottom)));
+        assert!(moved(&mut seen, Some(Edge::Top)));
     }
 
     #[test]

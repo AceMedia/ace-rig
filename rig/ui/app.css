@@ -379,7 +379,7 @@ body.popup ::-webkit-scrollbar-track { background: var(--below); }
 .bar-swatch.dock.at-left::after { left: 4px; }
 .bar-swatch.dock.at-right::after { right: 4px; }
 .bar-swatch i { display: none; position: absolute; z-index: 1; background: var(--accent); }
-.bar-swatch[class*="align-"] i { display: block; }
+.bar-swatch[class*="align-"]:not(.align-windows) i { display: block; }
 .bar-swatch:is(.at-top, .at-bottom) i { width: 18px; height: 4px; left: 3px; }
 .bar-swatch.at-top i { top: 3px; }
 .bar-swatch.at-bottom i { bottom: 3px; }

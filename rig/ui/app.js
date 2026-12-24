@@ -511,7 +511,7 @@ function pickTiles(k, label, help, opts, value, pick, disabled) {
 function taskbarPreview(edge, hide, c) {
   const size = Math.round((c.thickness || 48) * 0.3), dock = c.look.shape === 'dock';
   const icon = Math.max(7, Math.min(size - 6, 20));
-  const place = { start: 'flex-start', center: 'center', end: 'flex-end' }[c.align];
+  const place = { windows: 'center', start: 'flex-start', center: 'center', end: 'flex-end' }[c.align];
   const vars = `--size:${size}px;--icon:${icon}px;--gap:${dock ? Math.round(c.look.gap * 0.6) : 0}px;--radius:${dock ? Math.round(c.look.radius * 0.6) : 0}px;--grow:${c.look.magnify / 100};--strength:${c.look.opacity ?? 88}%;--place:${place}`;
   return el('div', { class: 'bar-prev' + (hide ? ' hides' : ''), 'data-edge': edge, 'data-shape': c.look.shape, style: vars, 'aria-hidden': 'true' },
     el('div', { class: 'bar-prev-win' }), el('div', { class: 'bar-prev-bar' }, el('div', { class: 'bar-prev-icons' }, Array.from({ length: 6 }, () => el('i')))));
@@ -524,7 +524,7 @@ function drawTaskbar(s) {
   // Redrawing under a slider being dragged would drop it, so wait until it is let go.
   if ($('input[type="range"]:active', body)) { addEventListener('pointerup', () => setTimeout(() => drawTaskbar(s), 50), { once: true }); return; }
   const c = structuredClone(s.config), look = c.look, on = s.status.state === 'on', side = onSide(s.edge);
-  const plain = { thickness: 0, align: 'center', look: { shape: 'bar', gap: 0, radius: 0, magnify: 100, opacity: null } };
+  const plain = { thickness: 0, align: 'windows', look: { shape: 'bar', gap: 0, radius: 0, magnify: 100, opacity: null } };
   const prev = el('div', {});
   const preview = () => prev.replaceChildren(taskbarPreview(s.edge, s.hide, on ? c : plain));
   const field = (label, help, control) => el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, label), el('div', { class: 'help' }, help)), control);
@@ -573,12 +573,12 @@ function drawTaskbar(s) {
     el('h2', { class: 'group' }, 'Size, alignment and look'),
     el('div', { class: 'card' + (off ? ' waiting' : '') },
       off ? el('p', { class: 'muted needs' }, 'These work once "Change the taskbar from inside Explorer" is on.') : null,
-      pickTiles('preset', 'Ready-made look', 'Sets size and look together. Change anything below to make it your own.', [
+      pickTiles('preset', 'Ready-made look', 'Sets size, alignment and look together. Slim keeps your alignment. Change anything below to make it your own.', [
         ['windows', 'Windows', mini('at-bottom')], ['dock', 'Mac-style dock', mini('at-bottom dock')], ['slim', 'Slim', mini('at-bottom slim')]], s.preset, (v) => taskbarSend.send({ preset: v }), off),
       slider('size', side ? 'Width' : 'Height', `In pixels at 100% scaling. All the way down keeps Windows' own size. The sides and the top or bottom each remember theirs.`, 31, 400, 1, c.thickness || 31, (v) => (v < 32 ? 'Windows\' own' : v + ' px'), (v) => { c.thickness = v < 32 ? 0 : v; return { thickness: c.thickness }; }, off),
       toggle('drag', 'Drag the edge to resize', 'Drag the taskbar\'s inner edge to make it larger or smaller.', c.drag_resize, (v) => taskbarSend.send({ drag_resize: v }), off),
       toggle('context', 'Ace Rig menu on right-click', 'A right-click on an empty part of the taskbar opens Ace Rig\'s menu. Task Manager and the Windows taskbar settings are in it too.', c.context_menu, (v) => taskbarSend.send({ context_menu: v }), off),
-      pickTiles('align', 'Alignment', side ? 'Where the icons sit down the taskbar.' : 'Where the icons sit along the taskbar.', alignNames(s.edge).map(([v, t]) => [v, t, mini(`at-${s.edge} align-${v}`)]), c.align, (v) => taskbarSend.send({ align: v }), off),
+      pickTiles('align', 'Alignment', `Where the icons sit ${side ? 'down' : 'along'} the taskbar. The first choice keeps Windows' own alignment.`, alignNames(s.edge).map(([v, t]) => [v, t, mini(`at-${s.edge} align-${v}`)]), c.align, (v) => taskbarSend.send({ align: v }), off),
       pickTiles('shape', 'Shape', 'A bar fills the edge. A dock floats clear of it, only as long as its icons need.', [['bar', 'Bar', mini('at-' + s.edge)], ['dock', 'Dock', mini(`at-${s.edge} dock`)]], look.shape, (v) => taskbarSend.send({ shape: v }), off),
       look.shape === 'dock' ? [
         slider('gap', 'Gap', 'The space between the dock and the screen edge.', 0, 40, 1, look.gap, (v) => v + ' px', (v) => { look.gap = v; return { gap: v }; }, off),

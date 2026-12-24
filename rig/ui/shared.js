@@ -163,7 +163,7 @@ function wordmark() {
 const EDGES = [['left', 'Left'], ['top', 'Top'], ['right', 'Right'], ['bottom', 'Bottom']];
 const SHAPES = [['bar', 'Bar'], ['dock', 'Dock']];
 const onSide = (edge) => edge === 'left' || edge === 'right';
-const alignNames = (edge) => (onSide(edge) ? [['start', 'Top'], ['center', 'Middle'], ['end', 'Bottom']] : [['start', 'Left'], ['center', 'Centre'], ['end', 'Right']]);
+const alignNames = (edge) => [['windows', 'Windows'], ...(onSide(edge) ? [['start', 'Top'], ['center', 'Middle'], ['end', 'Bottom']] : [['start', 'Left'], ['center', 'Centre'], ['end', 'Right']])];
 // A side taskbar has room to be much wider than one along the top or bottom can be tall.
 const sizeNames = (edge) => (onSide(edge) ? [[0, 'Windows'], [36, 'Slim'], [96, 'Wide'], [200, 'Extra']] : [[0, 'Windows'], [36, 'Slim'], [64, 'Large'], [96, 'Extra']]);
 
