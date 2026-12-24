@@ -49,6 +49,8 @@ async fn find(app: &AppHandle) -> Result<Option<Update>, String> {
             let app = app.clone();
             move || {
                 crate::bar::stop();
+                crate::windows_tools::stop();
+                crate::gpu::stop();
                 app.cleanup_before_exit();
             }
         })

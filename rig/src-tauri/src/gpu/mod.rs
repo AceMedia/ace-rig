@@ -554,14 +554,12 @@ fn ask(op: Op, patience: Duration) -> Result<GpuState, String> {
 
 /// Call once at start: puts back a power or fan change that was on trial when Ace Rig or the
 /// PC stopped. Returns at once.
-#[allow(dead_code)]
 pub fn start() {
     worker();
 }
 
 /// Call when Ace Rig is closing: a trial nobody has kept is undone now, not at the next
 /// start. Gives a stuck driver 3 seconds; the saved values then wait for the next start.
-#[allow(dead_code)]
 pub fn stop() {
     if WORKER.get().is_some() {
         let _ = ask(Op::Undo, Duration::from_secs(3));

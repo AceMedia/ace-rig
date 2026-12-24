@@ -9,11 +9,15 @@ mod hook;
 mod icons;
 mod live;
 mod perf;
+mod reg;
+mod startup;
 mod switches;
 mod taskbar;
+mod tweaks;
 mod update;
 mod wallpaper;
 mod win;
+mod windows_tools;
 mod wsl;
 
 use serde::{Deserialize, Serialize};
@@ -1599,7 +1603,16 @@ pub fn run() {
             gpu::gpu_set,
             gpu::gpu_keep,
             gpu::gpu_undo,
-            gpu::gpu_reset
+            gpu::gpu_reset,
+            startup::startup_list,
+            startup::startup_set,
+            tweaks::tweaks_board,
+            tweaks::tweaks_set,
+            tweaks::tweaks_undo,
+            tweaks::tweaks_changed,
+            windows_tools::tools_board,
+            windows_tools::tools_set,
+            windows_tools::tools_run
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -1643,6 +1656,9 @@ pub fn run() {
                 });
             }
             bar::start(&handle);
+            // Puts back a power or fan change that was on trial when Ace Rig last ended.
+            gpu::start();
+            windows_tools::start(&handle);
             wallpaper_watch(handle.clone());
             // The saved wallpaper comes back a moment after start. `--wallpaper grid` or
             // `--wallpaper D:\clip.mp4` shows one without saving it, for testing.
@@ -1700,6 +1716,8 @@ pub fn run() {
             // Never leave the taskbar changed or hidden behind us.
             if let tauri::RunEvent::Exit = event {
                 bar::stop();
+                gpu::stop();
+                windows_tools::stop();
             }
         });
 }
