@@ -931,6 +931,8 @@ impl Bar {
             }
         }
         let mut cfg = self.config.get();
+        // Dragging may have been turned off on the way, as when the taskbar is to hide.
+        let keep = keep && c.block.read_config().is_some_and(|c| c.drag);
         if !keep {
             cfg.thickness = d.was;
             self.config.set(cfg);
@@ -940,8 +942,9 @@ impl Bar {
             c.block.write_config(cfg);
             c.block.send(proto::EV_RESIZED, cfg.thickness, 0);
         }
-        if self.unfit.get() {
-            // The size was withdrawn on the way, which could not be done then.
+        if self.unfit.get() || !keep {
+            // The size was withdrawn on the way, or there are new settings, and neither could be
+            // seen to then.
             unsafe { PostMessageW(self.tray, c.messages.apply, 0, 0) };
         }
         self.publish(c);
@@ -1155,8 +1158,9 @@ impl Bar {
         if !outside && hold && geom::slid_away(now, screen, edge) && !hidden {
             return put(p, now);
         }
-        // Remember where Windows wants it, as that is what it goes back to.
-        if !outside && !hidden && (!ours || to_edge != edge) {
+        // Remember where Windows wants it, as that is what it goes back to. With our size too:
+        // its length is new after a change of resolution.
+        if !outside && !hidden {
             self.native.set(as_own);
             self.native_dpi.set(self.dpi());
         }

@@ -270,15 +270,15 @@ impl Drop for Library {
 }
 
 /// Windows is signing out or shutting down, so Explorer closes too.
-fn shutting_down() -> bool {
+pub fn shutting_down() -> bool {
     unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 }
 }
 
 impl Session {
     pub fn start(target: &Target, opt: &Options, config: Config, on_event: impl Fn(Event) + Send + 'static) -> Result<Session, Refusal> {
         let guard = Guard::new(&opt.dir);
-        if guard.switched_off() {
-            return Err(Refusal::Tripped(format!("The file OFF in {} keeps it off. Delete it to use this again.", opt.dir.display())));
+        if let Some(why) = guard.kept_off() {
+            return Err(Refusal::Failed(why));
         }
         if let Some(why) = guard.tripped() {
             return Err(Refusal::Tripped(why));

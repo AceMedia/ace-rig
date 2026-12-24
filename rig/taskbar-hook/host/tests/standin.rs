@@ -356,6 +356,13 @@ fn a_crash_trips_the_guard_and_an_ordinary_restart_does_not() {
     assert!(!h.has_file("tripped") && !h.has_file("attempt"));
 }
 
+/// That is no trip, and the user is told which file does it.
+fn kept_off(h: &Host, file: &str) {
+    let Err(Refusal::Failed(why)) = Session::start(&h.target(), &h.options(), thick(100), |_| {}) else { panic!() };
+    assert!(why.contains(&h.dir.join(file).display().to_string()), "{why}");
+    assert!(!h.has_file("tripped"));
+}
+
 #[test]
 fn kill_switches_work() {
     let mut h = Host::new("right", &[]);
@@ -375,7 +382,7 @@ fn kill_switches_work() {
     assert!(matches!(wait_for(&rx, |e| *e != Event::Healthy), Event::Left(_)));
     h.until("out", |h| h.is_out());
     assert_eq!(h.rect(), NATIVE);
-    assert!(matches!(Session::start(&h.target(), &h.options(), thick(100), |_| {}), Err(Refusal::Tripped(_))));
+    kept_off(&h, "OFF.txt");
 }
 
 /// Ace Rig as a process of its own, and a view of its load that outlives it.
@@ -540,7 +547,7 @@ fn the_kill_switches_need_no_ace_rig() {
         h.until("out", |h| h.is_out());
         assert_eq!(h.rect(), NATIVE);
         if file {
-            assert!(matches!(Session::start(&h.target(), &h.options(), thick(100), |_| {}), Err(Refusal::Tripped(_))));
+            kept_off(&h, "OFF");
         }
     }
 }
@@ -766,6 +773,44 @@ fn dragging_the_edge_resizes() {
     assert_eq!(hit(w, x, y), HTCLIENT as isize, "switched off");
     s.stop().unwrap();
     assert_eq!(h.rect(), NATIVE);
+}
+
+#[test]
+fn a_drag_that_ends_after_it_was_turned_off_leaves_no_size() {
+    for cancelled in [false, true] {
+        let mut h = Host::new("right", &[]);
+        let (s, rx) = h.load(thick(64));
+        h.until("64", |h| h.rect().w() == 64);
+        let w = h.window();
+        unsafe { SendMessageW(w, WM_NCLBUTTONDOWN, HTLEFT as WPARAM, point(SCREEN.l + 2498, SCREEN.t + 700)) };
+        drag(&mut h, WM_MOUSEMOVE, 2434, 700);
+        assert!(h.rect().w() > 100);
+        // As when hiding is turned on. The drag is still going on when that is read.
+        s.apply(Config { drag: false, ..thick(0) }).unwrap();
+        h.ask("rect");
+        if cancelled {
+            unsafe { SendMessageW(w, WM_CANCELMODE, 0, 0) };
+        } else {
+            drag(&mut h, WM_LBUTTONUP, 2434, 700);
+        }
+        h.until("its own size", |h| h.rect() == NATIVE);
+        assert!(!std::iter::from_fn(|| rx.recv_timeout(Duration::from_millis(500)).ok()).any(|e| matches!(e, Event::Resized(_))));
+        assert_eq!(h.rect(), NATIVE);
+        s.stop().unwrap();
+    }
+}
+
+#[test]
+fn its_own_place_follows_the_screen_while_it_has_our_size() {
+    let mut h = Host::new("right", &[]);
+    let (s, _rx) = h.load(thick(64));
+    h.until("64", |h| h.rect().w() == 64);
+    // Windows only ever repeats our size, now on a screen of another height.
+    h.ask("remembers 1");
+    h.ask("native 2512 0 2560 1080");
+    h.until("shorter", |h| h.rect() == Rect::new(2496, 0, 2560, 1080));
+    s.stop().unwrap();
+    assert_eq!(h.rect(), Rect::new(2512, 0, 2560, 1080));
 }
 
 // ---- What can really be seen: the window's shape, and how far its contents reach

@@ -511,6 +511,7 @@ pub fn ran_as_guard() -> bool {
         see_off();
         // Explorer had some seconds to undo that, and the library may have been late.
         recover();
+        crate::hook::finish_restart(pid);
     }
     true
 }
@@ -2020,9 +2021,11 @@ mod os {
             p.live(500);
             p.is_windows_own("the next Ace Rig");
             // The user restarts Explorer with the button.
+            *hook::shell::NEXT.lock().unwrap() = Some("restarted");
             hook::restart_explorer().unwrap();
             assert!(unsafe { IsWindow(p.window) } == 0);
             drop(p);
+            hook::shell::CAME.lock().unwrap().clear();
             std::thread::sleep(Duration::from_millis(300));
             assert_eq!(hook::status(), hook::HookStatus::Off, "an ordinary restart");
             let mut p = Pair::new("after", Choice { hide: true, ..sized() });
