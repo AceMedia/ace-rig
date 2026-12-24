@@ -6,6 +6,7 @@
 use crate::geom::Rect;
 use crate::guard::{Guard, Mark};
 use crate::proto::{self, wide, Block, Config, Handle, Messages, Setup};
+use crate::sizes::Sizes;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::*};
 use std::sync::{Arc, Mutex};
@@ -178,6 +179,7 @@ struct Loaded {
     leaving: AtomicBool,
     done: AtomicBool,
     pid: u32,
+    started: u64,
     number: u64,
     guard: Guard,
     /// The crash guard's marker, while there is one of ours.
@@ -203,6 +205,15 @@ impl Loaded {
         if let Some(m) = self.mark().take() {
             self.guard.end(&m);
         }
+    }
+    fn sizes(&self) -> Option<Sizes> {
+        let b = &self.block;
+        let dpi = b.px_dpi.load(Acquire);
+        let (own, ours) = (b.own_px.load(Acquire), b.our_px.load(Acquire));
+        if dpi == 0 || b.px_dpi.load(Acquire) != dpi || own <= 0 || ours <= 0 || ours == own {
+            return None;
+        }
+        Some(Sizes { own, ours, dpi, window: self.window as u32, pid: self.pid, started: self.started })
     }
     fn out(&self) -> bool {
         self.block.out.load(Acquire) == 1
@@ -343,6 +354,7 @@ impl Session {
             leaving: AtomicBool::new(false),
             done: AtomicBool::new(false),
             pid,
+            started: crate::guard::started(pid).unwrap_or(0),
             number,
             guard,
             mark: Mutex::new(Some(mark)),
@@ -386,12 +398,10 @@ impl Session {
         self.loaded.block.caps.load(Acquire)
     }
 
-    /// Windows' own thickness of the taskbar and the last one the library gave it, in real
-    /// pixels. None when it never had one of ours.
-    pub fn thicknesses(&self) -> Option<(i32, i32)> {
-        let b = &self.loaded.block;
-        let (own, ours) = (b.own_px.load(Acquire), b.our_px.load(Acquire));
-        (own > 0 && ours > 0 && ours != own).then_some((own, ours))
+    /// Windows' own thickness of the taskbar and the last one the library gave it. None when
+    /// it never had one of ours, or they no longer hold.
+    pub fn sizes(&self) -> Option<Sizes> {
+        self.loaded.sizes().filter(Sizes::fits)
     }
 
     /// The library's last remark, for a log.
@@ -565,6 +575,7 @@ fn watch(l: &Loaded, opt: &Options, on_event: &dyn Fn(Event)) {
     let mut able = true;
     let mut heard = String::new();
     let mut told: Vec<String> = Vec::new();
+    let mut written = None;
     let mut pulse = Pulse::new(l.block.beat.load(Relaxed), begun);
     let end = |e: Event| {
         l.done.store(true, Release);
@@ -578,6 +589,12 @@ fn watch(l: &Loaded, opt: &Options, on_event: &dyn Fn(Event)) {
     loop {
         unsafe { WaitForSingleObject(l.process.0, 50) };
         let leaving = l.leaving.load(Acquire);
+        // For whoever comes after us, should we be killed.
+        let sizes = l.sizes();
+        if sizes.is_some() && sizes != written {
+            written = sizes;
+            let _ = sizes.map(|s| s.write(&opt.dir));
+        }
         if !leaving {
             for (kind, a, b) in l.block.receive(&mut seen) {
                 match kind {

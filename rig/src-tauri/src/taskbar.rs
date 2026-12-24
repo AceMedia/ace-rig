@@ -879,9 +879,10 @@ mod os {
         /// Slides in a row that Explorer spoiled, and until when not to try another.
         spoiled: u32,
         plain_until: u64,
-        /// How often in a row its size was put right, and when last.
+        /// How often its size was put right, when last, and when it was last seen to be wrong.
         mended: u32,
         mended_at: u64,
+        wrong_at: u64,
     }
 
     impl Track {
@@ -1075,10 +1076,12 @@ mod os {
                 let track = self.tracks.entry(id).or_default();
                 let mut found = *found;
                 match mended(&found, left) {
+                    None if now < track.wrong_at + 5000 => {}
                     None => track.mended = 0,
                     // Not for ever, should something insist.
                     Some(to) if track.mended < 30 => {
-                        if track.mended == 0 || now >= track.mended_at + 100 {
+                        track.wrong_at = now;
+                        if now >= track.mended_at + 100 {
                             (track.mended, track.mended_at) = (track.mended + 1, now);
                             if track.slide.is_some() {
                                 track.finish(found.window);
@@ -1087,7 +1090,7 @@ mod os {
                         }
                         (found.home, found.place) = (to, Place::Docked);
                     }
-                    Some(_) => {}
+                    Some(_) => track.wrong_at = now,
                 }
                 let found = &found;
                 // Midway, its position does not say where it belongs.
@@ -2061,6 +2064,73 @@ mod os {
             resize_to(p.window, (FAR.2 - 100, FAR.1, FAR.2, FAR.3));
             soon("wide again", || p.at() == (100, 100));
             p.quit();
+        }
+
+        /// Something puts our size back a moment after every correction.
+        #[test]
+        fn putting_the_size_right_ends_some_time() {
+            let _alone = crate::hook::ALONE.lock().unwrap_or_else(|e| e.into_inner());
+            let _px = RealPixels::new();
+            let mut p = Pair::new("insists", 100);
+            crate::hook::disable().unwrap();
+            p.come(48);
+            let wide = (FAR.2 - 100, FAR.1, FAR.2, FAR.3);
+            let mut put_back = 0;
+            for _ in 0..500 {
+                p.pass(20);
+                if p.at().1 == 48 {
+                    resize_to(p.window, wide);
+                    soon("wide again", || p.at().1 == 100);
+                    put_back += 1;
+                }
+            }
+            assert!((25..=31).contains(&put_back), "corrected {put_back} times");
+            // Once it has been right for a while, it is worth another try.
+            resize_to(p.window, (FAR.2 - 48, FAR.1, FAR.2, FAR.3));
+            soon("right", || p.at().1 == 48);
+            p.pass(6000);
+            resize_to(p.window, wide);
+            soon("wide", || p.at().1 == 100);
+            p.come(48);
+            p.quit();
+        }
+
+        /// 100 px were ours. Then the scaling changes, and they are Windows' own.
+        #[test]
+        fn what_was_ours_at_another_scaling_is_left_alone() {
+            let _alone = crate::hook::ALONE.lock().unwrap_or_else(|e| e.into_inner());
+            let _px = RealPixels::new();
+            let mut p = Pair::new("scaled", 100);
+            crate::hook::disable().unwrap();
+            p.come(48);
+            p.host.ask("dpi 200");
+            resize_to(p.window, (FAR.2 - 100, FAR.1, FAR.2, FAR.3));
+            soon("wide", || p.at().1 == 100);
+            p.come(100);
+            restore(&p.both);
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(p.at(), (100, 100));
+        }
+
+        /// Ace Rig was killed. The guard process and the next one read what it wrote down.
+        #[test]
+        fn a_new_ace_rig_knows_the_size_that_was_ours() {
+            let _alone = crate::hook::ALONE.lock().unwrap_or_else(|e| e.into_inner());
+            let _px = RealPixels::new();
+            for changed in [false, true] {
+                let mut p = Pair::new(&format!("next-{changed}"), 100);
+                let file = crate::hook::start_over().join("sizes");
+                assert!(file.is_file());
+                if changed {
+                    p.host.ask("dpi 200");
+                }
+                resize_to(p.window, (FAR.2 - 100, FAR.1, FAR.2, FAR.3));
+                soon("wide", || p.at().1 == 100);
+                restore(&p.both);
+                std::thread::sleep(Duration::from_millis(300));
+                let width = if changed { 100 } else { 48 };
+                assert_eq!((p.at(), file.exists()), ((width, width), !changed));
+            }
         }
 
         /// The real loop in real time, watched from outside. `snap` puts the bar back that often.

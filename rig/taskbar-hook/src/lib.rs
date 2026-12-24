@@ -9,3 +9,4 @@ pub mod control;
 pub mod geom;
 pub mod guard;
 pub mod proto;
+pub mod sizes;

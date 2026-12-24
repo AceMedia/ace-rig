@@ -205,6 +205,7 @@ mod os {
     use taskbar_hook::control::{self, Event, LiveConsent, Options, Refusal, Session, Target, LIVE_FILE};
     use taskbar_hook::guard::Guard;
     use taskbar_hook::proto::{self, Config};
+    use taskbar_hook::sizes::Sizes;
 
     const LIBRARY: &str = "ace_taskbar_hook.dll";
     /// With this file in the state folder, Windows' own menu stays closed after a right-click on
@@ -296,7 +297,9 @@ mod os {
         /// Explorer was restarted, and its taskbar did not get ready in time.
         too_busy: bool,
         /// See `left_behind`.
-        left: Option<(i32, i32)>,
+        left: Option<Sizes>,
+        /// What an earlier Ace Rig wrote down about it has been looked for.
+        looked: bool,
     }
 
     struct Hub {
@@ -454,16 +457,28 @@ mod os {
 
     pub fn left_behind() -> Option<(i32, i32)> {
         // Busy: it is being loaded or taken out, and sees to it itself.
-        let w = hub().work.try_lock().ok()?;
-        match &w.session {
-            Some(s) if s.running() => None,
-            Some(s) => s.thicknesses().or(w.left),
-            None => w.left,
+        let mut w = hub().work.try_lock().ok()?;
+        if let Some(s) = &w.session {
+            if s.running() {
+                return None;
+            }
+            w.left = s.sizes().or(w.left);
         }
+        if w.left.is_none() && !std::mem::replace(&mut w.looked, true) {
+            w.left = Sizes::read(&state_dir());
+        }
+        let left = w.left?;
+        if !left.fits() {
+            w.left = None;
+            Sizes::forget(&state_dir());
+            return None;
+        }
+        // While a library is in there, perhaps another Ace Rig's, it sees to it itself.
+        (!proto::held_in(left.pid)).then_some((left.own, left.ours))
     }
 
     fn load(w: &mut Work, dir: &Path, c: &HookConfig) -> Result<(), String> {
-        w.left = w.session.as_ref().and_then(Session::thicknesses).or(w.left);
+        w.left = w.session.as_ref().and_then(Session::sizes).or(w.left);
         w.session = None;
         w.unable = None;
         w.too_busy = false;
@@ -564,7 +579,7 @@ mod os {
         w.turn += 1;
         w.too_busy = false;
         let Some(s) = w.session.take() else { return Ok(()) };
-        w.left = s.thicknesses().or(w.left);
+        w.left = s.sizes().or(w.left);
         if s.running() {
             *lock(&hub().status) = Some(HookStatus::Off);
         }
@@ -583,6 +598,14 @@ mod os {
         } else {
             let _ = std::fs::remove_file(file);
         }
+    }
+
+    /// As a new Ace Rig, or the guard process: only the files know anything.
+    #[cfg(test)]
+    pub fn start_over() -> PathBuf {
+        let mut w = lock(&hub().work);
+        (w.session, w.left, w.looked) = (None, None, false);
+        state_dir()
     }
 
     /// After a trip that was meant.
@@ -851,7 +874,7 @@ mod os {
 }
 
 #[cfg(all(test, windows))]
-pub use os::{forget_trip, off_file, tests::Host};
+pub use os::{forget_trip, off_file, start_over, tests::Host};
 
 /// Tests that use the one hub or the stand-in taskbar take turns, and so does one that takes
 /// the time: the stand-in is built by its test, which keeps the PC busy.
