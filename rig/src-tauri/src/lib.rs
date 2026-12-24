@@ -326,28 +326,84 @@ fn save_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> 
 
 // ---------- live wallpaper ----------
 
+/// When the current wallpaper started, for playlist turns.
+static WALLPAPER_SINCE: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn wallpaper_elapsed() -> u64 {
+    WALLPAPER_SINCE.lock().unwrap().map(|t| t.elapsed().as_secs()).unwrap_or(0)
+}
+
+/// The scene or video that is up right now, and whether it is being held still.
 #[tauri::command]
 fn wallpaper_get(state: State<AppState>) -> wallpaper::Wallpaper {
-    state.settings.lock().unwrap().wallpaper.clone()
+    state.settings.lock().unwrap().wallpaper.showing(wallpaper_elapsed())
+}
+
+#[tauri::command]
+fn wallpaper_paused() -> bool {
+    WALLPAPER_PAUSED.load(Ordering::SeqCst)
+}
+
+static WALLPAPER_PAUSED: AtomicBool = AtomicBool::new(false);
+
+/// Lets the wallpaper page read a video. Only files named in the settings are ever allowed.
+fn wallpaper_allow(app: &AppHandle, wp: &wallpaper::Wallpaper) -> Result<(), String> {
+    if wp.kind != "video" {
+        return Ok(());
+    }
+    if !wallpaper::playable(&wp.video) || !PathBuf::from(&wp.video).is_file() {
+        return Err(format!("{} is not a video file Ace Rig can play (.mp4, .webm, .mkv, .mov or .m4v).", wp.video));
+    }
+    app.asset_protocol_scope().allow_file(&wp.video).map_err(|e| e.to_string())
+}
+
+/// Every two seconds while a wallpaper is up: applies the pause rules and moves a playlist on.
+fn wallpaper_watch(app: AppHandle) {
+    std::thread::spawn(move || {
+        let mut shown: Option<wallpaper::Wallpaper> = None;
+        loop {
+            std::thread::sleep(Duration::from_secs(2));
+            let Some(w) = app.get_webview_window("wallpaper") else {
+                shown = None;
+                WALLPAPER_PAUSED.store(false, Ordering::SeqCst);
+                continue;
+            };
+            let wp = app.state::<AppState>().settings.lock().unwrap().wallpaper.clone();
+            let pause = wp.should_pause(wallpaper::fullscreen_app(), wallpaper::on_battery());
+            if WALLPAPER_PAUSED.swap(pause, Ordering::SeqCst) != pause {
+                let _ = w.emit("wallpaper-pause", pause);
+                game::log(&data_dir(), if pause { "wallpaper: held still by a pause rule" } else { "wallpaper: moving again" });
+            }
+            if wp.kind != "playlist" || pause {
+                continue;
+            }
+            let now = wp.showing(wallpaper_elapsed());
+            if shown.as_ref() != Some(&now) {
+                match wallpaper_allow(&app, &now) {
+                    Ok(()) => {
+                        let _ = w.emit("wallpaper", &now);
+                    }
+                    Err(e) => game::log(&data_dir(), &format!("wallpaper: {e}")),
+                }
+                shown = Some(now);
+            }
+        }
+    });
 }
 
 /// Makes the wallpaper window match the setting: opens it behind the desktop icons, tells it
 /// what to show, or closes it. Closing it leaves the normal Windows wallpaper showing.
 fn wallpaper_sync(app: &AppHandle) -> Result<(), String> {
-    let wp = app.state::<AppState>().settings.lock().unwrap().wallpaper.clone();
-    if !wp.active() {
+    let saved = app.state::<AppState>().settings.lock().unwrap().wallpaper.clone();
+    if !saved.active() {
         if let Some(w) = app.get_webview_window("wallpaper") {
             let _ = w.destroy();
         }
         return Ok(());
     }
-    if wp.kind == "video" {
-        if !wallpaper::playable(&wp.video) || !PathBuf::from(&wp.video).is_file() {
-            return Err("Choose an existing video file (.mp4, .webm, .mkv, .mov or .m4v).".into());
-        }
-        // The page may read this one file and nothing else on the disk.
-        app.asset_protocol_scope().allow_file(&wp.video).map_err(|e| e.to_string())?;
-    }
+    *WALLPAPER_SINCE.lock().unwrap() = Some(Instant::now());
+    let wp = saved.showing(0);
+    wallpaper_allow(app, &wp)?;
     if let Some(w) = app.get_webview_window("wallpaper") {
         return w.emit("wallpaper", &wp).map_err(|e| e.to_string());
     }
@@ -1483,7 +1539,8 @@ pub fn run() {
             game_choice,
             update::update_check,
             update::update_install,
-            wallpaper_get
+            wallpaper_get,
+            wallpaper_paused
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -1526,6 +1583,7 @@ pub fn run() {
                     show_main(h, Some(tab));
                 });
             }
+            wallpaper_watch(handle.clone());
             // The saved wallpaper comes back a moment after start. `--wallpaper grid` or
             // `--wallpaper D:\clip.mp4` shows one without saving it, for testing.
             {
@@ -1535,10 +1593,12 @@ pub fn run() {
                     std::thread::sleep(Duration::from_secs(4));
                     if let Some(t) = test {
                         let video = wallpaper::playable(&t);
+                        let saved = h.state::<AppState>().settings.lock().unwrap().wallpaper.clone();
                         h.state::<AppState>().settings.lock().unwrap().wallpaper = wallpaper::Wallpaper {
                             kind: if video { "video" } else { "scene" }.into(),
                             scene: if video { String::new() } else { t.clone() },
                             video: if video { t } else { String::new() },
+                            ..saved
                         };
                     }
                     if let Err(e) = wallpaper_sync(&h) {

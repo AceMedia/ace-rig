@@ -130,7 +130,7 @@ const Backdrop = (() => {
     const frame = (now) => {
       if (stopped) return;
       raf = requestAnimationFrame(frame);
-      if (document.hidden || !canvas.isConnected && canvas.dataset.live) return;
+      if (held || document.hidden || !canvas.isConnected && canvas.dataset.live) return;
       if (now - last < 33) return;
       last = now;
       const w = canvas.clientWidth, h = canvas.clientHeight;
@@ -144,8 +144,10 @@ const Backdrop = (() => {
     return () => { stopped = true; cancelAnimationFrame(raf); c.clearRect(0, 0, canvas.width, canvas.height); };
   }
 
-  let stopMain = null;
+  let stopMain = null, held = false;
   return {
+    // Holds every scene on its current frame, or lets them move again.
+    hold(on) { held = !!on; },
     names: () => Object.entries(scenes).map(([name, s]) => [name, s.label]),
     // Sets the window's backdrop. Anything that is not a scene name turns it off.
     set(name) {
