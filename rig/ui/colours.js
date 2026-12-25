@@ -39,7 +39,7 @@ const coloursPage = (() => {
     const top = page.scrollTop;
     redrawKeeping(body, () => body.replaceChildren(
       el('h2', { class: 'group' }, 'Ace Rig'), el('div', { class: 'card' }, own()),
-      ...(win?.controls ? [...controlList(win.controls, ctx), el('div', { class: 'card' }, el('b', {}, 'What Windows does not let anyone set'), el('ul', { class: 'cannot' }, win.cannot.map((t) => el('li', {}, t))))] : [el('h2', { class: 'group' }, 'Windows\' own colours'), trouble(win?.error ?? '', 'Setting the colours of Windows needs a newer version of Ace Rig.', load)]),
+      ...(win?.controls ? [...controlList(win.controls, ctx), el('div', { class: 'card', role: 'note' }, el('b', {}, 'These colours stay without Ace Rig'), el('p', { class: 'muted' }, 'They belong to Windows, so they stay when you quit or uninstall Ace Rig. To have your old ones again, press "Put back as it was" under each colour first. It is there once you change a colour here.')), el('div', { class: 'card' }, el('b', {}, 'What Windows does not let anyone set'), el('ul', { class: 'cannot' }, win.cannot.map((t) => el('li', {}, t))))] : [el('h2', { class: 'group' }, 'Windows\' own colours'), trouble(win?.error ?? '', 'Setting the colours of Windows needs a newer version of Ace Rig.', load)]),
       el('h2', { class: 'group' }, 'Saved colours'), saved()));
     page.scrollTop = top;
   }
