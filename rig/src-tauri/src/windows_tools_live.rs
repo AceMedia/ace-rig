@@ -3,12 +3,13 @@
 
 use super::*;
 use std::sync::atomic::{AtomicIsize, Ordering};
-use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, CreateDesktopW, SetThreadDesktop};
+use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, CreateDesktopW, GetThreadDesktop, OpenDesktopW, SetThreadDesktop};
 use windows_sys::Win32::Graphics::Gdi::{BitBlt, GetDC, GetDIBits, CreateCompatibleBitmap, ReleaseDC, SRCCOPY};
 
 /// The private desktop in use. 0 is the real one.
 static DESKTOP: AtomicIsize = AtomicIsize::new(0);
 static TURN: Mutex<()> = Mutex::new(());
+static NAME: Mutex<String> = Mutex::new(String::new());
 
 /// Threads start on the real desktop, so each one that makes or changes windows calls this.
 pub fn join_desktop() {
@@ -18,11 +19,32 @@ pub fn join_desktop() {
     }
 }
 
+/// Tests change no window of the owner's: this stops one that is not on a private desktop.
+pub fn only_in_private() {
+    let here = unsafe { GetThreadDesktop(GetCurrentThreadId()) } as isize;
+    assert!(here != 0 && here == DESKTOP.load(Ordering::SeqCst), "not on the private desktop");
+}
+
+/// The name of the private desktop in use, for another program to join it by.
+pub fn desktop_name() -> String {
+    NAME.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Puts this program on the private desktop of the one that started it.
+pub fn join_named(name: &str) {
+    let d = unsafe { OpenDesktopW(wide(name).as_ptr(), 0, 0, 0x1000_0000) };
+    assert!(!d.is_null(), "there is no such desktop");
+    DESKTOP.store(d as isize, Ordering::SeqCst);
+    join_desktop();
+}
+
 /// Runs a test on a private desktop, one at a time. Its windows go with it, even if it fails.
-fn private(test: impl FnOnce() + Send + 'static) {
+pub fn private(test: impl FnOnce() + Send + 'static) {
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     static N: AtomicIsize = AtomicIsize::new(0);
-    let name = wide(&format!("AceRigTools-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+    let name = format!("AceRigTools-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst));
+    *NAME.lock().unwrap_or_else(|e| e.into_inner()) = name.clone();
+    let name = wide(&name);
     let d = unsafe { CreateDesktopW(name.as_ptr(), std::ptr::null(), std::ptr::null(), 0, 0x1000_0000, std::ptr::null()) };
     assert!(!d.is_null(), "could not make a private desktop");
     DESKTOP.store(d as isize, Ordering::SeqCst);
@@ -39,13 +61,13 @@ fn private(test: impl FnOnce() + Send + 'static) {
 }
 
 /// A window with a thread of its own, as another program's would have.
-struct Own {
-    w: Win,
+pub struct Own {
+    pub w: Win,
     thread: u32,
 }
 
 impl Own {
-    fn new(ex: u32, st: u32, r: Rect, pump: bool) -> Own {
+    pub fn new(ex: u32, st: u32, r: Rect, pump: bool) -> Own {
         let (tell, told) = channel();
         std::thread::spawn(move || unsafe {
             join_desktop();
@@ -79,7 +101,7 @@ impl Own {
         std::thread::sleep(Duration::from_millis(150));
         Own { w, thread }
     }
-    fn plain() -> Own {
+    pub fn plain() -> Own {
         let a = monitors()[0].2;
         Own::new(0, WS_OVERLAPPEDWINDOW, (a.0 + 200, a.1 + 200, a.0 + 700, a.1 + 550), true)
     }
@@ -92,7 +114,7 @@ impl Drop for Own {
     }
 }
 
-fn engine_with(tools: &[&str]) -> Engine {
+pub fn engine_with(tools: &[&str]) -> Engine {
     unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let mut e = Engine::new(muted_file());
     // Not through `apply`, which would mark whatever window the owner has in front.
@@ -102,11 +124,11 @@ fn engine_with(tools: &[&str]) -> Engine {
 }
 
 /// A list of muted programs of the tests' own, never the real one.
-fn muted_file() -> PathBuf {
+pub fn muted_file() -> PathBuf {
     std::env::temp_dir().join(format!("acerig-tools-muted-{}.json", std::process::id()))
 }
 
-fn pump(ms: u64, mut on_sync: impl FnMut()) {
+pub fn pump(ms: u64, mut on_sync: impl FnMut()) {
     let until = Instant::now() + Duration::from_millis(ms);
     let mut m: MSG = unsafe { std::mem::zeroed() };
     while Instant::now() < until {
@@ -119,13 +141,13 @@ fn pump(ms: u64, mut on_sync: impl FnMut()) {
     }
 }
 
-fn below(upper: Win, lower: Win) -> bool {
+pub fn below(upper: Win, lower: Win) -> bool {
     let all = windows();
     let at = |w| all.iter().position(|x| *x == w);
     at(upper).is_some() && at(lower).is_some() && at(upper) < at(lower)
 }
 
-fn harmless(o: &Overlay) {
+pub fn harmless(o: &Overlay) {
     let ex = style(o.0).1;
     let want = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
     assert_eq!(ex & want, want);

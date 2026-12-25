@@ -461,7 +461,7 @@ pub fn start_guard() -> std::io::Result<()> {
 
 /// The guard runs from a copy under its own name. Whatever ends every `ace-rig.exe`, such as
 /// an installer closing a hung one, then leaves it alone.
-fn guard_program() -> std::io::Result<std::path::PathBuf> {
+pub fn guard_program() -> std::io::Result<std::path::PathBuf> {
     let own = std::env::current_exe()?;
     let Some(base) = std::env::var_os("LOCALAPPDATA") else { return Ok(own) };
     guard_copy(&own, &std::path::PathBuf::from(base).join("AceRig"))

@@ -32,6 +32,8 @@ const TOPMOST: Win = -1;
 const NOTOPMOST: Win = -2;
 /// Work is waiting in the channel.
 const WM_WORK: u32 = WM_APP + 1;
+/// The thread behind the window buttons found something out.
+const WM_BUTTONS: u32 = WM_APP + 3;
 /// A window we follow moved, or another came to the front.
 const WM_SYNC: u32 = WM_APP + 2;
 const STUCK: &str = "That program is not responding, so its window was left alone.";
@@ -152,7 +154,7 @@ fn scale(w: Win) -> f32 {
     }
 }
 
-fn accent() -> [u8; 3] {
+pub fn accent() -> [u8; 3] {
     let v = crate::reg::Reg::num(&crate::reg::Windows, crate::reg::Root::User, r"Software\Microsoft\Windows\DWM", "AccentColor").unwrap_or(0xffd4_7800);
     [v as u8, (v >> 8) as u8, (v >> 16) as u8]
 }
@@ -578,6 +580,11 @@ impl Overlay {
     }
 
     fn paint(&self, size: (i32, i32), pixels: &[u32]) {
+        self.paint_at(size, pixels, 255);
+    }
+
+    /// `solid` is for the whole picture, on top of what each pixel has.
+    fn paint_at(&self, size: (i32, i32), pixels: &[u32], solid: u8) {
         debug_assert_eq!(pixels.len(), (size.0 * size.1) as usize);
         unsafe {
             let dc = CreateCompatibleDC(std::ptr::null_mut());
@@ -589,7 +596,7 @@ impl Overlay {
                 std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits as *mut u32, pixels.len());
                 let old = SelectObject(dc, bitmap);
                 let (s, from) = (SIZE { cx: size.0, cy: size.1 }, POINT { x: 0, y: 0 });
-                let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+                let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: solid, AlphaFormat: AC_SRC_ALPHA as u8 };
                 UpdateLayeredWindow(self.0 as HWND, std::ptr::null_mut(), std::ptr::null(), &s, dc, &from, 0, &blend, ULW_ALPHA);
                 SelectObject(dc, old);
                 DeleteObject(bitmap);
@@ -632,8 +639,8 @@ impl Drop for Overlay {
     }
 }
 
-/// What a border was last drawn for: its size, scaling, colour, thickness and glow.
-type Drawn = (i32, i32, u32, [u8; 3], u32, bool);
+/// What a border was last drawn for: its size, scaling and line.
+type Drawn = (i32, i32, u32, Line);
 
 /// The border is four strips, so a large window does not need a picture of its whole size.
 struct Border {
@@ -646,9 +653,9 @@ impl Border {
         Ok(Border { strips: [Overlay::new()?, Overlay::new()?, Overlay::new()?, Overlay::new()?], drawn: None })
     }
 
-    fn show(&mut self, w: Win, f: Rect, colour: [u8; 3], c: &Config) {
+    fn show(&mut self, w: Win, f: Rect, line: Line) {
         let s = scale(w);
-        let (width, glow, r) = (c.border_width as f32 * s, if c.border_glow { 14.0 * s } else { 0.0 }, 8.0 * s);
+        let (width, glow, r) = (line.width as f32 * s, line.glow as f32 * s, line.radius * s);
         let (fw, fh) = (f.2 - f.0, f.3 - f.1);
         let out = (width + glow + 1.0).ceil() as i32;
         // How far the strips reach in: past the round corners at the top and bottom.
@@ -657,7 +664,7 @@ impl Border {
             return self.hide();
         }
         let at = [(-out, -out, fw + out, deep), (-out, fh - deep, fw + out, fh + out), (-out, deep, thin, fh - deep), (fw - thin, deep, fw + out, fh - deep)];
-        let now = (fw, fh, (s * 96.0) as u32, colour, c.border_width, c.border_glow);
+        let now = (fw, fh, (s * 96.0) as u32, line);
         if self.drawn != Some(now) {
             for (strip, a) in self.strips.iter().zip(at) {
                 let size = (a.2 - a.0, a.3 - a.1);
@@ -665,7 +672,8 @@ impl Border {
                 for y in a.1..a.3 {
                     for x in a.0..a.2 {
                         let d = outside(x as f32 + 0.5, y as f32 + 0.5, fw as f32, fh as f32, r);
-                        px.push(pixel(colour, border_at(d, width, glow)));
+                        let a = border_at(d, width, glow);
+                        px.push(if a > 0.0 { pixel(blend(line.from, line.to, (x as f32 / fw as f32 + y as f32 / fh as f32) / 2.0), a) } else { 0 });
                     }
                 }
                 strip.paint(size, &px);
@@ -731,6 +739,7 @@ struct Engine {
     /// The app window last in front that is not Ace Rig's.
     last: Win,
     timer: usize,
+    style: Styler,
     #[cfg(test)]
     dim_alpha: Option<u8>,
 }
@@ -738,11 +747,31 @@ struct Engine {
 thread_local! {
     static FOLLOWED: RefCell<Vec<Win>> = const { RefCell::new(Vec::new()) };
     static WAITING: Cell<bool> = const { Cell::new(false) };
+    /// Windows that moved since the last round, and whether to look at all of them.
+    static MOVED: RefCell<Vec<Win>> = const { RefCell::new(Vec::new()) };
+    static ALL: Cell<bool> = const { Cell::new(true) };
 }
 
+/// The hooks for windows of any program that appear. Not numbers a thread can have.
+const APPEARED: [u32; 2] = [u32::MAX, u32::MAX - 1];
+
 /// Windows calls this on the engine's own thread. It only leaves a note, once.
-unsafe extern "system" fn noticed(_: HWINEVENTHOOK, event: u32, w: HWND, object: i32, _: i32, _: u32, _: u32) {
-    let ours = event == EVENT_SYSTEM_FOREGROUND || (object == OBJID_WINDOW && FOLLOWED.with(|f| f.borrow().contains(&(w as Win))));
+unsafe extern "system" fn noticed(_: HWINEVENTHOOK, event: u32, w: HWND, object: i32, child: i32, _: u32, _: u32) {
+    let followed = object == OBJID_WINDOW && FOLLOWED.with(|f| f.borrow().contains(&(w as Win)));
+    // Menus, tooltips and parts of windows appear all the time and are none of our business.
+    let appeared = || object == OBJID_WINDOW && child == 0 && [EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED].contains(&event) && style(w as Win).0 & WS_CHILD == 0 && style(w as Win).0 & (WS_CAPTION | WS_THICKFRAME) != 0;
+    let ours = event == EVENT_SYSTEM_FOREGROUND || followed || appeared();
+    if ours {
+        match event {
+            EVENT_OBJECT_LOCATIONCHANGE => MOVED.with(|m| {
+                if !m.borrow().contains(&(w as Win)) {
+                    m.borrow_mut().push(w as Win);
+                }
+            }),
+            EVENT_SYSTEM_FOREGROUND | EVENT_OBJECT_DESTROY | EVENT_OBJECT_SHOW | EVENT_OBJECT_HIDE | EVENT_OBJECT_REORDER | EVENT_OBJECT_CLOAKED | EVENT_OBJECT_UNCLOAKED => ALL.set(true),
+            _ => {}
+        }
+    }
     if ours && !WAITING.replace(true) {
         PostThreadMessageW(GetCurrentThreadId(), WM_SYNC, 0, 0);
     }
@@ -770,6 +799,7 @@ impl Engine {
             hooks: HashMap::new(),
             last: 0,
             timer: 0,
+            style: Styler::new(),
             #[cfg(test)]
             dim_alpha: None,
         }
@@ -928,6 +958,7 @@ impl Engine {
 
     fn undo_all(&mut self) {
         self.config = Config::default();
+        self.style.dress(Dress::default());
         std::mem::take(&mut self.keys).keys().for_each(|a| Self::unregister(a));
         // In order of the harm left behind if time runs out. Letting go of a pinned window
         // takes no time at all, so it goes first.
@@ -936,6 +967,12 @@ impl Engine {
         }
         self.sync(0);
         self.undo("snap");
+    }
+
+    fn dress(&mut self, want: Dress) {
+        self.style.dress(want);
+        ALL.set(true);
+        self.sync(front());
     }
 
     /// Drops windows that closed, and those with nothing left to undo.
@@ -1075,17 +1112,24 @@ impl Engine {
         let usable = !quiet && is_app(front) && shown(front) && style(front).1 & WS_EX_TOOLWINDOW == 0;
         let (border, dim) = (self.config.has("border"), self.config.has("dim"));
         let colour = accent();
+        // The frame first: the outline goes by the corners it has. A window that the look has
+        // no outline for still gets the border tool's.
+        self.style.sync(front, quiet, ALL.replace(false), &MOVED.take(), colour);
+        let line = self.style.active_line(front, colour).or_else(|| {
+            border.then(|| Line { from: colour, to: colour, width: self.config.border_width, glow: if self.config.border_glow { 14 } else { 0 }, radius: style::radius(front) })
+        });
+        let outline = border || self.style.active_on();
 
-        if !border {
+        if !outline {
             self.border = None;
         } else {
             if self.border.is_none() {
                 self.border = Border::new().ok();
             }
             if let Some(b) = &mut self.border {
-                match frame(front).filter(|_| usable && !maximised(front)) {
-                    Some(f) => b.show(front, f, colour, &self.config),
-                    None => b.hide(),
+                match (frame(front).filter(|_| usable && !maximised(front)), line) {
+                    (Some(f), Some(line)) => b.show(front, f, line),
+                    _ => b.hide(),
                 }
             }
         }
@@ -1096,7 +1140,8 @@ impl Engine {
             self.dims.clear();
         }
         self.sync_marks(quiet, colour);
-        self.follow(front, border || dim);
+        self.follow(front, outline || dim);
+        *TROUBLE.lock().unwrap_or_else(|e| e.into_inner()) = self.style.trouble();
     }
 
     fn sync_dim(&mut self, front: Win, usable: bool) {
@@ -1161,15 +1206,17 @@ impl Engine {
 
     /// Listens for the windows that matter now, and only while something needs it.
     fn follow(&mut self, front: Win, front_too: bool) {
-        let mut windows: Vec<Win> = self.marks.keys().copied().collect();
+        let mut windows: Vec<Win> = self.marks.keys().copied().chain(self.style.outlined()).collect();
         if front_too && is_app(front) {
             windows.push(front);
         }
         let mut threads: Vec<u32> = windows.iter().map(|w| owner(*w).1).filter(|t| *t != 0).collect();
         FOLLOWED.with(|f| *f.borrow_mut() = windows);
-        let any = !self.config.on.is_empty();
-        if any {
+        if !self.config.on.is_empty() || self.style.busy() {
             threads.push(0);
+        }
+        if self.style.busy() {
+            threads.extend(APPEARED);
         }
         self.hooks.retain(|t, h| {
             let keep = threads.contains(t);
@@ -1180,15 +1227,17 @@ impl Engine {
         });
         for t in threads {
             self.hooks.entry(t).or_insert_with(|| unsafe {
-                if t == 0 {
-                    SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, std::ptr::null_mut(), Some(noticed), 0, 0, WINEVENT_OUTOFCONTEXT)
-                } else {
-                    SetWinEventHook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_UNCLOAKED, std::ptr::null_mut(), Some(noticed), 0, t, WINEVENT_OUTOFCONTEXT)
-                }
+                let (first, last, thread) = match t {
+                    0 => (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, 0),
+                    t if t == APPEARED[0] => (EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, 0),
+                    t if t == APPEARED[1] => (EVENT_OBJECT_UNCLOAKED, EVENT_OBJECT_UNCLOAKED, 0),
+                    t => (EVENT_OBJECT_DESTROY, EVENT_OBJECT_UNCLOAKED, t),
+                };
+                SetWinEventHook(first, last, std::ptr::null_mut(), Some(noticed), 0, thread, WINEVENT_OUTOFCONTEXT)
             });
         }
         // Catches what sends no event, such as a game going full screen without moving.
-        let tick = front_too || !self.marks.is_empty();
+        let tick = front_too || !self.marks.is_empty() || self.style.busy();
         unsafe {
             if tick && self.timer == 0 {
                 self.timer = SetTimer(std::ptr::null_mut(), 0, 1000, None);
@@ -1258,6 +1307,7 @@ fn games() -> Vec<isize> {
 enum Work {
     Apply(Config, Sender<Result<(), String>>),
     Run(String, Sender<Result<(), String>>),
+    Dress(Dress, Sender<Result<(), String>>),
     Stop(Sender<()>),
 }
 
@@ -1268,6 +1318,12 @@ struct Link {
 
 static LINK: Mutex<Option<Link>> = Mutex::new(None);
 static PROBLEMS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+/// Why the look is not on windows, if it is not.
+static TROUBLE: Mutex<Option<String>> = Mutex::new(None);
+
+pub fn dress_trouble() -> Option<String> {
+    TROUBLE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
 
 pub fn problems() -> BTreeMap<String, String> {
     PROBLEMS.lock().unwrap_or_else(|e| e.into_inner()).clone()
@@ -1287,6 +1343,8 @@ fn start_with(config: Config, muted_file: PathBuf, told: impl Fn(&str, Result<()
 }
 
 fn engine(config: Config, muted_file: PathBuf, inbox: Receiver<Work>, ready: Sender<u32>, told: impl Fn(&str, Result<(), String>)) {
+    #[cfg(test)]
+    live::join_desktop();
     unsafe {
         SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         // Makes the queue the messages below are posted to.
@@ -1307,8 +1365,13 @@ fn engine(config: Config, muted_file: PathBuf, inbox: Receiver<Work>, ready: Sen
                     }
                 }
                 WM_SYNC if m.hwnd.is_null() => e.sync(front()),
+                WM_BUTTONS if m.hwnd.is_null() => e.style.beat(accent()),
+                WM_TIMER if m.hwnd.is_null() && e.style.covers.is_timer(m.wParam) => e.style.beat(accent()),
                 WM_TIMER if m.hwnd.is_null() && m.wParam == e.owed_timer => e.pay(),
-                WM_TIMER if m.hwnd.is_null() => e.sync(front()),
+                WM_TIMER if m.hwnd.is_null() => {
+                    ALL.set(true);
+                    e.sync(front());
+                }
                 WM_WORK if m.hwnd.is_null() => {
                     while let Ok(w) = inbox.try_recv() {
                         match w {
@@ -1319,6 +1382,10 @@ fn engine(config: Config, muted_file: PathBuf, inbox: Receiver<Work>, ready: Sen
                             Work::Run(a, back) => {
                                 let w = e.target();
                                 let _ = back.send(e.act(&a, w));
+                            }
+                            Work::Dress(d, back) => {
+                                e.dress(d);
+                                let _ = back.send(Ok(()));
                             }
                             Work::Stop(back) => {
                                 e.undo_all();
@@ -1354,6 +1421,10 @@ pub fn apply(c: Config) -> Result<(), String> {
     wait(|back| Work::Apply(c, back))
 }
 
+pub fn dress(d: Dress) -> Result<(), String> {
+    wait(|back| Work::Dress(d, back))
+}
+
 pub fn run(action: &str) -> Result<(), String> {
     wait(|back| Work::Run(action.into(), back))
 }
@@ -1365,6 +1436,15 @@ pub fn stop() {
         let _ = answer.recv_timeout(Duration::from_secs(4));
     }
 }
+
+#[path = "windows_tools_buttons.rs"]
+mod buttons;
+#[path = "windows_tools_style.rs"]
+mod style;
+use crate::style::Dress;
+pub use buttons::buttons_left;
+pub use style::{build, programs, ran_as_guard};
+use style::{Line, Styler};
 
 #[cfg(test)]
 #[path = "windows_tools_live.rs"]

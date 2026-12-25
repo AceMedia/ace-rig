@@ -17,6 +17,8 @@ pub struct PanelLook {
     pub colour: String,
     /// The colour is the accent, so the keys and marks take theirs from it.
     pub accent: bool,
+    /// The colour chosen for Ace Rig's keys and marks as #rrggbb. Empty for its own.
+    pub own: String,
     /// How solid the background is, in percent, as the taskbar has it. The page makes it more
     /// solid where text would be hard to read.
     pub solid: u32,
@@ -37,7 +39,7 @@ pub fn look(matched: bool, bar: &TaskbarLook, ours: Option<&Look>) -> PanelLook 
     let dock = ours.is_some_and(|l| l.shape == Shape::Dock);
     let radius = ours.filter(|_| dock).map_or(WINDOWS_RADIUS, |l| l.radius.min(28));
     if !matched {
-        return PanelLook { matched, light: bar.light, colour: String::new(), accent: false, solid: 100, blur: false, radius: WINDOWS_RADIUS, outline: 14, dock: false };
+        return PanelLook { matched, light: bar.light, colour: String::new(), accent: false, own: String::new(), solid: 100, blur: false, radius: WINDOWS_RADIUS, outline: 14, dock: false };
     }
     let solid = match ours.and_then(|l| l.opacity) {
         Some(o) => o,
@@ -49,6 +51,7 @@ pub fn look(matched: bool, bar: &TaskbarLook, ours: Option<&Look>) -> PanelLook 
         light: bar.accent.is_none() && bar.light,
         colour: bar.accent.clone().unwrap_or_else(|| if bar.light { "#f3f3f3" } else { "#1c1c1c" }.into()),
         accent: bar.accent.is_some(),
+        own: String::new(),
         solid,
         blur: bar.transparent && solid < 100 && radius == WINDOWS_RADIUS,
         radius,
@@ -58,13 +61,14 @@ pub fn look(matched: bool, bar: &TaskbarLook, ours: Option<&Look>) -> PanelLook 
 }
 
 pub fn current(app: &AppHandle) -> PanelLook {
-    let (matched, bar) = {
+    let (matched, bar, own) = {
         let s = app.state::<AppState>().settings.lock().unwrap().clone();
-        (s.match_taskbar, s.taskbar)
+        (s.match_taskbar, s.taskbar, s.accent)
     };
     // `config` leaves the look out while the taskbar hides, as Explorer does.
     let ours = bar.hook.then(|| bar.config(Edge::Bottom).look);
-    look(matched, &taskbar_look(), ours.as_ref())
+    let own = crate::colours::own_accent(&own).map_or(String::new(), |c| crate::colour::Colour::rgb(c).write());
+    PanelLook { own, ..look(matched, &taskbar_look(), ours.as_ref()) }
 }
 
 /// Gives the window the corners and the blur. Asked for often, so it only acts on a change.

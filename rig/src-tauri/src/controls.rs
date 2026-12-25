@@ -12,7 +12,7 @@ pub struct Choice {
 
 /// What a setting looks like. `value`, `default` and what a page sends back are, by kind:
 /// Toggle a boolean, Range a number, Choice one of the choices' values, Hotkey text such as
-/// "Win+Alt+T" ("" for none), Curve a list of [x, y] points, Action nothing.
+/// "Win+Alt+T" ("" for none), Colour one of the choices' values or "#rrggbb", Curve a list of [x, y] points, Action nothing.
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Kind {
@@ -20,6 +20,8 @@ pub enum Kind {
     Range { min: f64, max: f64, step: f64, unit: String },
     Choice { choices: Vec<Choice> },
     Hotkey,
+    /// A colour of one's own, or one of these.
+    Colour { choices: Vec<Choice> },
     Curve { x_min: f64, x_max: f64, x_unit: String, y_min: f64, y_max: f64, y_unit: String, points: usize },
     Action { verb: String },
 }

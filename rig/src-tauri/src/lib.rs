@@ -1,10 +1,14 @@
 //! Ace Rig: a control centre for this PC, with Linux (WSL) as one part of it.
 
 mod bar;
+mod colour;
+mod colours;
 #[allow(dead_code)]
 mod controls;
+mod dock;
 #[allow(dead_code)]
 mod dock_tray;
+mod eyedropper;
 mod game;
 mod gpu;
 mod hook;
@@ -19,6 +23,8 @@ mod power;
 mod quick;
 mod reg;
 mod startup;
+mod buttons_art;
+mod style;
 mod switches;
 mod taskbar;
 mod tweaks;
@@ -92,6 +98,9 @@ pub struct Settings {
     tray_icon: String,
     /// #rrggbb to recolour the mark, or empty for its own colours.
     tray_tint: String,
+    /// The colour of Ace Rig's keys, marks and charts: empty for its own, "windows" for the accent
+    /// colour of Windows, or #rrggbb.
+    accent: String,
     /// Ask what to do with WSL when a listed game starts.
     game_watch: bool,
     rules: Vec<Rule>,
@@ -132,6 +141,7 @@ impl Default for Settings {
             presets: Vec::new(),
             tray_icon: "spliced".into(),
             tray_tint: String::new(),
+            accent: String::new(),
             game_watch: true,
             rules: Vec::new(),
             rules_imported: false,
@@ -340,6 +350,7 @@ fn get_settings(state: State<AppState>) -> Settings {
 fn save_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> Result<(), String> {
     let mut s = settings;
     s.sample_ms = s.sample_ms.clamp(500, 10_000);
+    s.accent = colours::tidy(&s.accent);
     let wallpaper_changed = {
         let mut now = state.settings.lock().unwrap();
         // These have their own commands. A window's copy of them may be out of date.
@@ -1637,14 +1648,15 @@ fn sampler(app: AppHandle) {
             // Each tray change waits for Explorer, on the thread that runs the windows. So hidden
             // icons and unchanged tips are skipped, and all of it while the taskbar is busy.
             let ready = taskbar::answers();
+            let accent = colours::own_accent(&settings.accent).unwrap_or(ACCENT);
             if let Some(t) = app.tray_by_id("cpu").filter(|_| ready && settings.show_cpu_icon) {
                 let v: Vec<_> = cpu_hist.iter().copied().collect();
-                let _ = t.set_icon(Some(icon(icons::chart(&v, ACCENT))));
+                let _ = t.set_icon(Some(icon(icons::chart(&v, accent))));
                 let _ = t.set_tooltip(Some(tips.cpu));
             }
             if let Some(t) = app.tray_by_id("mem").filter(|_| ready && settings.show_mem_icon) {
                 let v: Vec<_> = mem_hist.iter().copied().collect();
-                let _ = t.set_icon(Some(icon(icons::chart(&v, ACCENT))));
+                let _ = t.set_icon(Some(icon(icons::chart(&v, accent))));
                 let _ = t.set_tooltip(Some(tips.mem));
             }
             if let Some(t) = app.tray_by_id("rig") {
@@ -1682,7 +1694,7 @@ fn sampler(app: AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    if taskbar::ran_as_guard() {
+    if taskbar::ran_as_guard() || windows_tools::ran_as_guard() {
         return;
     }
     let settings = load_settings();
@@ -1771,7 +1783,29 @@ pub fn run() {
             tweaks::tweaks_changed,
             windows_tools::tools_board,
             windows_tools::tools_set,
-            windows_tools::tools_run
+            windows_tools::tools_run,
+            style::style_state,
+            style::style_set,
+            style::style_choose,
+            style::style_part,
+            style::style_save,
+            style::style_rename,
+            style::style_delete,
+            style::style_reset,
+            style::style_import,
+            style::style_export,
+            style::style_skip,
+            style::style_programs,
+            style::style_buttons,
+            colours::colours_kept,
+            colours::colours_save,
+            colours::colours_used,
+            colours::colour_pick,
+            colours::colour_accent,
+            colours::colour_app,
+            colours::colours_windows,
+            colours::colours_windows_set,
+            colours::colours_windows_undo
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -1819,6 +1853,8 @@ pub fn run() {
             // Puts back a power or fan change that was on trial when Ace Rig last ended.
             gpu::start();
             windows_tools::start(&handle);
+            // On its own: with many windows open it need not hold up the start.
+            std::thread::spawn(style::start);
             // Puts back a gaming mode that was on when Ace Rig last ended.
             modes::start(&handle);
             wallpaper_watch(handle.clone());
