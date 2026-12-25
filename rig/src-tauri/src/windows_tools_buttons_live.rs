@@ -135,6 +135,46 @@ fn covers_what_it_is_sure_of_and_leaves_the_rest() {
     });
 }
 
+/// Programs that never answer: each holds one thread at most, and all together no more than a few.
+#[test]
+fn stuck_programs_do_not_pile_up_threads() {
+    private(|| {
+        let none_open = || OPEN.lock().unwrap().is_empty();
+        assert!(soon(none_open));
+        let mut other = Other::new();
+        let stuck: Vec<Win> = (0..MOST_OPEN + 2).map(|_| other.open("stuck")).collect();
+        let job = |w: Win| Job { window: w, key: key(w), active: false, touched: false, recipe: None };
+        let count = |w: Win| OPEN.lock().unwrap().iter().filter(|o| **o == w).count();
+        for w in stuck.iter().cycle().take(stuck.len() * 3) {
+            // Held for good by a program that does not answer, as its picture or its buttons would be.
+            question(*w, 5, || {
+                std::thread::sleep(Duration::from_millis(3000));
+                Ok(())
+            });
+            assert!(count(*w) <= 1);
+            assert!(OPEN.lock().unwrap().len() <= MOST_OPEN);
+        }
+        assert_eq!(OPEN.lock().unwrap().len(), MOST_OPEN);
+        assert!(!may_ask(stuck[0]) && !may_ask(stuck[MOST_OPEN]));
+        assert!(look_at(&job(stuck[0])).found.is_none(), "nothing is asked, and nothing new is known");
+
+        // Meanwhile what is known about other windows stays, and nothing waits.
+        let own = Own::plain();
+        let mut e = rig();
+        put_on(&mut e, dress(Kind::Cassette), own.w);
+        assert!(!cover(&e, own.w).asked && !covered(&e, own.w));
+        std::thread::sleep(Duration::from_millis(2500));
+        assert!(soon(none_open), "each lets go once it is answered");
+        e.style.covers.look_again();
+        live_on(&mut e, 900, own.w);
+        assert!(covered(&e, own.w));
+        e.undo_all();
+        // Even a question that breaks down lets go.
+        assert_eq!(question::<()>(own.w, 500, || panic!("as meant")), None);
+        assert!(soon(|| may_ask(own.w)));
+    });
+}
+
 #[test]
 fn the_pointer_is_seen_on_the_right_button() {
     private(|| {
