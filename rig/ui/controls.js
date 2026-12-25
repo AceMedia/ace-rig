@@ -54,6 +54,7 @@ function valueWords(c, v) {
 //   run(c)       runs an action
 //   undo(c)      puts one setting back as it was; when missing, its default is sent instead
 //   canUndo(c)   whether there is something to put back
+//   older(c)     { label, run } for a second, older state to go back to, or nothing
 //   mark         { x, label } a position to point out on a curve
 //   redraw()     draws the list again from the latest state
 const drafts = new Map(); // changes not sent yet, so that a redraw does not lose them
@@ -92,7 +93,13 @@ function controlRow(c, ctx) {
       try { await ctx.undo(c); } catch (e) { toast(e?.message ?? e, true); }
       ctx.redraw();
     } }, ctx.undo ? 'Put back as it was' : valueWords(c, c.default) ? 'Put back to ' + valueWords(c, c.default) : 'Put back') : null;
-  const words = el('div', {}, el('div', { class: 'name' }, c.label), c.help ? el('div', { class: 'help' }, c.help) : null, notes, back);
+  const older = off ? null : ctx.older?.(c);
+  const further = older ? el('button', { type: 'button', class: 'quiet', 'data-k': k + '/older', 'aria-label': older.label + ': ' + c.label, onclick: async () => {
+    clearTimeout(timers.get(k)); drafts.delete(k);
+    try { await older.run(); } catch (e) { toast(e?.message ?? e, true); }
+    ctx.redraw();
+  } }, older.label) : null;
+  const words = el('div', {}, el('div', { class: 'name' }, c.label), c.help ? el('div', { class: 'help' }, c.help) : null, notes, back, back && further ? el('br') : null, further);
   const wide = c.kind === 'curve' || (c.kind === 'choice' && segments(c));
   return el('div', { class: 'field control' + (wide && c.kind === 'curve' ? ' stack' : '') + (off ? ' off' : ''), 'data-kind': c.kind, role: 'group', 'aria-label': c.label }, words, KINDS[c.kind] ? KINDS[c.kind](row) : el('span', { class: 'muted' }, 'This kind of setting needs a newer window.'));
 }

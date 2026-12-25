@@ -1817,7 +1817,8 @@ pub fn run() {
             colours::colour_app,
             colours::colours_windows,
             colours::colours_windows_set,
-            colours::colours_windows_undo
+            colours::colours_windows_undo,
+            colours::colours_windows_undo_all
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
