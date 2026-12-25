@@ -94,32 +94,32 @@ fn be_an_ace_rig_that_crashes() {
     std::thread::sleep(Duration::from_secs(60));
 }
 
-fn again(test: &str) -> Command {
+pub fn again(test: &str) -> Command {
     use std::os::windows::process::CommandExt;
     let mut c = Command::new(std::env::current_exe().unwrap());
-    c.args(["--ignored", "--nocapture", "--exact"]).arg(format!("windows_tools::os::style::live::{test}"));
+    c.args(["--ignored", "--nocapture", "--exact"]).arg(format!("windows_tools::os::{test}"));
     c.env(DESKTOP, desktop_name()).creation_flags(0x0800_0000).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     c
 }
 
-struct Other {
+pub struct Other {
     child: Child,
     tell: Option<ChildStdin>,
     says: std::io::Lines<BufReader<std::process::ChildStdout>>,
 }
 
 impl Other {
-    fn run(mut c: Command) -> Other {
+    pub fn run(mut c: Command) -> Other {
         let mut child = c.spawn().unwrap();
         Other { tell: child.stdin.take(), says: BufReader::new(child.stdout.take().unwrap()).lines(), child }
     }
-    fn new() -> Other {
-        Other::run(again("be_another_program"))
+    pub fn new() -> Other {
+        Other::run(again("style::live::be_another_program"))
     }
-    fn number(&mut self) -> isize {
+    pub fn number(&mut self) -> isize {
         self.says.by_ref().map_while(Result::ok).find_map(|l| l.strip_prefix("window ")?.trim().parse().ok()).unwrap()
     }
-    fn open(&mut self, kind: &str) -> Win {
+    pub fn open(&mut self, kind: &str) -> Win {
         writeln!(self.tell.as_mut().unwrap(), "{kind}").unwrap();
         self.number()
     }
@@ -142,12 +142,13 @@ fn full() -> Dress {
         backdrop: Some(2),
         title: Paint::Rgb([0, 0x80, 0]),
         text: red,
+        buttons: None,
         skip: Vec::new(),
     }
 }
 
 /// A window as Windows draws it: its size and pixels, as 0xAARRGGBB.
-fn picture(w: Win) -> (i32, i32, Vec<u32>) {
+pub fn picture(w: Win) -> (i32, i32, Vec<u32>) {
     let r = bounds(w).unwrap();
     let (cw, ch) = (r.2 - r.0, r.3 - r.1);
     let mut px = vec![0u32; (cw * ch) as usize];
@@ -168,7 +169,7 @@ fn picture(w: Win) -> (i32, i32, Vec<u32>) {
     (cw, ch, px)
 }
 
-fn keep(name: &str, (w, h, px): &(i32, i32, Vec<u32>)) {
+pub fn keep(name: &str, (w, h, px): &(i32, i32, Vec<u32>)) {
     let Ok(dir) = std::env::var("ACE_RIG_TEST_PICTURES") else { return };
     let mut f = b"BM".to_vec();
     f.extend((54 + px.len() as u32 * 4).to_le_bytes());
@@ -462,7 +463,7 @@ fn a_crash_leaves_windows_as_they_were() {
         std::thread::sleep(Duration::from_millis(400));
         let before = picture(a);
         let file = std::env::temp_dir().join(format!("acerig-style-crash-{}.json", std::process::id()));
-        let mut c = again("be_an_ace_rig_that_crashes");
+        let mut c = again("style::live::be_an_ace_rig_that_crashes");
         c.env("ACE_RIG_TEST_LIST", &file);
         let mut rig = Other::run(c);
         assert_eq!(rig.number(), 2);

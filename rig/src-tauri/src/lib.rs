@@ -11,6 +11,7 @@ mod live;
 mod perf;
 mod reg;
 mod startup;
+mod buttons_art;
 mod style;
 mod switches;
 mod taskbar;
@@ -1632,7 +1633,8 @@ pub fn run() {
             style::style_import,
             style::style_export,
             style::style_skip,
-            style::style_programs
+            style::style_programs,
+            style::style_buttons
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

@@ -447,7 +447,7 @@ pub fn start(app: &tauri::AppHandle) {
     });
 }
 
-pub use os::{build, dress, dress_trouble, programs, ran_as_guard};
+pub use os::{accent, build, buttons_left, dress, dress_trouble, programs, ran_as_guard};
 
 /// Undoes everything the tools did. Safe to call more than once.
 pub fn stop() {
@@ -529,6 +529,12 @@ mod os {
     }
     pub fn build() -> u32 {
         0
+    }
+    pub fn accent() -> [u8; 3] {
+        [0, 0x78, 0xd4]
+    }
+    pub fn buttons_left() -> Vec<(String, String)> {
+        Vec::new()
     }
     pub fn programs() -> Vec<String> {
         Vec::new()

@@ -7,6 +7,7 @@
 //!
 //! The thread of the window tools does the work, because the outline is the border it draws.
 
+use crate::buttons_art::{self as art, Buttons, Inactive};
 use crate::controls::{Choice, Control, Kind};
 use crate::windows_tools as tools;
 use serde::Serialize;
@@ -77,12 +78,13 @@ const PARTS: [(&str, &str, bool); 6] = [
     ("outline", "Outlines", true),
     ("title_bar", "Title bar", true),
     ("glass", "Glass", true),
-    ("buttons", "Window buttons", false),
+    ("buttons", "Window buttons", true),
     ("dock", "Dock and taskbar", false),
 ];
 
 /// Start of an id, and the heading its fields are under on the Windows page.
-const GROUPS: [(&str, &str); 5] = [
+const GROUPS: [(&str, &str); 6] = [
+    ("buttons.", "Window buttons"),
     ("outline.active.", "Outline of the active window"),
     ("outline.others.", "Outline of the other windows"),
     ("corners.", "Corners"),
@@ -92,12 +94,14 @@ const GROUPS: [(&str, &str); 5] = [
 
 const LEAVE: (&str, &str) = (WINDOWS, "As Windows has it");
 const ACCENT: (&str, &str) = ("accent", "Windows accent colour");
+/// For a colour that is the button style's own.
+const OWN: (&str, &str) = ("style", "The style's own");
 
 const fn field(id: &'static str, label: &'static str, help: &'static str, shape: Shape, plain: Plain) -> Field {
     Field { id, label, help, shape, plain }
 }
 
-const FIELDS: [Field; 21] = [
+const FIELDS: [Field; 27] = [
     field("outline.active.on", "Draw an outline", "Around the window you are using. Not on maximised windows or over full-screen games.", Shape::Switch, Plain::Off),
     field("outline.active.colour", "Colour", "", Shape::Colour(&[ACCENT]), Plain::Word("accent")),
     field("outline.active.fade_to", "Fade to", "A second colour, from the top left to the bottom right.", Shape::Colour(&[("none", "One colour only"), ACCENT]), Plain::Word("none")),
@@ -117,7 +121,13 @@ const FIELDS: [Field; 21] = [
     field("title_bar.colour", "Colour", "A colour here covers the glass on the title bar.", Shape::Colour(&[LEAVE, ACCENT]), Plain::Word(WINDOWS)),
     field("title_bar.text", "Text colour", "", Shape::Colour(&[LEAVE, ACCENT]), Plain::Word(WINDOWS)),
     field("glass.backdrop", "Behind the window", "Mica takes its tint from your wallpaper. Acrylic blurs what is behind the window.", Shape::Pick(&[LEAVE, ("none", "None"), ("mica", "Mica"), ("acrylic", "Acrylic"), ("tabbed", "Mica, stronger tint")]), Plain::Word(WINDOWS)),
-    field("buttons.style", "Window buttons", "", Shape::Pick(&[LEAVE, ("cassette", "Cassette"), ("traffic", "Traffic lights"), ("linux", "Linux")]), Plain::Word(WINDOWS)),
+    field("buttons.style", "Minimise, maximise and close", "Drawn over Windows' own buttons, which still do the work. They stay at the top right in every style.", Shape::Pick(&[LEAVE, ("cassette", "Cassette"), ("traffic", "Traffic lights"), ("linux", "Linux, round"), ("linux_plain", "Linux, symbols only")]), Plain::Word(WINDOWS)),
+    field("buttons.size", "Size", "How much of the title bar's height they may use.", Shape::Number(60, 100, 5, "%"), Plain::Number(90)),
+    field("buttons.symbols", "Symbols", "", Shape::Pick(&[("always", "Always"), ("hover", "When the pointer is on them")]), Plain::Word("always")),
+    field("buttons.minimise", "Minimise", "", Shape::Colour(&[OWN, ACCENT]), Plain::Word(OWN.0)),
+    field("buttons.maximise", "Maximise", "", Shape::Colour(&[OWN, ACCENT]), Plain::Word(OWN.0)),
+    field("buttons.close", "Close", "", Shape::Colour(&[OWN, ACCENT]), Plain::Word(OWN.0)),
+    field("buttons.inactive", "On windows you are not using", "They look awake again when the pointer is on them.", Shape::Pick(&[("same", "The same"), ("faded", "Faded"), ("grey", "Grey")]), Plain::Word("faded")),
     field("dock.style", "Dock and taskbar", "", Shape::Pick(&[LEAVE, ("dock", "Dock"), ("slim", "Slim")]), Plain::Word(WINDOWS)),
 ];
 
@@ -281,16 +291,18 @@ impl Look {
 type Ready = (&'static str, &'static str, &'static str, &'static [(&'static str, Plain)]);
 
 const READY: [Ready; 4] = [
-    ("macos", "macOS", "Round corners, frosted title bars and no line around windows.", &[
+    // No glass here: buttons can only be drawn on a title bar of one colour.
+    ("macos", "macOS", "Traffic lights, round corners and no line around windows.", &[
         ("corners.style", Plain::Word("round")),
         ("outline.active.line", Plain::Word("none")),
         ("outline.others.line", Plain::Word("none")),
-        ("glass.backdrop", Plain::Word("acrylic")),
         ("buttons.style", Plain::Word("traffic")),
+        ("buttons.symbols", Plain::Word("hover")),
+        ("buttons.inactive", Plain::Word("grey")),
         ("dock.style", Plain::Word("dock")),
     ]),
     ("windows", "Windows", "Everything as Windows has it.", &[]),
-    ("linux", "Linux", "Dark title bars, slightly round corners and a blue outline.", &[
+    ("linux", "Linux", "Dark title bars with round buttons, slightly round corners and a blue outline.", &[
         ("corners.style", Plain::Word("small")),
         ("outline.active.on", Plain::On),
         ("outline.active.colour", Plain::Word("#3584e4")),
@@ -304,7 +316,7 @@ const READY: [Ready; 4] = [
         ("title_bar.text", Plain::Word("#ffffff")),
         ("buttons.style", Plain::Word("linux")),
     ]),
-    ("pixel", "Ace Pixel", "Square corners and a glowing outline from pink to cyan.", &[
+    ("pixel", "Ace Pixel", "Cassette buttons, square corners and a glowing outline from pink to cyan.", &[
         ("corners.style", Plain::Word("square")),
         ("outline.active.on", Plain::On),
         ("outline.active.colour", Plain::Word("#ff4fd8")),
@@ -369,6 +381,8 @@ pub struct Dress {
     pub backdrop: Option<u32>,
     pub title: Paint,
     pub text: Paint,
+    /// None leaves Windows' own.
+    pub buttons: Option<Buttons>,
     /// Programs to leave alone, as "name.exe".
     pub skip: Vec<String>,
 }
@@ -396,6 +410,26 @@ impl Look {
         }
     }
 
+    fn buttons(&self) -> Option<Buttons> {
+        Some(Buttons {
+            kind: match self.word("buttons.style") {
+                "cassette" => art::Kind::Cassette,
+                "traffic" => art::Kind::Traffic,
+                "linux" => art::Kind::Linux,
+                "linux_plain" => art::Kind::LinuxPlain,
+                _ => return None,
+            },
+            size: self.number("buttons.size"),
+            on_hover: self.word("buttons.symbols") == "hover",
+            colours: ["buttons.minimise", "buttons.maximise", "buttons.close"].map(|id| self.paint(id)),
+            inactive: match self.word("buttons.inactive") {
+                "faded" => Inactive::Faded,
+                "grey" => Inactive::Grey,
+                _ => Inactive::Same,
+            },
+        })
+    }
+
     fn dress(&self, skip: &[String]) -> Dress {
         Dress {
             active: self.edge("active"),
@@ -420,6 +454,7 @@ impl Look {
             },
             title: self.paint("title_bar.colour"),
             text: self.paint("title_bar.text"),
+            buttons: self.buttons(),
             skip: skip.to_vec(),
         }
     }
@@ -639,6 +674,9 @@ fn board(look: &Look, build: u32) -> Vec<Control> {
             if is_detail && !look.is_on(&format!("{start}on")) {
                 continue;
             }
+            if start == "buttons." && f.id != "buttons.style" && look.word("buttons.style") == WINDOWS {
+                continue;
+            }
             let choices = |words: Words| words.iter().map(|w| Choice { value: w.0.into(), label: w.1.into() }).collect();
             let kind = match &f.shape {
                 Shape::Switch => Kind::Toggle,
@@ -681,6 +719,8 @@ pub struct State {
     parts: Vec<Part>,
     controls: Vec<Control>,
     skip: Vec<String>,
+    /// Programs with a window open that keep Windows' buttons for now, each with why.
+    buttons_left: Vec<(String, String)>,
     /// What could not be done, in words.
     trouble: Option<String>,
 }
@@ -699,7 +739,7 @@ fn show(s: &Saved, build: u32, trouble: Option<String>) -> State {
         })
         .collect();
     let changed = s.look(&s.chosen).is_none_or(|l| built().any(|p| l.part(p.0) != s.now.part(p.0)));
-    State { on: s.on, chosen: s.chosen.clone(), changed, parts, looks, mixes, now: s.now.values.clone(), controls: board(&s.now, build), skip: s.skip.clone(), trouble }
+    State { on: s.on, chosen: s.chosen.clone(), changed, parts, looks, mixes, now: s.now.values.clone(), controls: board(&s.now, build), skip: s.skip.clone(), buttons_left: Vec::new(), trouble }
 }
 
 /// Writes a look to a new file in `folder` and answers with where. Never over another file.
@@ -753,7 +793,7 @@ fn saved() -> Saved {
 }
 
 fn state() -> State {
-    show(&saved(), tools::build(), tools::dress_trouble())
+    State { buttons_left: tools::buttons_left(), ..show(&saved(), tools::build(), tools::dress_trouble()) }
 }
 
 /// Changes the choices: windows first, then the file, and neither if one of them fails.
@@ -863,6 +903,45 @@ pub async fn style_programs() -> Result<Vec<String>, String> {
     later(|| Ok(tools::programs())).await
 }
 
+/// A picture for the page. The pixels are red, green, blue and how solid, two hex digits each.
+#[derive(Serialize)]
+pub struct Picture {
+    width: i32,
+    height: i32,
+    pixels: String,
+}
+
+/// The buttons a look would give a window, drawn as they are on windows. `values` are fields of
+/// a look, `on` is the button under the pointer and `behind` the title bar's colour.
+#[tauri::command]
+pub async fn style_buttons(values: Map<String, Value>, scale: f32, active: bool, on: Option<usize>, down: bool, behind: [u8; 3]) -> Option<Picture> {
+    picture(&values, scale, active, on, down, behind, tools::accent())
+}
+
+fn picture(values: &Map<String, Value>, scale: f32, active: bool, on: Option<usize>, down: bool, behind: [u8; 3], accent: [u8; 3]) -> Option<Picture> {
+    let mut look = Look::default();
+    for (id, v) in values {
+        let _ = look.set(id, v);
+    }
+    let buttons = look.buttons()?;
+    let scale = if scale.is_finite() { scale.clamp(0.25, 4.0) } else { 1.0 };
+    let p = |v: f32| (v * scale).round() as i32;
+    let place = |from: f32, to: f32| Some((p(from), 0, p(to), p(30.0)));
+    let mut states = [art::State::Rest; 3];
+    if let Some(s) = on.and_then(|i| states.get_mut(i)) {
+        *s = if down { art::State::Down } else { art::State::Hover };
+    }
+    let size = (p(140.0), p(30.0));
+    let scene = art::Scene { size, scale, places: [place(0.0, 47.0), place(47.0, 93.0), place(93.0, 140.0)], states, restore: false, active, behind, accent };
+    let mut pixels = String::with_capacity((size.0 * size.1 * 8) as usize);
+    for px in art::draw(&buttons, &scene) {
+        let a = px >> 24;
+        let c = |shift: u32| if a == 0 { 0 } else { ((px >> shift & 255) * 255 / a).min(255) };
+        pixels.push_str(&format!("{:02x}{:02x}{:02x}{a:02x}", c(16), c(8), c(0)));
+    }
+    Some(Picture { width: size.0, height: size.1, pixels })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -897,10 +976,10 @@ mod tests {
             let built = PARTS.iter().find(|p| p.0 == f.part()).unwrap().2;
             assert_eq!(built, GROUPS.iter().any(|g| f.id.starts_with(g.0)), "{} is on the page if it is built", f.id);
         }
-        let all = look(&[("outline.active.on", json!(true)), ("outline.others.on", json!(true))]);
+        let all = look(&[("outline.active.on", json!(true)), ("outline.others.on", json!(true)), ("buttons.style", json!("linux"))]);
         let built = FIELDS.iter().filter(|f| PARTS.iter().any(|p| p.0 == f.part() && p.2)).count();
         assert_eq!(board(&all, 26200).len(), built, "and every built one is there");
-        assert_eq!(board(&Look::default(), 26200).len(), built - 10, "an outline that is off asks for no details");
+        assert_eq!(board(&Look::default(), 26200).len(), built - 16, "an outline that is off asks for no details, nor do Windows' own buttons");
     }
 
     #[test]
@@ -982,7 +1061,11 @@ mod tests {
         }
         assert_eq!(ready("windows").unwrap().values, Look::default().values);
         let d = ready("macos").unwrap().dress(&[]);
-        assert_eq!((d.corners, d.backdrop, d.active.on, d.active.line), (Some(2), Some(3), false, Paint::Nothing));
+        assert_eq!((d.corners, d.backdrop, d.active.on, d.active.line), (Some(2), None, false, Paint::Nothing));
+        assert_eq!(d.buttons, Some(Buttons { kind: art::Kind::Traffic, size: 90, on_hover: true, colours: [Paint::Windows; 3], inactive: Inactive::Grey }));
+        assert_eq!(["windows", "linux", "pixel"].map(|id| ready(id).unwrap().buttons().map(|b| b.kind)), [None, Some(art::Kind::Linux), Some(art::Kind::Cassette)]);
+        // Drawn buttons need a title bar of one colour, so no ready-made look asks for both.
+        assert!(READY.iter().all(|r| ready(r.0).is_some_and(|l| l.word("buttons.style") == WINDOWS || l.word("glass.backdrop") == WINDOWS)));
         let d = ready("linux").unwrap().dress(&[]);
         assert_eq!((d.corners, d.dark, d.title, d.active.colour), (Some(3), Some(true), Paint::Rgb([0x30; 3]), Paint::Rgb([0x35, 0x84, 0xe4])));
         let d = ready("pixel").unwrap().dress(&[]);
@@ -1006,10 +1089,10 @@ mod tests {
         s.choose_part("outline", "windows").unwrap();
         assert!(!s.dress().active.on);
         assert_eq!(from(&show(&s, 26200, None), "outline"), "windows");
-        for (part, look) in [("buttons", "macos"), ("nope", "macos"), ("corners", "nope"), ("corners", "mix:nope")] {
+        for (part, look) in [("dock", "macos"), ("nope", "macos"), ("corners", "nope"), ("corners", "mix:nope")] {
             assert!(s.choose_part(part, look).is_err());
         }
-        for (id, v) in [("buttons.style", json!("traffic")), ("corners", json!("round")), ("corners.style", json!("oval")), ("on", json!(1)), ("nope", json!(true))] {
+        for (id, v) in [("dock.style", json!("slim")), ("buttons.style", json!("round")), ("buttons.close", json!("red")), ("corners", json!("round")), ("corners.style", json!("oval")), ("on", json!(1)), ("nope", json!(true))] {
             assert!(s.change(id, &v).is_err(), "{id}");
         }
         s.change("on", &json!(false)).unwrap();
@@ -1056,7 +1139,7 @@ mod tests {
         assert_eq!(s.mixes.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["Ace Pixel (2)", "Ace Pixel (3)", "Ace Pixel (4)"]);
         assert!(!s.on && s.dress() == Dress::default(), "nothing changes until it is chosen");
         s.choose("mix:Ace Pixel (3)").unwrap();
-        assert_eq!(s.now.word("buttons.style"), "cassette", "kept for a version that can do it");
+        assert_eq!((s.now.word("buttons.style"), s.now.word("dock.style")), ("cassette", "slim"), "the dock is kept for a version that can do it");
         while s.mixes.len() < MOST_MIXES {
             s.import(&text).unwrap();
         }
@@ -1074,6 +1157,27 @@ mod tests {
         assert_eq!((s.on, s.chosen.as_str(), s.mixes.len()), (false, "windows", 1));
         assert_eq!(s.now.word("title_bar.colour"), "#303030");
         assert_eq!(s.skip, ["notepad.exe"]);
+    }
+
+    #[test]
+    fn buttons_from_before_they_could_be_drawn() {
+        // Files of the first version had only the style.
+        let (l, left_out) = Look::import(r#"{"format":"ace-rig-look","version":1,"name":"x","parts":{"buttons":{"style":"linux"}}}"#).unwrap();
+        assert!(left_out.is_empty());
+        assert_eq!(l.buttons(), Some(Buttons { kind: art::Kind::Linux, size: 90, on_hover: false, colours: [Paint::Windows; 3], inactive: Inactive::Faded }));
+        let l = look(&[("buttons.style", json!("cassette")), ("buttons.close", json!("#102030")), ("buttons.size", json!(7))]);
+        let b = l.buttons().unwrap();
+        assert_eq!((b.size, b.colours), (60, [Paint::Windows, Paint::Windows, Paint::Rgb([0x10, 0x20, 0x30])]));
+    }
+
+    #[test]
+    fn the_picture_for_the_page() {
+        let values = |v: Value| v.as_object().unwrap().clone();
+        let of = |v: Value, scale| picture(&values(v), scale, true, Some(9), false, [0x20; 3], [0; 3]);
+        assert!(of(json!({ "buttons.style": "windows" }), 1.0).is_none());
+        let p = of(json!({ "buttons.style": "traffic", "nope": 1, "buttons.size": "x" }), 1.5).unwrap();
+        assert_eq!((p.width, p.height, p.pixels.len()), (210, 45, 210 * 45 * 8));
+        assert!(of(json!({ "buttons.style": "linux" }), f32::NAN).is_some_and(|p| p.width == 140));
     }
 
     #[test]

@@ -5,6 +5,7 @@
 //! look is turned off, by the guard when Ace Rig ends without doing that, and by the next Ace
 //! Rig if there was no guard either. The outlines are windows of Ace Rig's own, so they go with it.
 
+use super::buttons::Covers;
 use super::*;
 use crate::style::{Dress, Edge, Paint};
 use std::collections::HashSet;
@@ -58,6 +59,11 @@ pub fn radius(w: Win) -> f32 {
         Some(3) => 4.0,
         _ => 8.0,
     }
+}
+
+/// The title bar shows Mica or acrylic, unless a colour covers it.
+pub fn glass(w: Win) -> bool {
+    matches!(get(w, BACKDROP), Some(2..=4))
 }
 
 fn cloaked(w: Win) -> bool {
@@ -200,6 +206,8 @@ pub struct Styler {
     taken_back: HashMap<(Win, u32), u32>,
     /// Outlines of the windows that are not in front.
     lines: HashMap<Win, Border>,
+    /// Ace Rig's buttons over those of windows.
+    pub covers: Covers,
     front: Win,
     file: PathBuf,
     /// Has to be there before anything is changed that would outlive Ace Rig.
@@ -221,12 +229,12 @@ impl Styler {
     pub fn new() -> Styler {
         let file = list_file();
         recover(&file, None);
-        Styler { want: Dress::default(), known: HashMap::new(), worn: HashMap::new(), taken_back: HashMap::new(), lines: HashMap::new(), front: 0, file, guard: if cfg!(test) { || Ok(()) } else { start_guard }, trouble: None }
+        Styler { want: Dress::default(), known: HashMap::new(), worn: HashMap::new(), taken_back: HashMap::new(), lines: HashMap::new(), covers: Covers::new(), front: 0, file, guard: if cfg!(test) { || Ok(()) } else { start_guard }, trouble: None }
     }
 
     /// Whether there is anything to keep up with.
     pub fn busy(&self) -> bool {
-        self.want.active.on || self.want.others.on || self.frames()
+        self.want.active.on || self.want.others.on || self.want.buttons.is_some() || self.frames()
     }
 
     /// Whether the look changes the frames of windows, and not only draws around them.
@@ -241,7 +249,7 @@ impl Styler {
 
     /// The windows whose moves matter.
     pub fn outlined(&self) -> impl Iterator<Item = Win> + '_ {
-        self.lines.keys().copied()
+        self.lines.keys().copied().chain(self.covers.windows())
     }
 
     /// Changes over to another look. The next `sync` does the rest.
@@ -249,6 +257,10 @@ impl Styler {
         self.want = want;
         self.taken_back.clear();
         self.trouble = None;
+        if self.want.buttons.is_none() {
+            self.covers.clear();
+        }
+        self.covers.look_again();
         if !self.busy() {
             self.undress();
         }
@@ -261,6 +273,7 @@ impl Styler {
     /// Takes everything off, everywhere.
     pub fn undress(&mut self) {
         self.lines.clear();
+        self.covers.clear();
         self.known.clear();
         self.worn.drain().for_each(|(_, w)| w.put_back());
         self.nothing_worn();
@@ -322,6 +335,9 @@ impl Styler {
             return;
         }
         if !all && front == self.front {
+            if let Some(look) = self.want.buttons.filter(|_| !quiet) {
+                moved.iter().for_each(|w| self.covers.follow(&look, *w, accent));
+            }
             for w in moved.iter().filter(|w| self.lines.contains_key(w)).copied().collect::<Vec<_>>() {
                 let ok = !quiet && self.suits(w);
                 self.outline(w, ok, accent);
@@ -337,6 +353,12 @@ impl Styler {
         if self.trouble.is_none() && (self.frames() || !self.worn.is_empty()) {
             self.frame_all(&suited, front, accent);
         }
+        if let Some(look) = self.want.buttons {
+            // Nothing while a game or a presentation has the screen. After the frames, since the
+            // buttons go by the title bar's colour.
+            let covered: Vec<(Win, String)> = suited.iter().filter(|_| !quiet).map(|w| (*w, self.known.get(w).map(|k| k.exe.clone()).unwrap_or_default())).collect();
+            self.covers.sync(&look, &covered, front, self.want.title != Paint::Windows, accent);
+        }
         self.lines.retain(|w, _| *w != front && suited.contains(w) && !minimised(*w));
         if self.want.others.on {
             for w in suited.into_iter().filter(|w| *w != front) {
@@ -344,6 +366,12 @@ impl Styler {
             }
         } else {
             self.lines.clear();
+        }
+    }
+
+    pub fn beat(&mut self, accent: [u8; 3]) {
+        if let Some(look) = self.want.buttons {
+            self.covers.beat(&look, accent);
         }
     }
 
@@ -452,4 +480,4 @@ pub fn programs() -> Vec<String> {
 
 #[cfg(test)]
 #[path = "windows_tools_style_live.rs"]
-mod live;
+pub mod live;

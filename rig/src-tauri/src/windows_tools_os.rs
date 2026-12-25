@@ -32,6 +32,8 @@ const TOPMOST: Win = -1;
 const NOTOPMOST: Win = -2;
 /// Work is waiting in the channel.
 const WM_WORK: u32 = WM_APP + 1;
+/// The thread behind the window buttons found something out.
+const WM_BUTTONS: u32 = WM_APP + 3;
 /// A window we follow moved, or another came to the front.
 const WM_SYNC: u32 = WM_APP + 2;
 const STUCK: &str = "That program is not responding, so its window was left alone.";
@@ -152,7 +154,7 @@ fn scale(w: Win) -> f32 {
     }
 }
 
-fn accent() -> [u8; 3] {
+pub fn accent() -> [u8; 3] {
     let v = crate::reg::Reg::num(&crate::reg::Windows, crate::reg::Root::User, r"Software\Microsoft\Windows\DWM", "AccentColor").unwrap_or(0xffd4_7800);
     [v as u8, (v >> 8) as u8, (v >> 16) as u8]
 }
@@ -578,6 +580,11 @@ impl Overlay {
     }
 
     fn paint(&self, size: (i32, i32), pixels: &[u32]) {
+        self.paint_at(size, pixels, 255);
+    }
+
+    /// `solid` is for the whole picture, on top of what each pixel has.
+    fn paint_at(&self, size: (i32, i32), pixels: &[u32], solid: u8) {
         debug_assert_eq!(pixels.len(), (size.0 * size.1) as usize);
         unsafe {
             let dc = CreateCompatibleDC(std::ptr::null_mut());
@@ -589,7 +596,7 @@ impl Overlay {
                 std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits as *mut u32, pixels.len());
                 let old = SelectObject(dc, bitmap);
                 let (s, from) = (SIZE { cx: size.0, cy: size.1 }, POINT { x: 0, y: 0 });
-                let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+                let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: solid, AlphaFormat: AC_SRC_ALPHA as u8 };
                 UpdateLayeredWindow(self.0 as HWND, std::ptr::null_mut(), std::ptr::null(), &s, dc, &from, 0, &blend, ULW_ALPHA);
                 SelectObject(dc, old);
                 DeleteObject(bitmap);
@@ -1358,6 +1365,8 @@ fn engine(config: Config, muted_file: PathBuf, inbox: Receiver<Work>, ready: Sen
                     }
                 }
                 WM_SYNC if m.hwnd.is_null() => e.sync(front()),
+                WM_BUTTONS if m.hwnd.is_null() => e.style.beat(accent()),
+                WM_TIMER if m.hwnd.is_null() && e.style.covers.is_timer(m.wParam) => e.style.beat(accent()),
                 WM_TIMER if m.hwnd.is_null() && m.wParam == e.owed_timer => e.pay(),
                 WM_TIMER if m.hwnd.is_null() => {
                     ALL.set(true);
@@ -1428,9 +1437,12 @@ pub fn stop() {
     }
 }
 
+#[path = "windows_tools_buttons.rs"]
+mod buttons;
 #[path = "windows_tools_style.rs"]
 mod style;
 use crate::style::Dress;
+pub use buttons::buttons_left;
 pub use style::{build, programs, ran_as_guard};
 use style::{Line, Styler};
 
