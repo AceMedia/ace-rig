@@ -26,7 +26,7 @@ fn wsl_exe() -> PathBuf {
     PathBuf::from(root).join("System32").join("wsl.exe")
 }
 
-fn hidden(args: &[&str]) -> Command {
+pub fn hidden(args: &[&str]) -> Command {
     let mut c = Command::new(wsl_exe());
     c.args(args);
     #[cfg(windows)]
@@ -52,6 +52,35 @@ pub fn run(args: &[&str]) -> Result<String, String> {
     } else {
         let err = decode(&out.stderr);
         Err(if err.trim().is_empty() { text.trim().to_string() } else { err.trim().to_string() })
+    }
+}
+
+/// The same, given up on after a while.
+pub fn run_within(args: &[&str], wait: std::time::Duration) -> Result<String, String> {
+    within(hidden(args), wait)
+}
+
+fn within(mut command: Command, wait: std::time::Duration) -> Result<String, String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| format!("could not run wsl.exe: {e}"))?;
+    let mut out = child.stdout.take().ok_or("no answer from wsl.exe")?;
+    let (send, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = out.read_to_end(&mut bytes);
+        let _ = send.send(decode(&bytes));
+    });
+    let text = answer.recv_timeout(wait);
+    if text.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait();
+    let text = text.map_err(|_| "WSL did not answer in time.".to_string())?;
+    if status.is_ok_and(|s| s.success()) {
+        Ok(text)
+    } else {
+        Err(if text.trim().is_empty() { "WSL reported an error.".into() } else { text.trim().to_string() })
     }
 }
 
@@ -109,7 +138,7 @@ pub fn installed() -> bool {
 /// Listing distros does not start the WSL virtual machine.
 pub fn list_distros() -> Vec<Distro> {
     let reg = registry_distros();
-    let text = match run(&["--list", "--verbose"]) {
+    let text = match run_within(&["--list", "--verbose"], std::time::Duration::from_secs(15)) {
         Ok(t) => t,
         Err(_) => return Vec::new(),
     };
@@ -307,6 +336,25 @@ pub fn limits(text: &str) -> (Option<f64>, Option<u32>) {
 mod tests {
     use super::*;
 
+    /// On other programs, so that no distro is woken.
+    #[cfg(windows)]
+    #[test]
+    fn a_command_is_given_up_on_and_a_failure_is_one() {
+        use std::time::{Duration, Instant};
+        let cmd = |what: &str| {
+            let mut c = Command::new("cmd.exe");
+            c.args(["/d", "/c", what]).creation_flags(CREATE_NO_WINDOW);
+            c
+        };
+        assert_eq!(within(cmd("echo yes"), Duration::from_secs(30)).unwrap().trim(), "yes");
+        assert_eq!(within(cmd("echo no& exit 3"), Duration::from_secs(30)).unwrap_err(), "no");
+        assert!(within(cmd("exit 3"), Duration::from_secs(30)).is_err());
+        let mut slow = Command::new("ping.exe");
+        slow.args(["-n", "30", "127.0.0.1"]).creation_flags(CREATE_NO_WINDOW);
+        let at = Instant::now();
+        assert!(within(slow, Duration::from_millis(300)).unwrap_err().contains("in time"));
+        assert!(at.elapsed() < Duration::from_secs(15));
+    }
     #[test]
     fn distro_names_and_paths() {
         assert!(valid_name("Ubuntu-24.04") && valid_name("ace_dev"));

@@ -48,9 +48,11 @@ async fn find(app: &AppHandle) -> Result<Option<Update>, String> {
         .on_before_exit({
             let app = app.clone();
             move || {
+                crate::notify::stop();
                 crate::bar::stop();
                 crate::windows_tools::stop();
                 crate::gpu::stop();
+                crate::modes::stop(&app);
                 app.cleanup_before_exit();
             }
         })
@@ -91,6 +93,18 @@ pub async fn update_install(app: AppHandle) -> Result<(), String> {
 mod tests {
     use super::pubkey_set;
     use serde_json::json;
+
+    /// The installer ends Ace Rig without the usual exit, so it needs the same list.
+    #[test]
+    fn an_update_puts_back_what_quitting_does() {
+        let (lib, own) = (include_str!("lib.rs"), include_str!("update.rs"));
+        let quit = lib.split_once("tauri::RunEvent::Exit = event").unwrap().1;
+        let update = own.split_once(".on_before_exit(").unwrap().1;
+        for part in ["notify", "bar", "gpu", "windows_tools", "modes"] {
+            let stop = format!("{part}::stop(");
+            assert!(quit[..400].contains(&stop) && update[..600].contains(&stop), "{part}");
+        }
+    }
 
     #[test]
     fn empty_or_missing_pubkey_cannot_install() {

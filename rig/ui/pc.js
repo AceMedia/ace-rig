@@ -57,6 +57,19 @@ async function switchCard(ids, box, title) {
   } catch { box.replaceChildren(); }
 }
 
+const agreeToPauseInMode = (m) => confirmBox(`Let ${m.name} pause WSL?`, PAUSE_COSTS + '\nYou are asked when you turn the mode on yourself. A rule that turns it on when a game starts pauses WSL without asking.', 'Let it', true);
+
+// What each gaming mode does. The tray panel has the same controls, and turns them on and off.
+function modeCards() {
+  return (settings.modes || []).map((m) => {
+    const card = el('div', { class: 'card' });
+    const draw = (now) => redrawKeeping(card, () => card.replaceChildren(el('h3', {}, now.name), el('p', { class: 'muted' }, sentence(modeSays(now, hasWsl(snap))) + ' Turn it on from the tray panel. Leaving it puts back what it changed.'), modeEditor(now, settings.presets, hasWsl(snap), save, agreeToPauseInMode)));
+    const save = async (next) => { try { await invoke('quick_mode_edit', { mode: next }); m = next; } catch (e) { toast(e, true); } draw(m); };
+    draw(m);
+    return card;
+  });
+}
+
 // Gives an app its own line under Gaming, for the graphics card it should use.
 async function addCardChoice() {
   const v = await formBox('Add an app', 'The app gets the faster graphics card. You can change that afterwards in the list on this page.', [
@@ -87,8 +100,10 @@ const systemPages = {
         },
       }),
       el('div', { class: 'card linkrow' }, el('p', { class: 'muted' }, 'Choose which graphics card a game or app should use.'), key('Add an app', addCardChoice, 'btn-ghost')),
+      el('h2', { class: 'group' }, 'Gaming modes'),
+      ...modeCards(),
       el('h2', { class: 'group' }, 'When a game starts'),
-      el('div', { class: 'card linkrow' }, el('p', { class: 'muted' }, hasWsl(snap) ? 'A rule can shrink WSL or shut it down when a game starts, and put it back afterwards.' : 'Rules act on WSL, which is not installed here.'), key('Profiles and rules', () => go('rules'), 'btn-ghost')));
+      el('div', { class: 'card linkrow' }, el('p', { class: 'muted' }, hasWsl(snap) ? 'A rule can turn on a gaming mode, shrink WSL or shut it down when a game starts, and put it back afterwards.' : 'A rule can turn on a gaming mode when a game starts, and put things back afterwards.'), key('Profiles and rules', () => go('rules'), 'btn-ghost')));
     switchCard(['game_mode'], mode, 'Windows');
   },
 
