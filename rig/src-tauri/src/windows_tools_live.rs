@@ -618,6 +618,7 @@ fn the_eyedropper_opens_answers_and_goes() {
                 GetWindowDisplayAffinity(glass as HWND, &mut kept_out[1]);
             }
             println!("{what}: open after {:?}, left out of pictures of the screen: {kept_out:?}", asked.elapsed());
+            assert!(asked.elapsed() < Duration::from_millis(1500), "{what}: not held up by text input");
             assert!(crate::eyedropper::pick_after(join_desktop, Some(pretend), crate::eyedropper::LONGEST).is_err(), "one at a time");
             assert!(matches!(fade_now(cover), Ok(Some((_, 1, LWA_ALPHA)))), "and it takes the press");
             unsafe { PostMessageW(cover as HWND, message, key, 0) };

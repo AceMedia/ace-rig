@@ -121,6 +121,11 @@ mod os {
 
     thread_local!(static NOW: RefCell<Option<Picking>> = const { RefCell::new(None) });
 
+    #[link(name = "imm32")]
+    extern "system" {
+        fn ImmDisableIME(thread: u32) -> i32;
+    }
+
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(Some(0)).collect()
     }
@@ -311,6 +316,9 @@ mod os {
         let failed = |what: &str| format!("Windows did not make the {what}: {}", std::io::Error::last_os_error());
         unsafe {
             SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            // No text is typed here. Setting up text input can hold the first window that gets the
+            // keyboard for two seconds. Only this thread, and only before it has a window.
+            ImmDisableIME(0);
             let here = GetModuleHandleW(std::ptr::null());
             let (name, plain) = (wide("AceRigEyedropper"), wide("AceRigMagnifier"));
             let mut c: WNDCLASSW = std::mem::zeroed();
