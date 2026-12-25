@@ -67,6 +67,17 @@ pub fn find<'a>(running: impl Iterator<Item = &'a str>, list: &[String]) -> Opti
     None
 }
 
+/// The listed game that runs, as of the last look at the processes.
+static RUNNING: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+pub fn set_running(game: Option<String>) {
+    *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) = game;
+}
+
+pub fn running() -> Option<String> {
+    RUNNING.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 pub fn log(dir: &std::path::Path, msg: &str) {
     let _ = std::fs::create_dir_all(dir);
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("rig.log")) {

@@ -338,7 +338,7 @@ mod os {
     use windows_sys::Win32::System::Threading::{GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};
     use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
     use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, MDT_EFFECTIVE_DPI};
-    use windows_sys::Win32::UI::Shell::{Shell_NotifyIconW, NIF_INFO, NIIF_INFO, NIIF_RESPECT_QUIET_TIME, NIM_MODIFY, NOTIFYICONDATAW};
+    use windows_sys::Win32::UI::Shell::{SHQueryUserNotificationState, Shell_NotifyIconW, NIF_INFO, NIIF_INFO, NIIF_RESPECT_QUIET_TIME, NIM_MODIFY, NOTIFYICONDATAW, QUNS_RUNNING_D3D_FULL_SCREEN};
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
     fn wide(s: &str) -> Vec<u16> {
@@ -376,8 +376,10 @@ mod os {
         fn screens(&self) -> Vec<Screen> {
             screens()
         }
-        /// An app fills the screen.
+        /// A full-screen game runs, on whichever screen.
         fn game(&self) -> bool;
+        /// The screen that the app in front fills.
+        fn full_screen(&self) -> Option<Rect>;
         fn front(&self) -> isize {
             unsafe { GetForegroundWindow() as isize }
         }
@@ -423,9 +425,23 @@ mod os {
             crate::taskbar::bars_now()
         }
         fn game(&self) -> bool {
-            crate::taskbar::full_screen_in_front()
+            let mut s = 0;
+            if unsafe { SHQueryUserNotificationState(&mut s) } == 0 && s == QUNS_RUNNING_D3D_FULL_SCREEN {
+                return true;
+            }
+            // Windows does not count a borderless game, so the user's own list has to tell.
+            let Some(game) = crate::game::running() else { return false };
+            crate::taskbar::full_screen_windows().into_iter().any(|w| {
+                let mut pid = 0;
+                unsafe { GetWindowThreadProcessId(w as HWND, &mut pid) };
+                let path = program(pid);
+                let name = path.rsplit('\\').next().unwrap_or_default();
+                crate::game::find(std::iter::once(name), std::slice::from_ref(&game)).is_some()
+            })
         }
-    }
+        fn full_screen(&self) -> Option<Rect> {
+            crate::taskbar::full_screen_in_front()
+        }    }
 
     fn program(pid: u32) -> String {
         unsafe {
@@ -569,7 +585,23 @@ mod os {
                 return None;
             }
 
-            let (screens, bars) = (sight.screens(), sight.bars());
+            let screens = sight.screens();
+            // One over a full-screen app is left alone. Those on other screens are not.
+            if let Some(full) = sight.full_screen() {
+                showing.retain(|(w, r, _)| {
+                    let known = self.popups.get_mut(w);
+                    let own = known.as_ref().and_then(|p| p.own).unwrap_or(*r);
+                    let over = screen_of(own, &screens).is_some_and(|s| s.rect == full);
+                    if let (true, Some(p)) = (over, known) {
+                        p.up = false;
+                    }
+                    !over
+                });
+                if showing.is_empty() {
+                    return None;
+                }
+            }
+            let bars = sight.bars();
             for (w, r, up) in &showing {
                 self.count += 1;
                 let p = self.popups.entry(*w).or_insert_with(|| Popup { up: false, left_alone: false, order: 0, seen: *r, own: None, asked: Vec::new(), at: 0, obeyed: false, counted: false, tries: 0, again_at: 0 });
@@ -690,13 +722,25 @@ mod os {
     }
 
     /// What Windows tells this thread about, by (process, thread).
-    struct Hooks(HashMap<(u32, u32), Vec<HWINEVENTHOOK>>);
+    struct Hooks {
+        on: HashMap<(u32, u32), Vec<HWINEVENTHOOK>>,
+        /// Tests replace it.
+        register: fn(u32, u32) -> Vec<HWINEVENTHOOK>,
+    }
+
+    fn register(pid: u32, thread: u32) -> Vec<HWINEVENTHOOK> {
+        let on = |from: u32, to: u32, f: WINEVENT| unsafe { SetWinEventHook(from, to, null_mut(), Some(f), pid, thread, WINEVENT_OUTOFCONTEXT) };
+        if (pid, thread) == (0, 0) {
+            vec![on(EVENT_OBJECT_UNCLOAKED, EVENT_OBJECT_UNCLOAKED, uncloaked)]
+        } else {
+            [(EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE), (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE), (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED)].map(|(a, b)| on(a, b, noticed)).to_vec()
+        }
+    }
 
     impl Hooks {
-        /// Whether there is one that was not there before.
-        fn set(&mut self, want: Vec<(u32, u32)>) -> bool {
-            let more = want.iter().any(|k| !self.0.contains_key(k));
-            self.0.retain(|k, hooks| {
+        /// Whether there is one that was not there before, and whether one could not be had.
+        fn set(&mut self, want: Vec<(u32, u32)>) -> (bool, bool) {
+            self.on.retain(|k, hooks| {
                 let keep = want.contains(k);
                 if !keep {
                     hooks.iter().for_each(|h| unsafe {
@@ -705,17 +749,62 @@ mod os {
                 }
                 keep
             });
+            let (mut more, mut failed) = (false, false);
             for (pid, thread) in want {
-                self.0.entry((pid, thread)).or_insert_with(|| {
-                    let on = |from: u32, to: u32, f: WINEVENT| unsafe { SetWinEventHook(from, to, null_mut(), Some(f), pid, thread, WINEVENT_OUTOFCONTEXT) };
-                    if (pid, thread) == (0, 0) {
-                        vec![on(EVENT_OBJECT_UNCLOAKED, EVENT_OBJECT_UNCLOAKED, uncloaked)]
-                    } else {
-                        [(EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE), (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE), (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED)].map(|(a, b)| on(a, b, noticed)).to_vec()
-                    }
-                });
+                if self.on.contains_key(&(pid, thread)) {
+                    continue;
+                }
+                let hooks = (self.register)(pid, thread);
+                if hooks.iter().any(|h| h.is_null()) {
+                    // Half of them would miss half of what happens.
+                    hooks.iter().filter(|h| !h.is_null()).for_each(|h| unsafe {
+                        UnhookWinEvent(*h);
+                    });
+                    failed = true;
+                } else {
+                    self.on.insert((pid, thread), hooks);
+                    more = true;
+                }
             }
-            more
+            (more, failed)
+        }
+    }
+
+    /// When to try again for a hook that could not be had: after 1, 2, 4 seconds and so on, and
+    /// after the last only when something else happens.
+    #[derive(Default)]
+    struct Again {
+        tries: u32,
+        at: u64,
+    }
+
+    impl Again {
+        const LAST: u32 = 6;
+
+        fn after(&mut self, failed: bool, now: u64) -> Option<u64> {
+            if !failed {
+                *self = Again::default();
+                return None;
+            }
+            if self.tries == 0 || now >= self.at {
+                if self.tries >= Self::LAST {
+                    return None;
+                }
+                self.at = now + (1000 << self.tries);
+                self.tries += 1;
+            }
+            Some(self.at - now)
+        }
+    }
+
+    /// Whatever ends the follower, nobody waits for it any more.
+    struct Running;
+
+    impl Drop for Running {
+        fn drop(&mut self) {
+            UP.store(false, Ordering::SeqCst);
+            followed().clear();
+            THREAD.store(0, Ordering::SeqCst);
         }
     }
 
@@ -737,7 +826,9 @@ mod os {
             PeekMessageW(&mut m, null_mut(), 0, 0, PM_NOREMOVE);
             THREAD.store(GetCurrentThreadId(), Ordering::SeqCst);
         }
-        let mut hooks = Hooks(HashMap::new());
+        let running = Running;
+        let mut hooks = Hooks { on: HashMap::new(), register };
+        let mut again = Again::default();
         let mut f = Follower::default();
         let mut sleep = None;
         NOTICED.set(true);
@@ -756,7 +847,8 @@ mod os {
             }
             if NOTICED.take() || woken || sleep.is_some() {
                 let (found, hosts) = sight.popups();
-                sleep = f.step(sight, begun.elapsed().as_millis() as u64 + 1, c, &found);
+                let now = begun.elapsed().as_millis() as u64 + 1;
+                sleep = f.step(sight, now, c, &found);
                 let mut want = vec![(0, 0)];
                 want.extend(hosts.into_iter().map(|p| (p, 0)));
                 if f.any_up() {
@@ -765,7 +857,10 @@ mod os {
                 }
                 *followed() = f.popups.iter().filter(|(_, p)| p.up && !p.left_alone && p.tries < Popup::LAST).map(|(w, _)| *w).collect();
                 UP.store(f.any_up(), Ordering::SeqCst);
-                if hooks.set(want) {
+                let (more, failed) = hooks.set(want);
+                let retry = again.after(failed, now);
+                sleep = sleep.into_iter().chain(retry).min();
+                if more {
                     // What happened between the look and the hook went by unnoticed.
                     NOTICED.set(true);
                     continue;
@@ -774,9 +869,7 @@ mod os {
             const INFINITE: u32 = u32::MAX;
             unsafe { MsgWaitForMultipleObjectsEx(0, null(), sleep.map_or(INFINITE, |ms| ms as u32), QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
         }
-        UP.store(false, Ordering::SeqCst);
-        followed().clear();
-        THREAD.store(0, Ordering::SeqCst);
+        drop(running);
         f.release();
     }
 
@@ -824,6 +917,7 @@ mod os {
             pub popups: Vec<isize>,
             pub bars: Box<dyn Fn() -> Vec<BarNow> + Send>,
             pub game: Arc<AtomicBool>,
+            pub full: Option<Rect>,
         }
 
         impl Sight for Shadow {
@@ -836,12 +930,14 @@ mod os {
             fn game(&self) -> bool {
                 self.game.load(Ordering::SeqCst)
             }
+            fn full_screen(&self) -> Option<Rect> {
+                self.full
+            }
             fn front(&self) -> isize {
                 0
             }
         }
 
-        /// The real follower on a thread of its own, for as long as `test` runs.
         /// The screens as they were when the test began: the work area is the real one, which the
         /// real taskbar can change in the middle of a test.
         struct Still<S>(S, Vec<Screen>);
@@ -859,11 +955,27 @@ mod os {
             fn game(&self) -> bool {
                 self.0.game()
             }
+            fn full_screen(&self) -> Option<Rect> {
+                self.0.full_screen()
+            }
             fn front(&self) -> isize {
                 self.0.front()
             }
         }
 
+        /// Ends the follower with its test, also when that fails: it would upset the next one.
+        struct Ends(Arc<Mutex<Choice>>, Option<std::thread::JoinHandle<()>>);
+
+        impl Drop for Ends {
+            fn drop(&mut self) {
+                self.0.lock().unwrap_or_else(|e| e.into_inner()).on = false;
+                poke();
+                let ended = self.1.take().unwrap().join();
+                assert!(ended.is_ok() || std::thread::panicking(), "the follower failed");
+            }
+        }
+
+        /// The real follower on a thread of its own, for as long as `test` runs.
         pub(crate) fn with_follower(all: &StandIns, sight: impl Sight + Send + 'static, c: Choice, test: impl FnOnce(&Arc<Mutex<Choice>>)) {
             let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
             let (desktop, now) = (all.desktop, Arc::new(Mutex::new(c)));
@@ -873,11 +985,9 @@ mod os {
                 assert!(unsafe { SetThreadDesktop(desktop as _) } != 0);
                 follow(&sight, &|| *theirs.lock().unwrap());
             });
+            let _ends = Ends(now.clone(), Some(thread));
             soon("it runs", || THREAD.load(Ordering::SeqCst) != 0);
             test(&now);
-            now.lock().unwrap().on = false;
-            poke();
-            thread.join().unwrap();
         }
 
         pub(crate) fn soon(what: &str, ok: impl Fn() -> bool) {
@@ -905,7 +1015,7 @@ mod os {
         }
 
         fn alone(popups: Vec<isize>, bars: Vec<BarNow>) -> Shadow {
-            Shadow { popups, bars: Box::new(move || bars.clone()), game: Arc::default() }
+            Shadow { popups, bars: Box::new(move || bars.clone()), game: Arc::default(), full: None }
         }
 
         /// Where Windows puts one of this size.
@@ -933,6 +1043,9 @@ mod os {
             }
             fn game(&self) -> bool {
                 false
+            }
+            fn full_screen(&self) -> Option<Rect> {
+                None
             }
             fn front(&self) -> isize {
                 0
@@ -1068,6 +1181,99 @@ mod os {
             });
         }
 
+        #[test]
+        fn a_full_screen_app_counts_only_on_its_own_screen() {
+            on_private_desktop("notify-full", |all| {
+                let r = main_screen().rect;
+                let own = windows_own(r, 396, 200);
+                let bar = bar_at(r, Edge::Right, 48, 0, 0);
+                let beside = (r.2, r.1, r.2 + 1920, r.1 + 1080);
+                for (full, game, moves) in [(r, false, false), (beside, false, true), (beside, true, false)] {
+                    let w = popup(all, own);
+                    show(w, true);
+                    let sight = Shadow { full: Some(full), game: Arc::new(AtomicBool::new(game)), ..alone(vec![w], vec![bar]) };
+                    with_follower(all, sight, Choice::default(), |_| {
+                        if moves {
+                            soon("it makes room", || rect_of(w).is_some_and(|at| at.2 < bar.rect.unwrap().0));
+                        } else {
+                            std::thread::sleep(Duration::from_millis(300));
+                            assert_eq!(rect_of(w), Some(own), "{full:?}, game {game}");
+                            assert!(!UP.load(Ordering::SeqCst));
+                        }
+                    });
+                    show(w, false);
+                }
+            });
+        }
+
+        #[test]
+        fn a_hook_that_fails_is_tried_again() {
+            static ASKED: AtomicUsize = AtomicUsize::new(0);
+            fn fails_once(pid: u32, thread: u32) -> Vec<HWINEVENTHOOK> {
+                let mut hooks = register(pid, thread);
+                if ASKED.fetch_add(1, Ordering::SeqCst) == 0 {
+                    unsafe { UnhookWinEvent(hooks.pop().unwrap()) };
+                    hooks.push(null_mut());
+                }
+                hooks
+            }
+            let mut hooks = Hooks { on: HashMap::new(), register: fails_once };
+            let want = || vec![(std::process::id(), 0)];
+            assert_eq!(hooks.set(want()), (false, true));
+            assert!(hooks.on.is_empty(), "not taken for one that works");
+            assert_eq!(hooks.set(want()), (true, false));
+            assert_eq!(hooks.set(want()), (false, false));
+            assert_eq!(ASKED.load(Ordering::SeqCst), 2);
+
+            let mut a = Again::default();
+            assert_eq!((a.after(false, 5), a.after(true, 10), a.after(true, 400)), (None, Some(1000), Some(610)));
+            assert_eq!(a.after(true, 1010), Some(2000));
+            let mut now = 1010;
+            while let Some(ms) = a.after(true, now) {
+                now += ms;
+            }
+            assert!(now < 70_000, "no timer for ever");
+            assert_eq!((a.after(false, now), a.after(true, now)), (None, Some(1000)));
+        }
+
+        /// It finds one pop-up, and fails at a later look.
+        struct Fails(isize, AtomicBool);
+
+        impl Sight for Fails {
+            fn popups(&self) -> (Vec<isize>, Vec<u32>) {
+                (vec![self.0], vec![std::process::id()])
+            }
+            fn bars(&self) -> Vec<BarNow> {
+                Vec::new()
+            }
+            fn game(&self) -> bool {
+                assert!(!self.1.load(Ordering::SeqCst), "on purpose");
+                // Not before the pop-up has been counted as up.
+                self.1.store(UP.load(Ordering::SeqCst), Ordering::SeqCst);
+                false
+            }
+            fn full_screen(&self) -> Option<Rect> {
+                None
+            }
+        }
+
+        #[test]
+        fn nobody_waits_for_a_follower_that_failed() {
+            on_private_desktop("notify-fails", |all| {
+                let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+                let w = popup(all, windows_own(main_screen().rect, 396, 200));
+                show(w, true);
+                let desktop = all.desktop;
+                let failed = std::thread::spawn(move || {
+                    assert!(unsafe { SetThreadDesktop(desktop as _) } != 0);
+                    follow(&Fails(w, AtomicBool::new(false)), &Choice::default);
+                })
+                .join();
+                assert!(failed.is_err());
+                assert_eq!((UP.load(Ordering::SeqCst), THREAD.load(Ordering::SeqCst), followed().len()), (false, 0, 0));
+            });
+        }
+
         impl Choice {
             /// For a follower that is turned off at once.
             fn but_starts(self) -> Choice {
@@ -1103,6 +1309,9 @@ mod os {
             }
             fn game(&self) -> bool {
                 self.0.game()
+            }
+            fn full_screen(&self) -> Option<Rect> {
+                self.0.full_screen()
             }
         }
 
@@ -1143,6 +1352,7 @@ mod os {
                 live.bars();
                 live.screens();
                 live.game();
+                live.full_screen();
             });
             println!("one look with a pop-up up: {:.3} ms", (cycles() - from) as f64 / 100.0 / busy * 1000.0);
         }

@@ -32,11 +32,24 @@ function key(label, onclick, cls = '') {
   const rest = names.filter((n) => n !== 'btn-ghost').join(' ');
   return el('button', { 'data-ace': ghost ? 'small ghost' : 'small', class: rest || null, type: 'button', onclick }, label);
 }
+const isLight = (theme) => theme === 'light' || (theme !== 'dark' && matchMedia('(prefers-color-scheme: light)').matches);
 function applyTheme(theme) {
-  const light = theme === 'light' || (theme !== 'dark' && matchMedia('(prefers-color-scheme: light)').matches);
+  const light = isLight(theme);
   const mode = light ? 'light' : 'dark';
   document.documentElement.dataset.theme = mode;
   window.AceControls?.app?.setTheme(mode);
+  followAccent();
+}
+// The accent chosen for Ace Rig, on top of the theme. The core knows it as a colour, whatever
+// it follows. The tray menu does the same with what panel.rs says, so it is left alone here.
+function paintAccent(colour) {
+  const root = document.documentElement, vars = PanelColours.app(colour, root.dataset.theme === 'light');
+  for (const p of ['--accent', '--accent-text', '--on-accent', '--key-mix']) if (vars[p]) root.style.setProperty(p, vars[p]); else root.style.removeProperty(p);
+  window.AceControls?.app?.setAccent(vars['--accent'] || null);
+}
+function followAccent() {
+  if (document.body.classList.contains('popup')) return;
+  invoke('colour_app').then(paintAccent).catch(() => {});
 }
 const cssVar = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 
