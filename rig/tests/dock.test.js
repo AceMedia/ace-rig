@@ -69,3 +69,23 @@ test('grain, pictures and the cassette lie over the background, and go with it',
   assert.doesNotMatch(c['box-shadow'], /#ffffff33/, 'its frame takes the place of the border');
   assert.deepEqual(Look.skin(skin({ back: '#00000000', noise: 40, picture: 'C:\\a.png', cassette: true }), 1), {});
 });
+test('the preview shows the pieces that are on, and text only where there is room', () => {
+  const words = (kind, o = {}, side = false) => Look.marks(kind, o, side).filter((m) => m[1]).map((m) => m[0].join('/'));
+  assert.equal(Look.marks('apps', {}, false), null);
+  assert.equal(Look.marks('controls', {}, false).length, 5);
+  assert.equal(Look.marks('controls', { volume: false, mode: true, wsl: true }, false).length, 6);
+  assert.deepEqual(words('controls', { numbers: true }), ['40%', '80%']);
+  assert.deepEqual(words('stats', { gpu: true, memory: false }), ['CPU 12%', 'GPU 8%']);
+  assert.deepEqual(words('stats', {}, true), ['CPU/12%', 'RAM/47%']);
+  assert.equal(words('media').length, 1);
+  assert.equal(words('media', {}, true).length, 0);
+  assert.deepEqual(words('desktops', { names: true }, true), ['1', '2', '3']);
+  assert.deepEqual(Look.marks('text', { text: ' ' }, false), []);
+});
+
+test('the shortcut to the dock says what is true of it', () => {
+  const said = (on, reveal, reveal_taken) => Look.reveals({ dock: { on, reveal }, reveal_taken });
+  assert.match(said(true, '', false), /^None is set/);
+  assert.match(said(true, 'Ctrl+Alt+Home', true), /^Another program uses Ctrl\+Alt\+Home/);
+  assert.match(said(false, 'Ctrl+Alt+Home', false), /^Ctrl\+Alt\+Home brings every part/);
+});

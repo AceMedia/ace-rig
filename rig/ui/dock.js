@@ -44,6 +44,27 @@ DockLook.trialStep = (open, state) => {
 DockLook.wayBack = (state) => (state.escape_taken
   ? `Another program uses ${state.dock.escape}, so it does not turn the dock off now. Choose another emergency shortcut on the Dock page.`
   : `${state.dock.escape} turns the dock off at any time and brings Windows' taskbar back, also when you cannot see this window.`);
+// The state of the shortcut that brings the dock out.
+DockLook.reveals = (state) => (!state.dock.reveal ? 'None is set. Choose one to use the dock without a mouse.'
+  : state.dock.on && state.reveal_taken ? `Another program uses ${state.dock.reveal}. Choose another one.`
+    : `${state.dock.reveal} brings every part of the dock out and gives it the keyboard. Arrows and letters move, Tab goes to the next group, Enter opens, the menu key shows more, and Escape goes back.`);
+// The marks a piece has in the preview: [sign or text, is it text].
+DockLook.marks = (kind, o, side) => {
+  const on = (k, d) => o[k] ?? d, sign = (n) => [String.fromCharCode(n), false], text = (...t) => [t, true];
+  const stat = (name, v) => text(...(side || o.stacked ? [name, v] : [`${name} ${v}`]));
+  const all = {
+    search: () => [sign(0xe721)],
+    overview: () => [sign(0xe7c4)],
+    peek: () => [sign(0xe7f4)],
+    controls: () => [['volume', 0xe994, '40%'], ['network', 0xe774], ['battery', 0xe858, '80%'], ['brightness', 0xe706], ['power', 0xec49], ['mode', 0xe7fc, '', false], ['wsl', 0xe756, '', false]]
+      .filter(([k, , , d]) => on(k, d ?? true)).flatMap(([, n, t]) => [sign(n), ...(t && o.numbers ? [text(t)] : [])]),
+    stats: () => [...[['cpu', 'CPU', '12%', true], ['memory', 'RAM', '47%', true], ['gpu', 'GPU', '8%', false], ['disk', 'Disk', '61%', false]].filter(([k, , , d]) => on(k, d)).map(([, n, v]) => stat(n, v)), ...(o.net ? [text('\u2193 1.2 MB/s', '\u2191 80 KB/s')] : [])],
+    media: () => [...(on('buttons', true) ? [sign(0xe892)] : []), sign(0xe769), ...(on('buttons', true) ? [sign(0xe893)] : []), ...(on('title', true) && !side ? [text('Song \u2013 Artist')] : [])],
+    desktops: () => ['1', '2', '3'].map((n) => text(o.names && !side ? 'Desktop ' + n : n)),
+    text: () => (String(o.text ?? 'Text').trim() ? [text(String(o.text ?? 'Text'))] : []),
+  };
+  return all[kind]?.() || null;
+};
 if (typeof module === 'object') module.exports = DockLook;
 
 const dockPage = (() => {
@@ -171,7 +192,7 @@ const dockPage = (() => {
       colour(k + '/back', 'Background', 'At 0% opacity there is nothing: no border, shadow or glow either.', s, 'back', 'No background'),
       ...(none ? [] : [
         toggle(k + '/glass', 'Glass', 'What is behind shows through blurred. Needs a background that is partly clear, and "Transparency effects" on in Windows.', s.glass, (v) => { s.glass = v; changed(); }),
-        pictureRow(k + '/picture', 'Picture', 'Fills the background and is cut to its shape. The preview shows stripes in its place.', s.picture, (v) => { s.picture = v; changed(true); }),
+        pictureRow(k + '/picture', 'Picture', 'Fills the background and is cut to its shape. Text on it turns light or dark by what is under it. The preview shows stripes in its place.', s.picture, (v) => { s.picture = v; changed(true); }),
         slider(k + '/noise', 'Grain', '', s, 'noise', 0, 100, (v) => (v ? v + '%' : 'None')),
         toggle(k + '/cassette', 'Cassette look', 'The housing of Ace Rig\'s own keys: a light line, a black rim and corners in steps.', s.cassette, (v) => { s.cassette = v; changed(true); }),
         ...(s.cassette ? [] : [
@@ -221,6 +242,14 @@ const dockPage = (() => {
     if (p.kind === 'apps') return Array.from({ length: 5 }, (_, n) => square('app a' + n));
     if (p.kind === 'tray') return Array.from({ length: 3 }, () => square('tray'));
     if (p.kind === 'launcher') return [square('start')];
+    if (p.kind === 'folder' || p.kind === 'bin') return p.kind === 'folder' && !p.options.path ? [] : [square('app ' + p.kind)];
+    const marks = DockLook.marks(p.kind, p.options, onSide(s.edge));
+    if (marks) return marks.map(([what, isText]) => {
+      const t = el('span', { class: isText ? 'clock' : 'sign' }, isText ? what.flatMap((x, i) => (i ? [el('br'), x] : [x])) : what);
+      t.style.fontSize = isText ? size(Math.min(15, Math.max(11, s.thickness * 0.22)) * 1.3) : size(s.icon * 0.6);
+      if (!isText) t.style.width = t.style.height = size(s.icon);
+      return t;
+    });
     if (p.kind === 'divider') return [el('i', { class: 'line' })];
     if (p.kind === 'spacer') { const i = el('i'); i.style.width = i.style.height = size(p.options.size ?? 12); return [i]; }
     const t = el('span', { class: 'clock' }, onSide(s.edge) || p.options.stacked ? ['12:30', el('br'), '2 Jan'] : p.options.date === false ? '12:30' : '12:30  2 Jan');
@@ -246,13 +275,48 @@ const dockPage = (() => {
   function pieceRows(p, i, g) {
     const kind = state.kinds.find((k) => k.id === p.kind), name = kind?.name || p.kind, k = `piece/${group}/${i}`;
     const set = (prop, v) => { p.options = { ...p.options, [prop]: v }; changed(true); };
+    const flag = (prop, label, help = '', on = true) => toggle(`${k}/${prop}`, label, help, p.options[prop] ?? on, (v) => set(prop, v));
     const more = {
       apps: () => [
+        choice(k + '/labels', 'Names', '', [['hover', 'Under the pointer'], ['beside', onSide(strips[at].edge) ? 'Beside the icon (only at the top or bottom)' : 'Beside the icon'], ['none', 'Off']], p.options.labels || 'hover', (v) => set('labels', v)),
         choice(k + '/which', 'Show', '', [['all', 'Pinned and running'], ['pinned', 'Pinned only'], ['running', 'Running only']], p.options.which || 'all', (v) => set('which', v)),
         choice(k + '/click', 'Click on an app with several windows', '', [['switch', 'Switch to the last one, or minimise it'], ['cycle', 'Go round its windows'], ['choose', 'Show them to choose from']], p.options.click || 'switch', (v) => set('click', v)),
         choice(k + '/middle', 'Middle click', '', [['another', 'Open another'], ['close', 'Close its windows'], ['nothing', 'Nothing']], p.options.middle || 'another', (v) => set('middle', v)),
         toggle(k + '/dots', 'Dots for open windows', '', p.options.dots !== false, (v) => set('dots', v)),
-        toggle(k + '/previews', 'Window previews', 'Rest the pointer on an app to see its windows.', p.options.previews !== false, (v) => set('previews', v))],
+        toggle(k + '/previews', 'Window previews', 'Rest the pointer on an app to see its windows.', p.options.previews !== false, (v) => set('previews', v)),
+        flag('bounce', 'Icons jump', 'While an app starts, and when one wants your attention. Not when animations are off in Windows.'),
+        flag('badges', 'Numbers on icons', 'From window titles such as "(3) Chat". Windows does not tell other programs the numbers on its own taskbar.'),
+        flag('progress', 'Progress on icons', 'From window titles such as "45% complete", as when files are copied.')],
+      controls: () => [
+        flag('volume', 'Volume', 'Click for quick settings, turn the wheel to change it, middle click to mute.'),
+        flag('network', 'Network'),
+        flag('battery', 'Battery', 'Not shown on a PC without one.'),
+        flag('brightness', 'Screen brightness', 'Turn the wheel, or click to choose.'),
+        flag('power', 'Power mode'),
+        flag('mode', 'Gaming mode', '', false),
+        flag('wsl', 'WSL', 'Whether it runs. Click for its page in Ace Rig.', false),
+        flag('numbers', 'Percentages too', 'Beside the volume and the battery.', false)],
+      stats: () => [
+        flag('cpu', 'Processor'), flag('memory', 'Memory'), flag('gpu', 'Graphics card', '', false), flag('disk', 'Disk in use', '', false), flag('net', 'Network speed', '', false),
+        flag('stacked', 'Name above the number', 'Always so down a side.', false)],
+      media: () => [flag('title', 'Title and artist', 'Only at the top or bottom.'), flag('buttons', 'Back and next')],
+      desktops: () => [flag('names', 'Names', 'The ones you gave them in Windows. Off: numbers.', false)],
+      folder: () => {
+        const path = p.options.path || '', pick = key(path ? 'Another' : 'Choose', async () => {
+          try { const to = await invoke('dock_choose_folder'); if (to) set('path', to); } catch (e) { toast(e?.message ?? e, true); }
+        }, 'btn-ghost');
+        pick.dataset.k = `dock/${k}/path`;
+        pick.setAttribute('aria-label', path ? 'Choose another folder' : 'Choose a folder');
+        return [
+          row('Folder', path || 'It shows once you have chosen one. Click lists what is in it, and a right click opens it.', el('div', { class: 'dock-keys' }, cassette(pick))),
+          choice(k + '/sort', 'First in the list', '', [['newest', 'The newest'], ['name', 'By name']], p.options.sort || 'newest', (v) => set('sort', v))];
+      },
+      text: () => {
+        const input = el('input', { type: 'text', 'data-ace': true, maxlength: 40, 'aria-label': 'Text', 'data-k': `dock/${k}/text` });
+        input.value = p.options.text ?? 'Text';
+        input.onchange = () => set('text', input.value);
+        return [row('Text', '', input)];
+      },
       clock: () => [
         toggle(k + '/date', 'Date', '', p.options.date !== false, (v) => set('date', v)),
         toggle(k + '/stacked', 'Date below the time', 'Always so down a side.', !!p.options.stacked, (v) => set('stacked', v))],
@@ -344,6 +408,7 @@ const dockPage = (() => {
       el('div', { class: 'card' },
         toggle('on', 'Use Ace Rig\'s own dock', 'It takes the place of Windows\' taskbar, which is tucked away and comes straight back when you turn this off or Ace Rig closes. Start, Alt+Tab and the Windows key shortcuts keep working. Nothing is loaded into Windows Explorer.', d.on, turn),
         choice('escape', 'Emergency shortcut', DockLook.wayBack(state), state.escapes.map((k) => [k, k]), d.escape, (v) => ask('dock_escape', { key: v })),
+        choice('reveal', 'Shortcut to the dock', DockLook.reveals(state), state.reveals.map((k) => [k, k || 'None']), d.reveal, (v) => ask('dock_reveal', { key: v })),
         toggle('with-start', 'Windows\' taskbar comes with Start', 'It shows while Start or search is open, and goes with them.', d.taskbar_with_start, (on) => ask('dock_with_start', { on }))),
       el('div', { id: 'dock-preview' }),
       el('h2', { class: 'group' }, 'Layout'),
@@ -386,6 +451,6 @@ const dockPage = (() => {
     return load();
   }
   // The dock changed by itself, as when an app was pinned on it.
-  open.heard = (s) => { if (sending && here()) { state = { ...state, trial: s.trial, escape_taken: s.escape_taken, dock: { ...state.dock, on: s.dock.on, kept: s.dock.kept, escape: s.dock.escape } }; trial(); } else { take(s); draw(); } };
+  open.heard = (s) => { if (sending && here()) { state = { ...state, trial: s.trial, escape_taken: s.escape_taken, reveal_taken: s.reveal_taken, dock: { ...state.dock, on: s.dock.on, kept: s.dock.kept, escape: s.dock.escape, reveal: s.dock.reveal } }; trial(); } else { take(s); draw(); } };
   return open;
 })();
