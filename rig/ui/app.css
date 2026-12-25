@@ -723,3 +723,12 @@ body.popup .toast { left: 12px; right: 12px; bottom: 12px; max-width: none; tran
   #notify-body .field:not(.stack):has(.slide, .actions) { grid-template-columns: minmax(0, 1fr); }
   #notify-body .actions.end { justify-content: flex-start; }
 }
+
+/* ----- Quick switches: the screens' own brightness and contrast (screens.js) ----- */
+#screens-body .screen-field { display: grid; grid-template-columns: minmax(150px, 1fr) minmax(0, 1.6fr); gap: 6px 24px; align-items: center; }
+#screens-body .screen-field > div:first-child:last-child, #screens-body .screen-field:has(.screen-lines:empty) > div:first-child { grid-column: 1 / -1; }
+#screens-body .screen-lines { display: grid; gap: 8px; }
+#screens-body .screen-line { display: grid; grid-template-columns: 78px minmax(0, 1fr) 44px; align-items: center; gap: 10px; font-size: 13.5px; }
+#screens-body .screen-line b { text-align: right; font-variant-numeric: tabular-nums; }
+#screens-body .screen-line .ace-range-well { width: 100%; }
+@media (max-width: 760px) { #screens-body .screen-field { grid-template-columns: 1fr; } }

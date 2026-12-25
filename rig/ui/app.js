@@ -227,7 +227,7 @@ const pages = {
     const body = el('div', {}, el('div', { class: 'card' }, el('p', { class: 'muted' }, 'Reading Windows settings...')));
     page.replaceChildren(
       el('header', {}, el('div', {}, el('h1', {}, 'Quick switches'), el('p', {}, 'The Windows settings you flip most, in one place. Each switch shows what Windows has now; the Settings keys open the page for things Windows only lets you change there.'))),
-      body);
+      screensSection(), body);
     const show = (board) => { if (tab === 'switches') body.replaceChildren(...switchRows(board, show, false, () => go('taskbar'))); };
     try { show(await invoke('get_switches')); } catch (e) { body.replaceChildren(el('p', { class: 'muted' }, String(e))); }
   },
