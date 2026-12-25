@@ -95,6 +95,8 @@ pub enum Do {
     Rig(&'static str),
     /// A file, a folder or a part of the shell, as a double click opens it.
     Open(String),
+    /// Only if it is a folder.
+    OpenFolder(String),
     /// A page on the internet, one of `weather::LINKS`.
     Link(&'static str),
     /// Windows asks first.
@@ -106,7 +108,7 @@ pub enum Do {
 impl Do {
     /// Quick, and shown on the dock right after. The others may wait for a program or for the user.
     pub fn at_once(&self) -> bool {
-        matches!(self, Do::Volume(_) | Do::Mute | Do::Media(_) | Do::Power(_) | Do::Desktop(..))
+        matches!(self, Do::Volume(_) | Do::Mute | Do::Power(_) | Do::Desktop(..))
     }
 }
 
@@ -117,6 +119,35 @@ pub trait Pc: Send + Sync {
     /// The towns whose weather a later look is to find.
     fn towns(&self, _places: Vec<Place>) {}
     fn act(&self, what: Do) -> Result<(), String>;
+}
+
+/// A folder as it is opened. The stroke at its end keeps Windows from taking a program of the same
+/// name for it.
+fn folder(path: &str) -> Result<String, String> {
+    if !std::path::Path::new(path).is_dir() {
+        return Err("That folder is not there.".into());
+    }
+    Ok(format!("{}\\", path.trim_end_matches(['\\', '/'])))
+}
+
+/// Something that is looked for only now and then.
+#[derive(Default)]
+struct Seldom(std::sync::Mutex<Option<std::time::Instant>>);
+
+impl Seldom {
+    fn due(&self, now: std::time::Instant, each: std::time::Duration) -> bool {
+        let mut last = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let due = last.is_none_or(|l| now.saturating_duration_since(l) >= each);
+        if due {
+            *last = Some(now);
+        }
+        due
+    }
+
+    /// The next time in any case.
+    fn soon(&self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
 }
 
 /// The lines of a folder's list: what each shows and what it opens. Folders and files alike, the
@@ -168,7 +199,7 @@ fn guid(b: &[u8]) -> String {
 
 #[cfg(windows)]
 #[cfg(test)]
-pub use os::Player;
+pub use os::playing;
 #[cfg(windows)]
 pub use os::Real;
 
@@ -177,6 +208,10 @@ mod os {
     use super::*;
     use crate::dock::{shell, weather};
     use crate::{dock_tray, modes, monitors, power, quick, switches, AppState};
+    use crate::dock::lanes::Asker;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::OnceLock;
+    use std::time::Duration;
     use tauri::{AppHandle, Manager};
     use windows::Media::Control::{GlobalSystemMediaTransportControlsSessionManager as Sessions, GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_F4, VK_LEFT, VK_RIGHT, VK_TAB};
@@ -186,67 +221,91 @@ mod os {
 
     pub struct Real {
         app: AppHandle,
-        player: Player,
+        bin: Seldom,
     }
 
     impl Real {
         pub fn new(app: &AppHandle) -> Real {
-            Real { app: app.clone(), player: Player::default() }
+            Real { app: app.clone(), bin: Seldom::default() }
         }
     }
 
-    /// What plays, whichever app plays it.
-    #[derive(Default)]
-    pub struct Player {
-        sessions: std::sync::Mutex<Option<Sessions>>,
+    /// Asking Windows about the bin reads the disk.
+    const BIN_EACH: Duration = Duration::from_secs(10);
+
+    /// Windows' own list of what plays, for every app that tells Windows about it.
+    fn sessions() -> windows::core::Result<Sessions> {
+        Sessions::RequestAsync()?.join()
     }
 
-    impl Player {
-        /// Windows' own list of what plays, for every app that tells Windows about it.
-        fn sessions(&self) -> windows::core::Result<Sessions> {
-            let mut kept = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(s) = &*kept {
-                return Ok(s.clone());
-            }
-            let s = Sessions::RequestAsync()?.join()?;
-            *kept = Some(s.clone());
-            Ok(s)
-        }
-
-        pub fn media(&self) -> Option<Media> {
-            let now = self.look();
-            if now.is_none() {
-                // The service behind it may have started anew.
-                *self.sessions.lock().unwrap_or_else(|e| e.into_inner()) = None;
-            }
-            now
-        }
-
-        fn look(&self) -> Option<Media> {
-            let s = self.sessions().ok()?.GetCurrentSession().ok()?;
-            let about = s.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
-            let now = s.GetPlaybackInfo().ok()?;
-            let can = now.Controls().ok();
-            let title = about.Title().ok()?.to_string();
-            (!title.is_empty()).then(|| Media {
-                title,
-                artist: about.Artist().map(|a| a.to_string()).unwrap_or_default(),
-                playing: now.PlaybackStatus().is_ok_and(|p| p == Status::Playing),
-                back: can.as_ref().and_then(|c| c.IsPreviousEnabled().ok()).unwrap_or(false),
-                next: can.as_ref().and_then(|c| c.IsNextEnabled().ok()).unwrap_or(false),
+    /// What plays, whichever app plays it. An app that hangs holds up only the thread that asks,
+    /// and there is one of those for all of Ace Rig.
+    pub fn playing() -> Option<Media> {
+        static ONE: OnceLock<Asker<Option<Media>>> = OnceLock::new();
+        let one = ONE.get_or_init(|| {
+            let mut kept: Option<Sessions> = None;
+            Asker::new("dock-player", move || {
+                kept = kept.take().or_else(|| sessions().ok());
+                let now = kept.as_ref().and_then(look_at);
+                if now.is_none() {
+                    // The service behind it may have started anew.
+                    kept = None;
+                }
+                now
             })
-        }
-
-        fn play(&self, to: i32) -> windows::core::Result<bool> {
-            let s = self.sessions()?.GetCurrentSession()?;
-            match to {
-                0 => s.TryTogglePlayPauseAsync()?.join(),
-                n if n < 0 => s.TrySkipPreviousAsync()?.join(),
-                _ => s.TrySkipNextAsync()?.join(),
-            }
-        }
+        });
+        one.get(Duration::from_millis(250), Duration::from_secs(5)).flatten()
     }
 
+    fn look_at(all: &Sessions) -> Option<Media> {
+        let s = all.GetCurrentSession().ok()?;
+        let about = s.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
+        let now = s.GetPlaybackInfo().ok()?;
+        let can = now.Controls().ok();
+        let title = about.Title().ok()?.to_string();
+        (!title.is_empty()).then(|| Media {
+            title,
+            artist: about.Artist().map(|a| a.to_string()).unwrap_or_default(),
+            playing: now.PlaybackStatus().is_ok_and(|p| p == Status::Playing),
+            back: can.as_ref().and_then(|c| c.IsPreviousEnabled().ok()).unwrap_or(false),
+            next: can.as_ref().and_then(|c| c.IsNextEnabled().ok()).unwrap_or(false),
+        })
+    }
+
+    /// Not by way of the thread that looks, which may be stuck. One press at a time, so that a
+    /// player that hangs holds one thread and no more.
+    fn press(to: i32) -> Result<(), String> {
+        static PRESSING: AtomicBool = AtomicBool::new(false);
+        const SILENT: &str = "The app that plays does not answer.";
+        if PRESSING.swap(true, Ordering::SeqCst) {
+            return Err(SILENT.into());
+        }
+        let (tell, told) = std::sync::mpsc::channel();
+        let made = std::thread::Builder::new().name("dock-press".into()).spawn(move || {
+            unsafe {
+                let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+            }
+            let play = || {
+                let s = sessions()?.GetCurrentSession()?;
+                match to {
+                    0 => s.TryTogglePlayPauseAsync()?.join(),
+                    n if n < 0 => s.TrySkipPreviousAsync()?.join(),
+                    _ => s.TrySkipNextAsync()?.join(),
+                }
+            };
+            let done = play();
+            PRESSING.store(false, Ordering::SeqCst);
+            let _ = tell.send(matches!(done, Ok(true)));
+        });
+        if made.is_err() {
+            PRESSING.store(false, Ordering::SeqCst);
+        }
+        match told.recv_timeout(Duration::from_secs(3)) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err("The app that plays did not take that.".into()),
+            Err(_) => Err(SILENT.into()),
+        }
+    }
     /// Explorer's own notes about the virtual desktops. There is no public way to list them; if
     /// these notes ever go, the piece falls back to one button for Windows' overview.
     fn desktops() -> (Vec<String>, usize) {
@@ -309,12 +368,12 @@ mod os {
                 k.stats = stats(&self.app);
             }
             if wants(need::MEDIA) {
-                k.media = self.player.media();
+                k.media = playing();
             }
             if wants(need::DESKTOPS) {
                 (k.desktops, k.desktop) = desktops();
             }
-            if wants(need::BIN) {
+            if wants(need::BIN) && self.bin.due(std::time::Instant::now(), BIN_EACH) {
                 k.bin = bin();
             }
             if wants(need::WEATHER) {
@@ -334,10 +393,7 @@ mod os {
                 Do::Brighter(up) => monitors::step(up),
                 Do::Power(mode) => quick::power_mode(self.app.clone(), mode),
                 Do::Mode(id) => modes::choose(&self.app, &id, ""),
-                Do::Media(to) => match self.player.play(to) {
-                    Ok(true) => Ok(()),
-                    _ => Err("The app that plays did not take that.".into()),
-                },
+                Do::Media(to) => press(to),
                 Do::Desktop(to, from) => {
                     let key = if to > from { VK_RIGHT } else { VK_LEFT };
                     (0..to.abs_diff(from)).try_for_each(|_| shell::chord(true, key))
@@ -356,10 +412,12 @@ mod os {
                     Ok(())
                 }
                 Do::Open(path) => shell::start(&crate::dock::model::Pin { name: "That".into(), path, ..Default::default() }),
+                Do::OpenFolder(path) => shell::start(&crate::dock::model::Pin { name: "That folder".into(), path: folder(&path)?, ..Default::default() }),
                 Do::Link(name) => shell::visit(name),
                 Do::EmptyBin => {
                     // Windows asks and shows how far it is. An answer of no is an error too.
                     unsafe { SHEmptyRecycleBinW(std::ptr::null_mut(), std::ptr::null(), 0) };
+                    self.bin.soon();
                     Ok(())
                 }
                 // The dock itself shows it.
@@ -389,8 +447,22 @@ mod tests {
         assert_eq!(names(false), ["a.txt", "b folder", "C.txt"]);
         assert_eq!(names(true).last().unwrap(), "a.txt");
         assert!(stack(&path, true).unwrap().iter().all(|f| f.1.starts_with(&path)));
+        assert_eq!(folder(&path).unwrap(), format!("{path}\\"));
+        let file = dir.join("a.txt").display().to_string();
+        assert!(folder(&file).is_err() && stack(&file, true).is_err(), "a file is no folder");
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(stack(&path, true).is_err());
+    }
+
+    #[test]
+    fn some_things_are_looked_for_only_now_and_then() {
+        use std::time::{Duration, Instant};
+        let (s, now, ten) = (Seldom::default(), Instant::now(), Duration::from_secs(10));
+        let looks = |from: u64| (from..from + 10).filter(|n| s.due(now + Duration::from_secs(*n), ten)).count();
+        assert_eq!([looks(0), looks(10)], [1, 1]);
+        assert!(!s.due(now + Duration::from_secs(19), ten));
+        s.soon();
+        assert!(s.due(now + Duration::from_secs(19), ten));
     }
 
     #[test]

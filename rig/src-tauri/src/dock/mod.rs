@@ -7,6 +7,7 @@
 pub mod apps;
 pub mod ink;
 pub mod keys;
+pub mod lanes;
 pub mod layout;
 pub mod live;
 pub mod model;
@@ -70,6 +71,9 @@ fn update(app: &AppHandle, f: impl FnOnce(&mut Dock) -> Result<(), String>) -> R
     next.dock = next.dock.clean();
     store_settings(&next)?;
     *settings = next;
+    // A town that was taken away is forgotten at once, also while the dock is off.
+    #[cfg(windows)]
+    weather::station().want(settings.dock.towns());
     Ok(settings.dock.clone())
 }
 
@@ -184,7 +188,7 @@ pub struct DockState {
     credits: [(&'static str, &'static str); 3],
 }
 
-const BARE: &str = "There is nothing to click on the dock on the screens you have now, so Windows' taskbar stays. Add a piece such as Apps or Start, or choose another screen.";
+const BARE: &str = "There is no Apps or Start piece on the dock on the screens you have now, so Windows' taskbar stays. Add one of them, or choose another screen.";
 
 fn state(app: &AppHandle) -> DockState {
     let dock = saved(app);

@@ -75,12 +75,27 @@ impl Board {
     }
 }
 
+/// Something has asked since Ace Rig started.
+static ASKED: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+pub static LET_GO: AtomicU32 = AtomicU32::new(0);
+
+/// A window goes. Lets go of what Windows still holds of it for screen readers.
+pub fn let_go(window: isize) {
+    if ASKED.load(Ordering::SeqCst) {
+        unsafe { UiaReturnRawElementProvider(HWND(window as *mut _), WPARAM(0), LPARAM(0), None::<&IRawElementProviderSimple>) };
+        #[cfg(test)]
+        LET_GO.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
 /// The answer to WM_GETOBJECT, or None when it was not for this.
 pub fn answer(board: &Arc<Board>, window: isize, wp: usize, lp: isize) -> Option<isize> {
     if lp as i32 != UiaRootObjectId {
         return None;
     }
     board.heard.store(true, Ordering::SeqCst);
+    ASKED.store(true, Ordering::SeqCst);
     let root: IRawElementProviderSimple = Element { board: board.clone(), window, item: None }.into();
     Some(unsafe { UiaReturnRawElementProvider(HWND(window as *mut _), WPARAM(wp), LPARAM(lp), &root) }.0)
 }

@@ -446,10 +446,21 @@ fn own_id(id: &mut String, taken: &mut Vec<String>, kind: &str) {
     taken.push(id.clone());
 }
 
-/// A town says where the user lives, so it stays out of a layout that is shared.
-fn forget_town(p: &mut Piece) {
-    if p.kind == "weather" {
-        p.options.retain(|k, _| !["town", "country", "region", "lat", "lon"].contains(&k.as_str()));
+/// What may be in a layout that is shared, on its way out and in. Paths and towns say who the user
+/// is and where he lives, and one from somebody else could open anything on this PC.
+fn only_looks(strips: &mut [Strip]) {
+    for s in strips {
+        let skins = std::iter::once(&mut s.skin).chain(s.groups.iter_mut().flat_map(|g| std::iter::once(&mut g.skin).chain(g.pieces.iter_mut().map(|p| &mut p.skin))));
+        skins.for_each(|k| k.picture.clear());
+        for p in s.groups.iter_mut().flat_map(|g| &mut g.pieces) {
+            p.options.retain(|_, v| !v.as_str().is_some_and(|t| t.contains(['\\', '/', ':'])) && !v.is_object() && !v.is_array());
+            let own: &[&str] = match p.kind.as_str() {
+                "weather" => &["town", "country", "region", "lat", "lon"],
+                "folder" => &["path"],
+                _ => &[],
+            };
+            p.options.retain(|k, _| !own.contains(&k.as_str()));
+        }
     }
 }
 
@@ -521,8 +532,12 @@ impl Dock {
     }
 
     pub fn clean(mut self) -> Dock {
-        if self.version < SAVED && self.stay_as_seen() {
-            self.layout = "own".into();
+        if self.version < SAVED {
+            if self.stay_as_seen() {
+                self.layout = "own".into();
+            }
+            // It had no such shortcut, and another program may be used to having it.
+            self.reveal.clear();
         }
         self.version = SAVED;
         if self.layout != "own" && preset(&self.layout).is_none() {
@@ -552,16 +567,7 @@ impl Dock {
     /// A layout as a file to share: only how it looks, never the apps on it.
     pub fn export(&self) -> Result<String, String> {
         let mut strips = self.strips.clone();
-        for s in &mut strips {
-            let skins = std::iter::once(&mut s.skin).chain(s.groups.iter_mut().flat_map(|g| std::iter::once(&mut g.skin).chain(g.pieces.iter_mut().map(|p| &mut p.skin))));
-            // The path of a picture says who the user is, and means nothing elsewhere.
-            skins.for_each(|k| k.picture.clear());
-            // So may a piece's options, such as the folder of a stack.
-            for p in s.groups.iter_mut().flat_map(|g| &mut g.pieces) {
-                forget_town(p);
-                p.options.retain(|_, v| !v.as_str().is_some_and(|t| t.contains(['\\', '/', ':'])) && !v.is_object() && !v.is_array());
-            }
-        }
+        only_looks(&mut strips);
         serde_json::to_string_pretty(&serde_json::json!({ "format": FORMAT, "version": VERSION, "strips": strips })).map_err(|e| e.to_string())
     }
 
@@ -583,8 +589,9 @@ impl Dock {
             return Err("There is nothing in this layout.".into());
         }
         clean_strips(&mut strips);
-        // Which town is asked for is only ever chosen here.
-        strips.iter_mut().flat_map(|s| &mut s.groups).flat_map(|g| &mut g.pieces).for_each(forget_town);
+        // Whoever wrote the file may not have left them out. Paths and towns are only ever chosen
+        // here.
+        only_looks(&mut strips);
         self.strips = strips;
         self.layout = "own".into();
         Ok(())
@@ -742,7 +749,7 @@ mod tests {
         assert_eq!(kinds(&old), ["launcher", "apps", "tray", "clock"]);
         assert!(!old.strips[0].groups[0].pieces[1].flag("bounce", true));
         // So that the layout it came from can be picked again.
-        assert_eq!((old.layout.as_str(), old.version), ("own", SAVED));
+        assert_eq!((old.layout.as_str(), old.version, old.reveal.as_str()), ("own", SAVED, ""));
         // It is done once: what the user adds afterwards stays.
         let mut now = old;
         now.strips[0].groups[0].pieces.push(Piece::of("bin"));
@@ -764,6 +771,18 @@ mod tests {
         assert!(!other.on);
         assert_eq!(other.pins[0].id, "mine");
         assert_eq!(other.layout, "own");
+        // One that was written by hand, with what an export leaves out.
+        let mut own = Dock::default();
+        own.strips[0].skin.picture = r"C:\a.png".into();
+        own.strips[0].groups[0].skin.picture = r"C:\b.png".into();
+        let mut folder = Piece::of("folder").with("path", r"C:\Windows\System32\calc.exe").with("sort", "name");
+        folder.skin.picture = r"C:\c.png".into();
+        own.strips[0].groups[0].pieces = vec![folder];
+        let file = serde_json::json!({ "format": FORMAT, "version": VERSION, "strips": own.strips }).to_string();
+        assert!(file.contains("calc.exe") && file.contains("a.png"));
+        other.import(&file).unwrap();
+        let got = serde_json::to_string(&other.strips).unwrap();
+        assert!(!got.contains(":\\\\") && !got.contains("calc") && !got.contains(".png") && got.contains("\"sort\""), "{got}");
         for bad in ["", "{}", "[]", r#"{"format":"ace-rig-dock","version":99,"strips":[{}]}"#, r#"{"format":"ace-rig-dock","version":1,"strips":[]}"#] {
             assert!(other.import(bad).is_err(), "{bad}");
         }

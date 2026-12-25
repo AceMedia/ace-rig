@@ -360,7 +360,7 @@ pub fn tap(target: &Target, tap: Tap, k: &Known) -> Then {
         }
         (Target::Weather, Tap::Left | Tap::Right) => Then::Menu(vec![line("Choose the town in Ace Rig", Do::Rig("dock")), (String::new(), None), line(weather::CREDIT, Do::Link("met"))]),
         (Target::Folder { path, newest }, Tap::Left) => Then::Do(Do::Folder { path: path.clone(), newest: *newest }),
-        (Target::Folder { path, .. }, Tap::Right | Tap::Middle) => Then::Do(Do::Open(path.clone())),
+        (Target::Folder { path, .. }, Tap::Right | Tap::Middle) => Then::Do(Do::OpenFolder(path.clone())),
         _ => Then::Nothing,
     }
 }

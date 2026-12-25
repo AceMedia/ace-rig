@@ -16,6 +16,18 @@ impl std::fmt::Debug for Pixels {
     }
 }
 
+/// The width and height that a PNG says it has. None for anything else.
+pub fn png_size(start: &[u8]) -> Option<(u32, u32)> {
+    let number = |at: usize| start.get(at..at + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
+    (start.starts_with(b"\x89PNG\r\n\x1a\n") && start.get(12..16)? == b"IHDR").then_some((number(16)?, number(20)?))
+}
+
+/// Whether a picture of this size may be unpacked at all: 64 million points, as 8000 by 8000.
+pub fn fits_in_memory(size: (u32, u32)) -> bool {
+    const MOST: u64 = 64_000_000;
+    size.0 as u64 * size.1 as u64 <= MOST
+}
+
 const LARGEST: u32 = 1024;
 /// A picture behind a whole strip may be larger than an icon.
 pub const WIDEST: u32 = 2048;
@@ -32,6 +44,8 @@ impl Pixels {
     }
 
     pub fn from_png(png: &[u8]) -> Option<Pixels> {
+        // Said at its start, so a small file that unpacks to gigabytes is never unpacked.
+        png_size(png).filter(|s| (1..=LARGEST).contains(&s.0) && (1..=LARGEST).contains(&s.1))?;
         let i = tauri::image::Image::from_bytes(png).ok()?;
         Pixels::from_rgba(i.width(), i.height(), i.rgba())
     }
@@ -261,6 +275,19 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_png_says_how_large_it_is_before_it_is_unpacked() {
+        let head = |w: u32, h: u32| [b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".as_slice(), &w.to_be_bytes(), &h.to_be_bytes()].concat();
+        assert_eq!(png_size(&head(48, 60_000)), Some((48, 60_000)));
+        assert!(Pixels::from_png(&head(60_000, 60_000)).is_none());
+        assert!(!fits_in_memory((60_000, 60_000)) && !fits_in_memory((u32::MAX, u32::MAX)) && fits_in_memory((7680, 4320)));
+        for other in [b"".as_slice(), b"\x89PNG\r\n\x1a\n", &head(1, 1)[..20], b"GIF89a, which is long enough to hold a size"] {
+            assert_eq!(png_size(other), None);
+        }
+        let real = include_bytes!("../../icons/32x32.png");
+        assert_eq!(png_size(real), Some((32, 32)));
+        assert_eq!(Pixels::from_png(real).unwrap().width, 32);
+    }
     #[test]
     fn a_picture_is_remembered_by_its_strongest_colour() {
         let of = |parts: &[(usize, [u8; 3])]| {

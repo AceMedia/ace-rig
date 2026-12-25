@@ -220,7 +220,28 @@ fn picture_of(name: &str, side: u32) -> Option<Pixels> {
 /// longest side it may have. None for a file that is no picture.
 pub fn photo(path: &str, side: u32) -> Option<Pixels> {
     use windows::Win32::UI::Shell::{SIIGBF_RESIZETOFIT, SIIGBF_THUMBNAILONLY};
+    if too_large(path) {
+        return None;
+    }
     image_of(path, side, SIIGBF_RESIZETOFIT | SIIGBF_THUMBNAILONLY)
+}
+
+/// A PNG that would take more memory than any picture on a dock is worth.
+fn too_large(path: &str) -> bool {
+    use std::io::Read;
+    let mut start = [0u8; 24];
+    std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut start)).is_ok() && super::pixels::png_size(&start).is_some_and(|s| !super::pixels::fits_in_memory(s))
+}
+
+/// Whether looking at a file may take long: it is not on a drive in this PC. Quick itself.
+pub fn far(path: &str) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+    const FIXED: u32 = 3;
+    const IN_MEMORY: u32 = 6;
+    if path.starts_with(r"\\") || path.starts_with("//") {
+        return true;
+    }
+    super::model::local_path(path) && !matches!(unsafe { GetDriveTypeW(wide(&format!("{}:\\", &path[..1])).as_ptr()) }, FIXED | IN_MEMORY)
 }
 
 /// The colour of Windows' wallpaper, looked for again only when that has changed.
@@ -655,6 +676,13 @@ pub fn clock(date: bool) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn knows_which_files_may_be_away() {
+        assert!(!far(r"C:\Windows\explorer.exe") && !far("") && !far(r"shell:AppsFolder\x") && far(r"\\server\share\a.png"));
+        let free = (b'D'..=b'Z').rev().map(char::from).find(|c| unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(wide(&format!("{c}:\\")).as_ptr()) } == 1);
+        assert!(free.is_none_or(|c| far(&format!("{c}:\\a.png"))));
+    }
 
     #[test]
     fn the_same_windows_get_a_button_as_on_the_taskbar() {

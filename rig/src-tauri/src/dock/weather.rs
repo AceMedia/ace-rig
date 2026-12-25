@@ -30,8 +30,8 @@ const SHORTEST: i64 = 10 * MINUTE;
 const SPREAD: i64 = 10 * MINUTE;
 /// No plan reaches further than this. If one does, the clock of the PC was changed.
 const FURTHEST: i64 = 2 * DAY;
-/// Towns that are remembered, so that taking a piece away and back does not ask again.
-const MOST: usize = 6;
+/// Towns that are asked for, and none beside them is remembered.
+const MOST: usize = 12;
 const LARGEST: usize = 2 * 1024 * 1024;
 
 /// Hundredths of a degree.
@@ -376,6 +376,10 @@ struct State {
     towns: Vec<Kept>,
     /// The version of Ace Rig that was told not to ask any more. A later one may.
     refused: String,
+    /// The service is busy: no town is asked for before this.
+    hold: i64,
+    /// How often it said so, one after another.
+    busy: u32,
     #[serde(skip)]
     read: bool,
     #[serde(skip)]
@@ -410,7 +414,8 @@ const REFUSED: &str = "MET Norway does not take requests from this version of Ac
 impl State {
     /// The next town to ask for, if there is one.
     fn due(&self, now: i64) -> Option<(Place, Option<String>)> {
-        if self.asking || self.refused == env!("CARGO_PKG_VERSION") {
+        let held = now < self.hold && self.hold - now <= FURTHEST;
+        if self.asking || held || self.refused == env!("CARGO_PKG_VERSION") {
             return None;
         }
         self.wanted.iter().find_map(|p| match self.towns.iter().find(|t| t.place == *p) {
@@ -431,7 +436,10 @@ impl State {
         let spread = MINUTE + (chance % (SPREAD - MINUTE) as u64) as i64;
         let longer = |first: i64, most: i64, fails: u32| (first << fails.min(8)).min(most);
         let answer = answer.unwrap_or_default();
-        let retry = answer.retry.as_deref().and_then(|r| r.trim().parse::<i64>().ok()).unwrap_or(0).clamp(0, DAY);
+        // By its own clock, since the one of the PC may be wrong.
+        let date = answer.date.as_deref().and_then(http_date).unwrap_or(now);
+        // In seconds, or as a time.
+        let retry = answer.retry.as_deref().and_then(|r| r.trim().parse::<i64>().ok().or_else(|| Some(http_date(r)? - date))).unwrap_or(0).clamp(0, DAY);
         let new = if matches!(answer.status, 200 | 203) { read(&answer.body) } else { None };
         let wait = match answer.status {
             200 | 203 | 304 if new.is_some() || answer.status == 304 && !t.all.is_empty() => {
@@ -440,8 +448,7 @@ impl State {
                     (t.all, t.body, t.modified) = (all, answer.body, answer.modified.unwrap_or_default());
                 }
                 (t.got, t.fails, t.trouble) = (now, 0, String::new());
-                // By its own clock, since the one of the PC may be wrong.
-                let date = answer.date.as_deref().and_then(http_date).unwrap_or(now);
+                (self.hold, self.busy) = (0, 0);
                 answer.expires.as_deref().and_then(http_date).map_or(HOUR, |e| e - date).clamp(SHORTEST, DAY)
             }
             403 => {
@@ -451,7 +458,7 @@ impl State {
             }
             status => {
                 let (wait, why) = match status {
-                    429 => (longer(15 * MINUTE, 6 * HOUR, t.fails).max(retry), "MET Norway is busy. Ace Rig asks again later."),
+                    429 => (longer(15 * MINUTE, 6 * HOUR, self.busy).max(retry), "MET Norway is busy. Ace Rig asks again later."),
                     400..=499 => (6 * HOUR, "MET Norway has no forecast for this town now."),
                     _ => (longer(5 * MINUTE, HOUR, t.fails).max(retry), "The forecast did not come. Ace Rig tries again later."),
                 };
@@ -459,17 +466,25 @@ impl State {
                     t.modified.clear();
                 }
                 (t.fails, t.trouble) = (t.fails + 1, why.into());
+                // The limit is for all of Ace Rig, so another town would not do either.
+                if status == 429 || retry > 0 {
+                    (self.hold, self.busy) = (now + wait + spread, self.busy.saturating_add(1));
+                }
                 wait
             }
         };
         t.until = now + wait + spread;
-        // The least recent go first, and never one that is on the dock.
-        while self.towns.len() > MOST.max(self.wanted.len()) {
-            let Some(n) = (0..self.towns.len()).filter(|n| self.towns[*n].place != place && !self.wanted.contains(&self.towns[*n].place)).min_by_key(|n| self.towns[*n].until) else { break };
-            self.towns.remove(n);
-        }
+        // It was taken away while the answer was on its way.
+        self.forget();
     }
 
+    /// Only the towns on the dock are remembered. True when there were others.
+    fn forget(&mut self) -> bool {
+        let before = self.towns.len();
+        let wanted = &self.wanted;
+        self.towns.retain(|t| wanted.contains(&t.place));
+        self.towns.len() != before
+    }
     fn reports(&mut self, now: i64, offset: i64) -> Vec<Report> {
         let refused = self.refused == env!("CARGO_PKG_VERSION");
         let wanted = self.wanted.clone();
@@ -523,28 +538,53 @@ fn chance() -> u64 {
     std::collections::hash_map::RandomState::new().build_hasher().finish()
 }
 
+/// With no town, nothing the service said has to outlast this, unless it said no or wait.
+fn save(file: &Option<PathBuf>, s: &State) {
+    let Some(f) = file else { return };
+    if s.towns.is_empty() && s.refused.is_empty() && s.hold == 0 {
+        let _ = std::fs::remove_file(f);
+    } else if let Ok(text) = serde_json::to_string(s) {
+        if std::fs::write(f, text).is_err() && s.towns.is_empty() {
+            // Better nothing than a town that was taken away.
+            let _ = std::fs::remove_file(f);
+        }
+    }
+}
+
 impl Station {
     pub fn new(source: Arc<dyn Source>, file: Option<PathBuf>) -> Station {
         Station { state: Arc::default(), source, file }
     }
 
-    /// The towns that are shown now. None: nothing is asked.
-    pub fn want(&self, places: Vec<Place>) {
-        locked(&self.state).wanted = places;
+    /// The towns on the dock now, which is none unless the user agreed. All others are forgotten,
+    /// on the disk too.
+    pub fn want(&self, mut places: Vec<Place>) {
+        places.truncate(MOST);
+        let mut s = locked(&self.state);
+        s.wanted = places;
+        self.read(&mut s);
+        if s.forget() {
+            save(&self.file, &s);
+        }
+    }
+
+    fn read(&self, s: &mut State) {
+        if std::mem::replace(&mut s.read, true) {
+            return;
+        }
+        let kept: Option<State> = self.file.as_ref().and_then(|f| serde_json::from_str(&std::fs::read_to_string(f).ok()?).ok());
+        if let Some(mut k) = kept {
+            k.towns.truncate(MOST);
+            k.towns.iter_mut().for_each(|t| t.all = read(&t.body).unwrap_or_default());
+            (s.towns, s.refused, s.hold, s.busy) = (k.towns, k.refused, k.hold, k.busy);
+        }
     }
 
     /// What is known. Also asks for one town whose time has come, on a thread of its own: what it
     /// finds is in a later look. Call it only while a piece with weather is in view.
     pub fn look(&self, now: i64, offset: i64, online: &dyn Fn() -> bool) -> Vec<Report> {
         let mut s = locked(&self.state);
-        if !std::mem::replace(&mut s.read, true) {
-            let kept: Option<State> = self.file.as_ref().and_then(|f| serde_json::from_str(&std::fs::read_to_string(f).ok()?).ok());
-            if let Some(mut k) = kept {
-                k.towns.truncate(MOST);
-                k.towns.iter_mut().for_each(|t| t.all = read(&t.body).unwrap_or_default());
-                (s.towns, s.refused) = (k.towns, k.refused);
-            }
-        }
+        self.read(&mut s);
         if let Some((place, since)) = s.due(now).filter(|_| online()) {
             s.asking = true;
             let (state, source, file) = (self.state.clone(), self.source.clone(), self.file.clone());
@@ -553,10 +593,7 @@ impl Station {
                 let mut s = locked(&state);
                 s.answered(place, answer, now, offset, chance());
                 s.asking = false;
-                if let (Some(f), Ok(text)) = (&file, serde_json::to_string(&*s)) {
-                    // Without it the next start asks a little too early, which is all.
-                    let _ = std::fs::write(f, text);
-                }
+                save(&file, &s);
             };
             if std::thread::Builder::new().name("dock-weather".into()).spawn(ask).is_err() {
                 s.asking = false;
@@ -831,6 +868,32 @@ pub mod tests {
     }
 
     #[test]
+    fn a_busy_service_is_left_alone_for_every_town() {
+        let mut s = State { wanted: vec![OSLO, (0, 0)], ..State::default() };
+        let busy = |retry: Option<&str>| Ok(Answer { status: 429, date: Some("Fri, 25 Dec 2026 11:20:00 GMT".into()), retry: retry.map(Into::into), ..Answer::default() });
+        s.answered(OSLO, busy(None), NOW, 0, 0);
+        assert_eq!((s.due(NOW + 15 * MINUTE), s.due(NOW + 16 * MINUTE).is_some()), (None, true));
+        // The next town that hears it waits twice as long, since it is the same service.
+        s.answered((0, 0), busy(None), NOW, 0, 0);
+        assert_eq!((s.due(NOW + 30 * MINUTE), s.due(NOW + 31 * MINUTE).is_some()), (None, true));
+        // As a time, by the clock of the service, which is an hour ahead of this PC's.
+        s.answered(OSLO, busy(Some("Fri, 25 Dec 2026 14:20:00 GMT")), NOW, 0, 0);
+        assert_eq!((s.due(NOW + 3 * HOUR), s.due(NOW + 3 * HOUR + MINUTE).is_some()), (None, true));
+        s.answered(OSLO, busy(Some("some day")), NOW, 0, 0);
+        assert!(s.hold > NOW);
+        // It lasts over a restart, and no wrong clock makes it last for ever.
+        let again: State = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(again.hold, s.hold);
+        assert!(s.due(NOW - 7 * DAY).is_some());
+        s.answered(OSLO, Ok(good(&forecast(NOW, false))), NOW, 0, 0);
+        assert_eq!((s.hold, s.busy), (0, 0));
+        // One that was taken away in the meantime is not remembered.
+        s.wanted = vec![OSLO];
+        s.answered((0, 0), Ok(good(&forecast(NOW, false))), NOW, 0, 0);
+        assert_eq!(s.towns.len(), 1);
+    }
+
+    #[test]
     fn what_is_too_old_is_not_shown() {
         let mut s = wants();
         assert_eq!(s.reports(NOW, 0), [Report { place: OSLO, ..Report::default() }]);
@@ -880,7 +943,19 @@ pub mod tests {
         }
         assert!(fake.0.lock().unwrap()[1].1.is_some(), "and only for what is new");
         while locked(&two.state).asking {}
-        std::fs::remove_file(&file).unwrap();
+        // Taken away, a town leaves nothing behind. A new start knows of the change as well.
+        assert!(std::fs::read_to_string(&file).unwrap().contains("5991"));
+        two.want(vec![]);
+        assert!(!file.exists() && locked(&two.state).towns.is_empty());
+        locked(&two.state).wanted = vec![OSLO, (0, 0)];
+        locked(&two.state).answered(OSLO, Ok(good(&forecast(NOW, false))), NOW, 0, 0);
+        locked(&two.state).answered((0, 0), Ok(good(&forecast(NOW, false))), NOW, 0, 0);
+        save(&two.file, &locked(&two.state));
+        let three = new();
+        three.want(vec![(0, 0)]);
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("5991"));
+        three.want(vec![]);
+        assert!(!file.exists());
     }
 
     #[cfg(windows)]

@@ -11,6 +11,7 @@
 use super::apps::{self, Act, App, Press, Window};
 use super::ink::{self, Ink, Layer};
 use super::keys::{self, Key, Stop};
+use super::lanes;
 use super::layout::{self, outer, Hit, Laid, Layout};
 use super::live::Pulse;
 use super::model::{Dock, Pin, Show};
@@ -117,6 +118,10 @@ struct Shared {
     called: AtomicBool,
     /// For screen readers.
     board: Arc<Board>,
+    /// The last request for each picture: one that comes late does not take a newer one's place.
+    asked: Mutex<HashMap<String, u64>>,
+    /// The wallpaper is being looked at.
+    looks_at_wall: AtomicBool,
 }
 
 /// The list of a folder, and where to open it.
@@ -321,7 +326,28 @@ impl Host {
 }
 // ---------- the worker ----------
 
-fn worker(shared: &Shared, orders: Orders, jobs: mpsc::Receiver<Job>, ask: &Asks) {
+/// Loads a picture on a thread that may wait, and hands it to the drawing thread.
+fn load(shared: &Arc<Shared>, key: String, far: bool, how: impl FnOnce() -> Option<Pixels> + Send + 'static) {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let n = NEXT.fetch_add(1, Ordering::SeqCst);
+    locked(&shared.asked).insert(key.clone(), n);
+    let shared = shared.clone();
+    let lane = if far { &lanes::FAR } else { &lanes::NEAR };
+    lane.run(move || {
+        #[cfg(test)]
+        tests::each_picture(far);
+        if shared.over() {
+            return;
+        }
+        let Some(p) = how() else { return };
+        if locked(&shared.asked).get(&key) == Some(&n) {
+            locked(&shared.found).pictures.push((key, p));
+            shared.wake();
+        }
+    });
+}
+
+fn worker(shared: &Arc<Shared>, orders: Orders, jobs: mpsc::Receiver<Job>, ask: &Asks) {
     #[cfg(test)]
     tests::enter();
     unsafe {
@@ -331,7 +357,7 @@ fn worker(shared: &Shared, orders: Orders, jobs: mpsc::Receiver<Job>, ask: &Asks
     let (mut shell, mut order) = (Shell::default(), Vec::new());
     let mut sent: HashMap<String, (String, u32)> = HashMap::new();
     let mut names: HashMap<String, String> = HashMap::new();
-    let mut wall = shell::Wall::default();
+    let wall: Arc<Mutex<shell::Wall>> = Arc::default();
     let mut ways = Ways::default();
     let beat = || shared.work_beat.store(now_ms(), Ordering::SeqCst);
     while !shared.stop.load(Ordering::SeqCst) {
@@ -363,10 +389,8 @@ fn worker(shared: &Shared, orders: Orders, jobs: mpsc::Receiver<Job>, ask: &Asks
             }
             // Even when there is none: asking again each round would not help.
             sent.insert(key.clone(), (own.to_string(), side));
-            if let Some(p) = shell::picture(&a.id, &a.path, own, side) {
-                pictures.push((key, p));
-            }
-            // Each may take a while the first time, and there may be many.
+            let (id, path, own) = (a.id.clone(), a.path.clone(), own.to_string());
+            load(shared, key, shell::far(&path) || shell::far(&own), move || shell::picture(&id, &path, &own, side));
             beat();
         }
         if sent.get(pieces::START_PICTURE).map(|k| k.1) != Some(side) {
@@ -379,12 +403,26 @@ fn worker(shared: &Shared, orders: Orders, jobs: mpsc::Receiver<Job>, ask: &Asks
         for path in backs {
             let key = scene::back_picture(path);
             if sent.insert(key.clone(), (String::new(), WIDEST)).is_none() {
-                pictures.extend(shell::photo(path, WIDEST).map(|p| (key, p)));
-                beat();
+                let path = path.clone();
+                load(shared, key, shell::far(&path), move || shell::photo(&path, WIDEST));
             }
         }
         if dock.skins().any(|s| s.uses("wallpaper")) {
-            wall.look(now_ms());
+            // It may be on a drive that is away. Only one look at a time.
+            if !shared.looks_at_wall.swap(true, Ordering::SeqCst) {
+                let (shared, wall) = (shared.clone(), wall.clone());
+                lanes::FAR.run(move || {
+                    let colour = {
+                        let mut w = locked(&wall);
+                        w.look(now_ms());
+                        w.colour
+                    };
+                    if std::mem::replace(&mut locked(&shared.found).wallpaper, colour) != colour {
+                        shared.wake();
+                    }
+                    shared.looks_at_wall.store(false, Ordering::SeqCst);
+                });
+            }
         }
         let known = locked(&shared.known).clone();
         // Folders, and the Recycle Bin as it is now.
@@ -394,8 +432,9 @@ fn worker(shared: &Shared, orders: Orders, jobs: mpsc::Receiver<Job>, ask: &Asks
         for (key, path) in of_shell {
             if sent.get(&key).map(|k| k.1) != Some(side) {
                 sent.insert(key.clone(), (String::new(), side));
-                pictures.extend(shell::picture("", path, "", side).map(|p| (key, p)));
-                beat();
+                let path = path.to_string();
+                // A folder has to be one, or its picture could be that of any file.
+                load(shared, key, shell::far(&path), move || (path == pieces::BIN || std::path::Path::new(&path).is_dir()).then(|| shell::picture("", &path, "", side)).flatten());
             }
         }
         for sky in known.weather.iter().filter_map(|r| r.now.as_ref()?.sky) {
@@ -409,11 +448,10 @@ fn worker(shared: &Shared, orders: Orders, jobs: mpsc::Receiver<Job>, ask: &Asks
         let facts = Facts { apps: all, tray, clock: shell::clock(true), known };
         let changed = {
             let mut f = locked(&shared.found);
-            let changed = *f.facts != facts || f.windows != windows || f.front != front || f.screens != screens || f.wallpaper != wall.colour || !pictures.is_empty();
+            let changed = *f.facts != facts || f.windows != windows || f.front != front || f.screens != screens || !pictures.is_empty();
             if changed {
                 f.facts = Arc::new(facts);
                 (f.windows, f.front, f.screens) = (windows.clone(), front, screens);
-                f.wallpaper = wall.colour;
                 f.pictures.append(&mut pictures);
             }
             changed
@@ -736,6 +774,10 @@ unsafe extern "system" fn on_message(w: HWND, message: u32, wp: WPARAM, lp: LPAR
         WM_GETOBJECT if is_touch(w) => {
             let board = BOARD.with(|b| b.try_borrow().ok().and_then(|b| b.clone()));
             board.and_then(|b| reader::answer(&b, w as isize, wp, lp)).unwrap_or_else(|| DefWindowProcW(w, message, wp, lp))
+        }
+        WM_DESTROY if is_touch(w) => {
+            reader::let_go(w as isize);
+            0
         }
         WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_DPICHANGED => {
             say(Event::Screens);
@@ -1343,11 +1385,11 @@ impl Desk<'_> {
         self.report();
     }
 
-    /// Says whether there is anything to click. The strips are only on screens that are there. A
-    /// group that is hidden counts: it comes at a touch of its edge.
+    /// Says whether the dock can take the place of Windows' taskbar: on a screen that is there, it
+    /// has a way to the apps. A hidden group counts, since it comes at a touch of its edge, and so
+    /// does one that has no app to show right now.
     fn report(&self) {
-        let clicks = |g: &Group, l: &Laid| g.cells.iter().enumerate().any(|(n, c)| c.1 != Target::None && l.items.get(n).copied().flatten().is_some());
-        let now = self.strips.iter().any(|s| s.groups.iter().zip(&s.layout.groups).any(|(g, l)| clicks(g, l)));
+        let now = self.strips.iter().flat_map(|s| &s.model.groups).flat_map(|g| &g.pieces).any(|p| matches!(p.kind.as_str(), "apps" | "launcher"));
         if self.shared.usable.swap(now, Ordering::SeqCst) != now {
             (self.news)();
         }
@@ -2041,7 +2083,6 @@ pub(super) mod tests {
     static LOOKS: AtomicUsize = AtomicUsize::new(0);
     static SKY: std::sync::LazyLock<weather::Station> = std::sync::LazyLock::new(weather::tests::stand_in);
     static MEASURING: AtomicBool = AtomicBool::new(false);
-    static PLAYER: std::sync::LazyLock<pc::Player> = std::sync::LazyLock::new(Default::default);
     static DONE: Mutex<Vec<Do>> = Mutex::new(Vec::new());
 
     impl Pc for FakePc {
@@ -2055,7 +2096,7 @@ pub(super) mod tests {
                     k.stats = Some(pc::Stats { cpu: n * 7 % 100, memory: 40 + n % 3, gpu: Some(n * 13 % 100), disk: 60, down: n as u64 * 77_777, up: n as u64 * 3_333 });
                 }
                 if needs & pc::need::MEDIA != 0 {
-                    k.media = PLAYER.media().or(Some(pc::Media { title: "A song".into(), artist: "Somebody".into(), playing: true, back: true, next: true }));
+                    k.media = pc::playing().or(Some(pc::Media { title: "A song".into(), artist: "Somebody".into(), playing: true, back: true, next: true }));
                 }
                 return;
             }
@@ -2072,6 +2113,17 @@ pub(super) mod tests {
         fn act(&self, what: Do) -> Result<(), String> {
             locked(&DONE).push(what);
             Ok(())
+        }
+    }
+
+    /// Pictures on a drive that is away take this long, and how many were asked for.
+    static AWAY_MS: AtomicU64 = AtomicU64::new(0);
+    static AWAY: AtomicUsize = AtomicUsize::new(0);
+
+    pub(super) fn each_picture(far: bool) {
+        if far {
+            AWAY.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(AWAY_MS.load(Ordering::SeqCst)));
         }
     }
 
@@ -2514,7 +2566,7 @@ pub(super) mod tests {
                 ("no group", &|s| s.groups.clear()),
                 ("empty groups", &|s| s.groups.iter_mut().for_each(|g| g.pieces.clear())),
                 ("unknown pieces", &|s| s.groups.iter_mut().for_each(|g| g.pieces = vec![Piece::of("later")])),
-                ("nothing that takes a click", &|s| s.groups.iter_mut().for_each(|g| g.pieces = vec![Piece::of("spacer")])),
+                ("no way to an app", &|s| s.groups.iter_mut().for_each(|g| g.pieces = vec![Piece::of("clock"), Piece::of("tray"), Piece::of("bin")])),
             ];
             for (what, change) in bare {
                 let before = NEWS.load(Ordering::SeqCst);
@@ -2524,6 +2576,10 @@ pub(super) mod tests {
                 host.give(with(&|_| ()));
                 soon("there is something again", || run.usable());
             }
+            // Not how many apps it shows: there is none here that is pinned.
+            host.give(with(&|s| s.groups.iter_mut().for_each(|g| g.pieces = vec![Piece::of("apps").with("which", "pinned")])));
+            std::thread::sleep(Duration::from_millis(1500));
+            assert!(run.usable());
             if one_screen {
                 host.give(with(&|s| s.screens = super::super::model::Screens::Others));
                 soon("no such screen", || !run.usable());
@@ -2659,6 +2715,44 @@ pub(super) mod tests {
         }
         f.extend(d);
         std::fs::write(to, f).unwrap();
+    }
+
+    #[test]
+    fn a_drive_that_is_away_holds_nothing_up() {
+        with_dock("dock-away", |all| {
+            AWAY_MS.store(6000, Ordering::SeqCst);
+            AWAY.store(0, Ordering::SeqCst);
+            let mut dock = side(Show::Always, Show::Always);
+            // Never looked at: the stand-in for the drive waits, and the dock has gone by then.
+            dock.strips[0].groups[0].skin = Skin { picture: r"\\nowhere.invalid\share\a.png".into(), ..glass() };
+            let run = Run::start(all, dock);
+            soon("the picture is asked for", || AWAY.load(Ordering::SeqCst) == 1);
+            let shared = run.host.as_ref().unwrap().shared.clone();
+            let begun = Instant::now();
+            while begun.elapsed() < Duration::from_millis(3000) {
+                let idle = now_ms().saturating_sub(shared.work_beat.load(Ordering::SeqCst));
+                assert!(idle < 2500 && run.beats() && run.usable(), "{idle}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert_eq!(shown(PAINT_CLASS).len(), 1);
+            run.stop();
+            AWAY_MS.store(0, Ordering::SeqCst);
+        });
+    }
+
+    #[test]
+    fn a_window_that_goes_is_let_go_of_for_screen_readers() {
+        with_dock("dock-reader", |all| {
+            let run = Run::start(all, side(Show::Always, Show::Always));
+            soon("it stands", || shown(TOUCH_CLASS).len() == 2);
+            const ROOT: isize = -25;
+            for (w, _) in shown(TOUCH_CLASS) {
+                assert_ne!(unsafe { SendMessageW(w, WM_GETOBJECT, 0, ROOT) }, 0);
+            }
+            let before = reader::LET_GO.load(Ordering::SeqCst);
+            run.stop();
+            soon("both are", || reader::LET_GO.load(Ordering::SeqCst) >= before + 2);
+        });
     }
 
     #[test]
@@ -2851,7 +2945,7 @@ pub(super) mod tests {
                 std::thread::sleep(Duration::from_secs(3));
                 over(what, &rest);
             }
-            println!("COST a player was {}", if PLAYER.media().is_some() { "there" } else { "not there, a stand-in's title was shown" });
+            println!("COST a player was {}", if pc::playing().is_some() { "there" } else { "not there, a stand-in's title was shown" });
             run.host.as_ref().unwrap().give(Orders { dock: side(Show::Always, Show::Always), times: TIMES });
             std::thread::sleep(Duration::from_secs(2));
             MEASURING.store(false, Ordering::SeqCst);
