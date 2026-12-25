@@ -15,7 +15,11 @@ const DockLook = (() => {
     if (s.shadow && !clear(s.shadow_colour)) shadows.push(`0 ${px(s.shadow / 4)} ${px(s.shadow)} ${first(s.shadow_colour)}`);
     if (s.glow && !clear(s.glow_colour)) shadows.push(`0 0 ${px(s.glow)} ${first(s.glow_colour)}`);
     if (s.border && !clear(s.border_colour)) shadows.unshift(`inset 0 0 0 ${Math.max(1, s.border * by).toFixed(2)}px ${first(s.border_colour)}`);
-    return { background: css(s.back), 'border-radius': px(s.radius), ...(shadows.length ? { 'box-shadow': shadows.join(', ') } : {}), ...(s.glass ? { 'backdrop-filter': 'blur(6px)' } : {}) };
+    // Which picture it is cannot be shown here, only that there is one, and grain likewise.
+    const over = [...(s.noise ? [`repeating-conic-gradient(rgb(255 255 255 / ${(s.noise / 400).toFixed(2)}) 0 25%, rgb(0 0 0 / ${(s.noise / 400).toFixed(2)}) 0 50%) 0 0 / 3px 3px`] : []), ...(s.picture ? ['repeating-linear-gradient(135deg, rgb(255 255 255 / 22%) 0 6px, rgb(0 0 0 / 22%) 6px 12px)'] : [])];
+    const background = [...over, over.length && !s.back.stops ? `linear-gradient(${css(s.back)}, ${css(s.back)})` : css(s.back)].join(', ');
+    if (s.cassette) return { background, 'border-radius': '3px', 'box-shadow': ['inset 0 0 0 1px #9c9ea2', 'inset 0 0 0 3px #08080a', ...shadows.filter((x) => !x.startsWith('inset'))].join(', ') };
+    return { background, 'border-radius': px(s.radius), ...(shadows.length ? { 'box-shadow': shadows.join(', ') } : {}), ...(s.glass ? { 'backdrop-filter': 'blur(6px)' } : {}) };
   }
   // How large an icon is with the pointer `away` from its middle.
   const grown = (away, reach, grow) => (Math.abs(away) >= reach ? 1 : 1 + (grow - 1) * (1 + Math.cos(Math.PI * away / reach)) / 2);
@@ -40,6 +44,43 @@ DockLook.trialStep = (open, state) => {
 DockLook.wayBack = (state) => (state.escape_taken
   ? `Another program uses ${state.dock.escape}, so it does not turn the dock off now. Choose another emergency shortcut on the Dock page.`
   : `${state.dock.escape} turns the dock off at any time and brings Windows' taskbar back, also when you cannot see this window.`);
+// The state of the shortcut that brings the dock out.
+DockLook.reveals = (state) => (!state.dock.reveal ? 'None is set. Choose one to use the dock without a mouse.'
+  : state.dock.on && state.reveal_taken ? `Another program uses ${state.dock.reveal}. Choose another one.`
+    : `${state.dock.reveal} brings every part of the dock out and gives it the keyboard. Arrows and letters move, Tab goes to the next group, Enter opens, the menu key shows more, and Escape goes back.`);
+// The marks a piece has in the preview: [sign or text, is it text].
+DockLook.marks = (kind, o, side) => {
+  const on = (k, d) => o[k] ?? d, sign = (n) => [String.fromCharCode(n), false], text = (...t) => [t, true];
+  const stat = (name, v) => text(...(side || o.stacked ? [name, v] : [`${name} ${v}`]));
+  const all = {
+    search: () => [sign(0xe721)],
+    overview: () => [sign(0xe7c4)],
+    peek: () => [sign(0xe7f4)],
+    controls: () => [['volume', 0xe994, '40%'], ['network', 0xe774], ['battery', 0xe858, '80%'], ['brightness', 0xe706], ['power', 0xec49], ['mode', 0xe7fc, '', false], ['wsl', 0xe756, '', false]]
+      .filter(([k, , , d]) => on(k, d ?? true)).flatMap(([, n, t]) => [sign(n), ...(t && o.numbers ? [text(t)] : [])]),
+    stats: () => [...[['cpu', 'CPU', '12%', true], ['memory', 'RAM', '47%', true], ['gpu', 'GPU', '8%', false], ['disk', 'Disk', '61%', false]].filter(([k, , , d]) => on(k, d)).map(([, n, v]) => stat(n, v)), ...(o.net ? [text('\u2193 1.2 MB/s', '\u2191 80 KB/s')] : [])],
+    media: () => [...(on('buttons', true) ? [sign(0xe892)] : []), sign(0xe769), ...(on('buttons', true) ? [sign(0xe893)] : []), ...(on('title', true) && !side ? [text('Song \u2013 Artist')] : [])],
+    desktops: () => ['1', '2', '3'].map((n) => text(o.names && !side ? 'Desktop ' + n : n)),
+    weather: () => {
+      const f = o.unit === 'f', now = f ? '37\u00b0' : '3\u00b0', range = f ? '41\u00b0 / 28\u00b0' : '5\u00b0 / \u22122\u00b0', all = on('range', true) ? [now, range] : [now];
+      if (!o.town) return [text('Town?')];
+      return [sign(0xe753), text(...(side || o.stacked ? all : [all.join('  ')])), ...(o.wind ? [text({ kmh: '14 km/h', mph: '9 mph', knots: '8 knots' }[o.wind_unit] || '4 m/s')] : [])];
+    },
+    text: () => (String(o.text ?? 'Text').trim() ? [text(String(o.text ?? 'Text'))] : []),
+  };
+  return all[kind]?.() || null;
+};
+// A town with what tells it from others of its name.
+DockLook.townName = (t) => {
+  let land = t.country || '';
+  try { land = new Intl.DisplayNames(['en'], { type: 'region' }).of(land); } catch { /* the two letters then */ }
+  return [t.name ?? t.town, t.region, land].filter(Boolean).join(', ');
+};
+// What the user agrees to before the first forecast is asked for.
+DockLook.weatherTerms = (name) => [
+  `The forecast comes from MET Norway, the Norwegian weather service. While the weather is in view on the dock, Ace Rig asks it for a new one about once an hour.`,
+  `Each time it is sent the position of ${name}, rounded to about a kilometre, and the name and version of Ace Rig. Like any website it also sees the internet address of this PC. MET Norway keeps a log of both.`,
+  'Where this PC is, is never looked up or sent. What you type in the search stays on this PC. Take the piece or the town away and nothing is asked any more.'];
 if (typeof module === 'object') module.exports = DockLook;
 
 const dockPage = (() => {
@@ -148,15 +189,32 @@ const dockPage = (() => {
       oninput: (v) => { s[prop] = v; preview(); }, onchange: (v) => { s[prop] = v; changed(true); },
     }));
   }
+  // A file is only known by its path, so Windows' own dialog asks for it and not the page's.
+  async function choosePicture(set) {
+    try { const path = await invoke('dock_choose_picture'); if (path) set(path); } catch (e) { toast(e?.message ?? e, true); }
+  }
+  const fileName = (path) => path.split(/[\\/]/).pop();
+  function pictureKeys(k, label, path, set, word = 'Choose') {
+    const pick = key(path ? 'Another' : word, () => choosePicture(set), 'btn-ghost'), none = path ? key('Remove', () => set(''), 'btn-ghost') : null;
+    pick.dataset.k = 'dock/' + k;
+    pick.setAttribute('aria-label', `${path ? 'Choose another' : 'Choose a'} picture: ${label}`);
+    none?.setAttribute('aria-label', `Remove the picture: ${label}`);
+    return el('div', { class: 'dock-keys' }, cassette(pick, none));
+  }
+  const pictureRow = (k, label, help, path, set) => row(label, path ? `${fileName(path)}. ${help}` : help, pictureKeys(k, label, path, set));
   function skinRows(k, s) {
     const none = DockLook.clear(s.back);
     return [
       colour(k + '/back', 'Background', 'At 0% opacity there is nothing: no border, shadow or glow either.', s, 'back', 'No background'),
       ...(none ? [] : [
         toggle(k + '/glass', 'Glass', 'What is behind shows through blurred. Needs a background that is partly clear, and "Transparency effects" on in Windows.', s.glass, (v) => { s.glass = v; changed(); }),
-        slider(k + '/radius', 'Corner radius', '', s, 'radius', 0, 100),
-        slider(k + '/border', 'Border', '', s, 'border', 0, 12, (v) => (v ? v + ' px' : 'None')),
-        colour(k + '/border_colour', 'Border colour', '', s, 'border_colour', 'No border'),
+        pictureRow(k + '/picture', 'Picture', 'Fills the background and is cut to its shape. Text on it turns light or dark by what is under it. The preview shows stripes in its place.', s.picture, (v) => { s.picture = v; changed(true); }),
+        slider(k + '/noise', 'Grain', '', s, 'noise', 0, 100, (v) => (v ? v + '%' : 'None')),
+        toggle(k + '/cassette', 'Cassette look', 'The housing of Ace Rig\'s own keys: a light line, a black rim and corners in steps.', s.cassette, (v) => { s.cassette = v; changed(true); }),
+        ...(s.cassette ? [] : [
+          slider(k + '/radius', 'Corner radius', '', s, 'radius', 0, 100),
+          slider(k + '/border', 'Border', '', s, 'border', 0, 12, (v) => (v ? v + ' px' : 'None')),
+          colour(k + '/border_colour', 'Border colour', '', s, 'border_colour', 'No border')]),
         slider(k + '/shadow', 'Shadow', '', s, 'shadow', 0, 60, (v) => (v ? v + ' px' : 'None')),
         colour(k + '/shadow_colour', 'Shadow colour', '', s, 'shadow_colour', 'No shadow'),
         slider(k + '/glow', 'Glow', '', s, 'glow', 0, 60, (v) => (v ? v + ' px' : 'None')),
@@ -200,6 +258,14 @@ const dockPage = (() => {
     if (p.kind === 'apps') return Array.from({ length: 5 }, (_, n) => square('app a' + n));
     if (p.kind === 'tray') return Array.from({ length: 3 }, () => square('tray'));
     if (p.kind === 'launcher') return [square('start')];
+    if (p.kind === 'folder' || p.kind === 'bin') return p.kind === 'folder' && !p.options.path ? [] : [square('app ' + p.kind)];
+    const marks = DockLook.marks(p.kind, p.options, onSide(s.edge));
+    if (marks) return marks.map(([what, isText]) => {
+      const t = el('span', { class: isText ? 'clock' : 'sign' }, isText ? what.flatMap((x, i) => (i ? [el('br'), x] : [x])) : what);
+      t.style.fontSize = isText ? size(Math.min(15, Math.max(11, s.thickness * 0.22)) * 1.3) : size(s.icon * 0.6);
+      if (!isText) t.style.width = t.style.height = size(s.icon);
+      return t;
+    });
     if (p.kind === 'divider') return [el('i', { class: 'line' })];
     if (p.kind === 'spacer') { const i = el('i'); i.style.width = i.style.height = size(p.options.size ?? 12); return [i]; }
     const t = el('span', { class: 'clock' }, onSide(s.edge) || p.options.stacked ? ['12:30', el('br'), '2 Jan'] : p.options.date === false ? '12:30' : '12:30  2 Jan');
@@ -225,13 +291,57 @@ const dockPage = (() => {
   function pieceRows(p, i, g) {
     const kind = state.kinds.find((k) => k.id === p.kind), name = kind?.name || p.kind, k = `piece/${group}/${i}`;
     const set = (prop, v) => { p.options = { ...p.options, [prop]: v }; changed(true); };
+    const flag = (prop, label, help = '', on = true) => toggle(`${k}/${prop}`, label, help, p.options[prop] ?? on, (v) => set(prop, v));
     const more = {
       apps: () => [
+        choice(k + '/labels', 'Names', '', [['hover', 'Under the pointer'], ['beside', onSide(strips[at].edge) ? 'Beside the icon (only at the top or bottom)' : 'Beside the icon'], ['none', 'Off']], p.options.labels || 'hover', (v) => set('labels', v)),
         choice(k + '/which', 'Show', '', [['all', 'Pinned and running'], ['pinned', 'Pinned only'], ['running', 'Running only']], p.options.which || 'all', (v) => set('which', v)),
         choice(k + '/click', 'Click on an app with several windows', '', [['switch', 'Switch to the last one, or minimise it'], ['cycle', 'Go round its windows'], ['choose', 'Show them to choose from']], p.options.click || 'switch', (v) => set('click', v)),
         choice(k + '/middle', 'Middle click', '', [['another', 'Open another'], ['close', 'Close its windows'], ['nothing', 'Nothing']], p.options.middle || 'another', (v) => set('middle', v)),
         toggle(k + '/dots', 'Dots for open windows', '', p.options.dots !== false, (v) => set('dots', v)),
-        toggle(k + '/previews', 'Window previews', 'Rest the pointer on an app to see its windows.', p.options.previews !== false, (v) => set('previews', v))],
+        toggle(k + '/previews', 'Window previews', 'Rest the pointer on an app to see its windows.', p.options.previews !== false, (v) => set('previews', v)),
+        flag('bounce', 'Icons jump', 'While an app starts, and when one wants your attention. Not when animations are off in Windows.'),
+        flag('badges', 'Numbers on icons', 'From window titles such as "(3) Chat". Windows does not tell other programs the numbers on its own taskbar.'),
+        flag('progress', 'Progress on icons', 'From window titles such as "45% complete", as when files are copied.')],
+      controls: () => [
+        flag('volume', 'Volume', 'Click for quick settings, turn the wheel to change it, middle click to mute.'),
+        flag('network', 'Network'),
+        flag('battery', 'Battery', 'Not shown on a PC without one.'),
+        flag('brightness', 'Screen brightness', 'Turn the wheel, or click to choose.'),
+        flag('power', 'Power mode'),
+        flag('mode', 'Gaming mode', '', false),
+        flag('wsl', 'WSL', 'Whether it runs. Click for its page in Ace Rig.', false),
+        flag('numbers', 'Percentages too', 'Beside the volume and the battery.', false)],
+      stats: () => [
+        flag('cpu', 'Processor'), flag('memory', 'Memory'), flag('gpu', 'Graphics card', '', false), flag('disk', 'Disk in use', '', false), flag('net', 'Network speed', '', false),
+        flag('stacked', 'Name above the number', 'Always so down a side.', false)],
+      media: () => [flag('title', 'Title and artist', 'Only at the top or bottom.'), flag('buttons', 'Back and next')],
+      desktops: () => [flag('names', 'Names', 'The ones you gave them in Windows. Off: numbers.', false)],
+      folder: () => {
+        const path = p.options.path || '', pick = key(path ? 'Another' : 'Choose', async () => {
+          try { const to = await invoke('dock_choose_folder'); if (to) set('path', to); } catch (e) { toast(e?.message ?? e, true); }
+        }, 'btn-ghost');
+        pick.dataset.k = `dock/${k}/path`;
+        pick.setAttribute('aria-label', path ? 'Choose another folder' : 'Choose a folder');
+        return [
+          row('Folder', path || 'It shows once you have chosen one. Click lists what is in it, and a right click opens it.', el('div', { class: 'dock-keys' }, cassette(pick))),
+          choice(k + '/sort', 'First in the list', '', [['newest', 'The newest'], ['name', 'By name']], p.options.sort || 'newest', (v) => set('sort', v))];
+      },
+      text: () => {
+        const input = el('input', { type: 'text', 'data-ace': true, maxlength: 40, 'aria-label': 'Text', 'data-k': `dock/${k}/text` });
+        input.value = p.options.text ?? 'Text';
+        input.onchange = () => set('text', input.value);
+        return [row('Text', '', input)];
+      },
+      weather: () => [
+        ...townRows(p, k),
+        choice(k + '/unit', 'Degrees', '', [['c', 'Celsius'], ['f', 'Fahrenheit']], p.options.unit || 'c', (v) => set('unit', v)),
+        flag('range', 'Today\'s high and low'),
+        flag('rain', 'Chance of rain', 'Only when the forecast tells it.'),
+        flag('wind', 'Wind', '', false),
+        choice(k + '/wind_unit', 'Wind in', '', [['ms', 'm/s'], ['kmh', 'km/h'], ['mph', 'mph'], ['knots', 'Knots']], p.options.wind_unit || 'ms', (v) => set('wind_unit', v)),
+        flag('stacked', 'High and low below', 'Always so down a side.', false),
+        row('Where it comes from', 'The hours and days are by the clock of this PC, also for a town far away. Rest the pointer on the piece for the next hours and days.', el('div', { class: 'dock-credits' }, credits()))],
       clock: () => [
         toggle(k + '/date', 'Date', '', p.options.date !== false, (v) => set('date', v)),
         toggle(k + '/stacked', 'Date below the time', 'Always so down a side.', !!p.options.stacked, (v) => set('stacked', v))],
@@ -243,6 +353,45 @@ const dockPage = (() => {
       ...more, ...skinRows(k, p.skin));
   }
   const opened = new Set();
+  const credits = () => (state.credits || []).map(([text, name]) => el('button', { type: 'button', class: 'dock-link', onclick: () => invoke('dock_link', { name }).catch((e) => toast(e?.message ?? e, true)) }, text));
+
+  // ---------- the town of a weather piece ----------
+  // What was typed and found stays through a redraw. It is looked up in Ace Rig itself.
+  const looking = { k: '', text: '', found: null, timer: 0, turn: 0 };
+  function townRows(p, k) {
+    if (looking.k !== k) Object.assign(looking, { k, text: '', found: null, turn: looking.turn + 1 });
+    const list = el('div', { class: 'dock-towns', role: 'group', 'aria-label': 'Towns found' }), said = el('p', { class: 'muted small', role: 'status' });
+    const show = () => {
+      list.replaceChildren(...(looking.found || []).map((t) => el('button', { type: 'button', class: 'dock-town', onclick: () => pick(t) }, DockLook.townName(t))));
+      said.textContent = !looking.found ? '' : looking.found.length ? `${looking.found.length} found. The largest come first.` : 'No town of that name is in the list. It has those with more than about 5,000 people.';
+    };
+    const pick = async (t) => {
+      if (!state.dock.weather && !(await confirmBox('Show the weather?', DockLook.weatherTerms(DockLook.townName(t)), 'Agree and show it'))) return;
+      const agreed = state.dock.weather;
+      Object.assign(looking, { text: '', found: null });
+      p.options = { ...p.options, town: t.name, country: t.country, region: t.region, lat: t.lat, lon: t.lon };
+      changed(true);
+      // After the line above, so that the new layout is not taken for an old one.
+      if (!agreed) ask('dock_weather', { on: true });
+    };
+    const input = el('input', { type: 'search', 'data-ace': true, maxlength: 60, placeholder: 'Name of a town', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Search for a town', 'data-k': `dock/${k}/town` });
+    input.value = looking.text;
+    input.oninput = () => {
+      looking.text = input.value;
+      clearTimeout(looking.timer);
+      const mine = ++looking.turn;
+      looking.timer = setTimeout(async () => {
+        let found = null;
+        try { if (looking.text.trim().length > 1) found = await invoke('dock_find_town', { text: looking.text }); } catch (e) { toast(e?.message ?? e, true); }
+        if (mine !== looking.turn) return;
+        looking.found = found;
+        show();
+      }, 250);
+    };
+    show();
+    const none = p.options.town ? key('Remove the town', () => { const { town, country, region, lat, lon, ...rest } = p.options; p.options = rest; changed(true); }, 'btn-ghost') : null;
+    return [row('Town', p.options.town ? `${DockLook.townName({ ...p.options, name: p.options.town })}. Search to choose another.` : 'Nothing is asked for until you have chosen one. The search does not leave this PC.', input), list, said, ...(none ? [el('div', { class: 'actions end' }, none)] : [])];
+  }
 
   function groupCard(s) {
     const g = s.groups[group];
@@ -323,6 +472,7 @@ const dockPage = (() => {
       el('div', { class: 'card' },
         toggle('on', 'Use Ace Rig\'s own dock', 'It takes the place of Windows\' taskbar, which is tucked away and comes straight back when you turn this off or Ace Rig closes. Start, Alt+Tab and the Windows key shortcuts keep working. Nothing is loaded into Windows Explorer.', d.on, turn),
         choice('escape', 'Emergency shortcut', DockLook.wayBack(state), state.escapes.map((k) => [k, k]), d.escape, (v) => ask('dock_escape', { key: v })),
+        choice('reveal', 'Shortcut to the dock', DockLook.reveals(state), state.reveals.map((k) => [k, k || 'None']), d.reveal, (v) => ask('dock_reveal', { key: v })),
         toggle('with-start', 'Windows\' taskbar comes with Start', 'It shows while Start or search is open, and goes with them.', d.taskbar_with_start, (on) => ask('dock_with_start', { on }))),
       el('div', { id: 'dock-preview' }),
       el('h2', { class: 'group' }, 'Layout'),
@@ -345,7 +495,7 @@ const dockPage = (() => {
         groupCard(s)] : []),
       el('h2', { class: 'group' }, 'Pinned apps'),
       el('div', { class: 'card' },
-        d.pins.length ? d.pins.map((p, i) => el('div', { class: 'dock-pin' }, el('span', {}, p.name || p.id), orderKeys(d.pins, i, p.name || p.id, (pins) => ask('dock_pins', { pins })))) : el('p', { class: 'muted' }, 'None yet. Right-click an app on the dock and choose "Keep on the dock".')),
+        d.pins.length ? d.pins.map((p, i) => el('div', { class: 'dock-pin' }, el('span', {}, p.name || p.id, p.icon ? el('small', { class: 'muted' }, '  ' + fileName(p.icon)) : null), pictureKeys('pin-icon/' + i, 'icon of ' + (p.name || p.id), p.icon, (icon) => ask('dock_pin_icon', { id: p.id, icon }), 'Own icon'), orderKeys(d.pins, i, p.name || p.id, (pins) => ask('dock_pins', { pins })))) : el('p', { class: 'muted' }, 'None yet. Right-click an app on the dock and choose "Keep on the dock".')),
     ].filter(Boolean)));
     preview();
     page.scrollTop = top;
@@ -365,6 +515,6 @@ const dockPage = (() => {
     return load();
   }
   // The dock changed by itself, as when an app was pinned on it.
-  open.heard = (s) => { if (sending && here()) { state = { ...state, trial: s.trial, escape_taken: s.escape_taken, dock: { ...state.dock, on: s.dock.on, kept: s.dock.kept, escape: s.dock.escape } }; trial(); } else { take(s); draw(); } };
+  open.heard = (s) => { if (sending && here()) { state = { ...state, trial: s.trial, escape_taken: s.escape_taken, reveal_taken: s.reveal_taken, dock: { ...state.dock, on: s.dock.on, kept: s.dock.kept, escape: s.dock.escape, reveal: s.dock.reveal } }; trial(); } else { take(s); draw(); } };
   return open;
 })();

@@ -1,6 +1,6 @@
 # Ace Rig's own dock and top bar
 
-State: the core compiles and its tests pass, with the real windows on private desktops and stand-ins for the taskbar, the tray and the apps. **It has never run on a real desktop or inside Ace Rig.** What is proved and what is not is listed at the end.
+State: the core compiles and its tests pass, with the real windows on private desktops and stand-ins for the taskbar, the tray and the apps. It is installed on one PC, switched off, and **has never been turned on there**. What is proved and what is not is listed at the end.
 
 Off by default. While it is off, Windows' taskbar and Ace Rig's hiding of it work as before.
 
@@ -8,7 +8,7 @@ Off by default. While it is off, Windows' taskbar and Ace Rig's hiding of it wor
 
 - A **strip** lies on one screen edge, on the main screen, the others or all. There may be several.
 - A **group** is a part of a strip with a background of its own, at the start, middle or end. It shows and hides by itself.
-- A **piece** is what is in a group: apps, clock, tray icons, Start, a space, a divider. More kinds come in later stages.
+- A **piece** is what is in a group: apps, clock, tray icons, Start, search, overview, system controls, live stats, now playing, virtual desktops, a folder, the Recycle Bin, show desktop, text, a space, a divider, the weather.
 
 "Side split" is one strip on the right edge with two groups. Touch the middle of the edge and the apps come; touch the bottom and the tray and clock come.
 
@@ -25,6 +25,8 @@ Saved in `settings.json` under `dock`; `rig/src-tauri/src/dock/model.rs` is the 
 | colours | as the shared picker writes them, or `accent` or `wallpaper` | clear |
 
 Sizes are pixels at 100% scaling. Unreadable entries fall back on their own and do not lose the rest. A background at 0% opacity means no border, shadow or glow; `Skin::seen` is the one place for that rule. The wait, stay and slide times are the taskbar's own saved ones.
+
+A background is drawn in this order: glass, colour or gradient, picture, grain, and then the border or the cassette's frame. With the cassette look the border and the corner radius do not count. A picture is any kind Windows has a preview for; it is taken at 2048 pixels at most, fills the shape and is cut to it. Text and signs are black or white, whichever has more contrast with what is under that very text, picture included, as it is cut and scaled there. What is behind the dock is not known, so black and white are both reckoned with. Where a picture leaves neither at 4.5 to 1, the text gets a soft shade behind it. Over a plain colour or gradient there is no shade: that is the user's own choice. `wallpaper` is the strongest hue in Windows' own wallpaper, looked for every 5 seconds while a look uses it; Ace Rig's live wallpaper is not seen by it.
 
 A shared layout never holds pins, commands or paths. Pictures may only come from a local drive: a network path would make Windows sign in to someone else's computer.
 
@@ -45,10 +47,14 @@ Measured on this PC (Radeon RX 7800 XT, 2560 x 1440 at 165 Hz), one strip with t
 
 | | One processor core | Memory in use, beyond the process without it |
 |---|---|---|
-| Hidden | 0.5 % | 45 MB |
-| Standing, nobody near | 0.7 % | 50 MB |
-| Pointer going quickly up and down it | 13 % | 50 MB |
-| After it was turned off | | 26 MB stays |
+| Hidden | 0.4 % | 41 MB |
+| Standing, nobody near | 0.8 % | 47 MB |
+| Standing, with now playing and the volume asked for each second | 0.9 % | 53 MB |
+| Standing, with all stats, every number new each second | 1.2 % | 54 MB |
+| Pointer going quickly up and down it | 18 % | 55 MB |
+| After it was turned off | | 29 MB stays |
+
+The numbers of the stats were made up: in Ace Rig the page's own readings are taken, which are made anyway. Windows was really asked what plays; nothing did, so a stand-in's title was shown. Before the new pieces the fast pointer cost 13 %.
 
 - Private memory of the whole test process: 34 to 41 MB, against 2 MB before. Most of it is the graphics driver's; with Windows' software drawing it was 10 to 14 MB.
 - The drawing thread went round 142 times a second under a fast pointer. That counts its own rounds, not frames seen on the screen. Slower movement draws less often and costs less.
@@ -56,15 +62,61 @@ Measured on this PC (Radeon RX 7800 XT, 2560 x 1440 at 165 Hz), one strip with t
 
 ### Windows and threads
 
-Each strip has one window that is only drawn on and lets the pointer through. Each group in view has one that is nearly invisible and takes the pointer. Neither takes the keyboard. With nothing in view, both are hidden, so nothing lies over a game. A full-screen app on a screen removes the dock from it within about 0.1 seconds, also one that goes full screen where it stands. The rules for that are the hidden taskbar's own.
+Each strip has one window that is only drawn on and lets the pointer through. Each group in view has one that is nearly invisible and takes the pointer. Neither takes the keyboard, except after the shortcut to the dock. With nothing in view, both are hidden, so nothing lies over a game. A full-screen app on a screen removes the dock from it within about 0.1 seconds, also one that goes full screen where it stands. The rules for that are the hidden taskbar's own.
 
 - `host.rs`, drawing thread: windows, input, frames. It never waits for another program.
 - `host.rs`, worker: lists apps, reads icons, carries out clicks.
 - `host.rs`, tray thread: talks to the tray source, whose answers may take a second.
+- `host.rs`, `dock-facts`: volume, network, stats, what plays and so on, once a second, and only what the pieces in view show. With none in view it waits without a clock. A player that does not answer holds up only this thread.
 - `host.rs`, one short thread for each app that is started, as that may wait for a network drive.
 - `running.rs`, the keeper: watches the dock and has the emergency shortcut. It takes no lock that is held for long and asks no window anything. While the dock is off it sleeps.
 
-Pure and tested without a screen: `model`, `layout`, `show`, `room`, `visit`, `apps`, `pieces`, `scene`, `pixels`, `live`, and the arranging in `preview`. Windows itself is in `shell`, `paint`, `host` and part of `preview`.
+Pure and tested without a screen: `model`, `layout`, `show`, `room`, `visit`, `apps`, `pieces`, `signs`, `ink`, `keys`, `scene`, `pixels`, `live`, and the arranging in `preview`. Windows itself is in `shell`, `paint`, `host`, `reader` and part of `pc`, `preview` and `weather`.
+
+## The pieces
+
+They ask the parts of Ace Rig that already know: `pc::Real` calls `dock_tray`, `power`, `modes`, `monitors`, `quick` and the page's own readings.
+
+| Piece | Shows | Left, right, middle, wheel |
+|---|---|---|
+| Volume | sign, percentage if wanted | quick settings, sound settings, mute, 2 % a notch |
+| Network, battery | sign; no battery, no sign | quick settings, their settings |
+| Brightness | sign | brighter and darker, for the wheel too |
+| Power mode, gaming mode | sign; the name under the pointer | a menu; the wheel for the power mode |
+| WSL | pale while it is stopped | its page in Ace Rig. Pausing is not offered |
+| Stats | processor, memory, graphics, disk, network | Task Manager, the overview page |
+| Now playing | back, play, next, title | those. A pale note while nothing plays |
+| Desktops | a number or name for each | go there, new and close; the wheel goes along |
+| Folder | the folder's own picture | a list of 40, newest first or by name; right opens it |
+| Recycle Bin | full or empty | open; the menu empties it, and Windows asks |
+| Search, overview, show desktop | sign | Win+S, Win+Tab, Win+D |
+| Weather | drawing, temperature, high and low | a menu: choose the town, MET Norway's page |
+
+Search, overview and desktops work by Windows' own shortcuts, sent as keys: there is no public way. They are not sent while the user holds Ctrl, Alt, Shift or the Windows key. The list of desktops is read from Explorer's notes in the registry, which are not documented; without them the piece is one button for the overview.
+
+**After an update a kept dock looks as before.** A dock saved by an older version loses the pieces that version did not draw, and its apps do not begin to jump or carry numbers. New things come when the user picks a layout again or adds them. `SAVED` in `model.rs` is the number behind it.
+
+### Weather
+
+From MET Norway, `locationforecast/2.0/compact`, data under CC BY 4.0. The piece shows a sign, the temperature, today's high and low, the chance of rain if the forecast has it (the compact one has not), and the wind if wanted. Under the pointer are six hours, two apart, and five days. A click offers the town's choice and the link "Data from MET Norway". Yr's name, logo and symbols are not used; the drawings are made in `weather.rs`.
+
+- **Nothing is asked** before the user has added the piece, chosen a town and agreed to a text that says what goes to whom (`Dock::weather`). Nor while no weather piece is in view, or without the internet.
+- **What is sent:** the town's position with two decimals, and `AceRig/<version> https://rig.acemedia.ninja`. Never where the PC is. A shared layout never holds a town, and one that is opened never brings one.
+- **How often:** never before the answer's `Expires`, reckoned by the service's own clock, plus 1 to 10 minutes by chance, and with `If-Modified-Since`. The answer and that time are kept in `weather.json` in the data folder, so a restart does not ask sooner. After 429 it waits 15 minutes, doubling up to 6 hours, or as long as `Retry-After` says. When nothing comes, 5 minutes up to an hour. After 403 this version never asks again and says so.
+- **Times** are by the clock of this PC, also for a town far away. "Today" is too.
+- **Towns:** `data/towns.tsv.gz`, 1 MB, 64,789 towns, from GeoNames `cities5000` of 25 December 2026, CC BY 4.0, changed: fewer fields, two decimals, no parts of towns. It is unpacked for a search and let go of after; about 0.5 seconds in an unoptimised build. What is typed stays in Ace Rig. Made by the test `makes_the_town_list` in `towns.rs`, with `GEONAMES_FILE` naming the unpacked download.
+- Asked once for Oslo by hand on 25 December 2026: the answer was read as it should be. All other tests use a made-up forecast.
+- No new crates: `reqwest`, `rustls` and `flate2` were there for the updater and for pictures.
+
+**Names, jumps, numbers and progress.** The name of an app is under the pointer, beside its icon or off. Icons jump while an app starts and three times when it wants attention, not with animations off. Numbers and progress come from window titles, "(3) Chat" and "45% complete": Windows gives the real ones to Explorer only. A percentage counts once it has moved.
+
+## Without a mouse
+
+**Ctrl+Alt+Home**, or another or none, brings every part out and gives it the keyboard. Arrows, Home, End and letters move, Tab goes to the next group, Enter opens, the menu key or Shift+F10 shows the menu, Escape or the shortcut goes back. For an app with several windows Enter opens the menu, which lists them. A full-screen app keeps the screen.
+
+**Screen readers** find a toolbar for each group in view, with a button for each item: "Mail, 2 windows, wants attention". They can press it too. `reader.rs` answers from a copy that is only made once something has asked.
+
+**Files dropped on an app** open with it, 100 at most. Windows lets nothing from Explorer through to a program that runs as administrator, so with Ace Rig as administrator this does not work; the rule was not weakened. Windows do not open while a file is held over their icon.
 
 ## Windows' own taskbar
 
@@ -103,18 +155,18 @@ The source is anything that implements `dock_tray::TraySource`, chosen in one pl
 
 1. **Core** (this work): model, layout, hiding, windows, apps, clock, Start, tray icons with the handover, previews, the page.
 2. **Prove it**: done on private desktops. The live check below remains.
-3. **Reach**: keyboard use and screen readers, dropping files on apps, a shortcut that shows all, moving pieces by dragging, app labels.
-4. **Pieces**: search, overview, system controls, stats, now playing, weather, folders, Recycle Bin, desktops.
-5. **Looks**: noise, light edge, pictures, cassette look, colours from the wallpaper, light and dark by time.
-6. **Icons**: packs, own icons on the page, tint, bounce, badges and progress.
+3. **Reach**: done, but the keyboard, Narrator and dropped files are not tried on a real desktop. Left: moving pieces by dragging.
+4. **Pieces**: done.
+5. **Looks**: grain, pictures, cassette look and colours from the wallpaper are done. Left: light edge, light and dark by time.
+6. **Icons**: own icons for pinned apps, names, jumps, numbers and progress are done. Left: packs and tint.
 7. **Rules**: layouts that switch by app, time or screen; a layout of its own for each screen.
 
-Seams for that work: a new piece is a field in `pieces::Facts`, an arm in `pieces::put` and a `Target` in `host`. A new look is a field of `scene::Plate` and a layer in `Painter::plate`. A colour word is looked up in `Desk::build`; `wallpaper` shows a plain grey until then.
+Seams for that work: a new piece is a field in `pc::Known` with its bit in `need`, an arm in `pieces::put`, a `Target` and an arm in `pieces::tap`. A new look is a field of `scene::Plate` and a layer in `Painter::plate`. A colour word is looked up in `Desk::build`; `wallpaper` shows a plain grey until its colour is known.
 
 ## What Windows makes hard, or does not allow
 
 - Other apps' jump lists: there is no public way to read them. The menu has the app's windows, open another, keep or unpin, and close.
-- Badges and progress are given to Explorer only. Some can be read from outside, not all.
+- Badges and progress are given to Explorer only, so numbers and progress show for apps that write them in their titles.
 - Windows of programs run as administrator may refuse to be minimised or closed.
 - Blur turns into a plain colour when "Transparency effects" is off or on battery saver.
 - Over a game in exclusive full screen nothing can be drawn, and the dock does not try.
@@ -148,6 +200,7 @@ For these, and for the room and the notifications, the test was also run without
 5. That the dock stays above a real taskbar which cannot be hidden yet; Explorer may raise its own.
 6. That the preview pictures show the windows. Their place and their clicks are tested, not what is in them.
 7. Several screens, and screens with different scaling.
+8. The keyboard after the shortcut, Narrator, a file from Explorer, the shortcuts that pieces send, and a player.
 
 One failure is unexplained: `quitting_midway_leaves_a_taskbar_in_its_place` failed once, when three test programs ran side by side, because the part inside Explorer was refused as "another build". The file times say the library had not changed. Each test program now has its own copy, which rules out a swap but does not prove that was the cause.
 
@@ -168,4 +221,4 @@ Only with the owner's yes, as it is his desktop. Save open work first. With his 
 If anything goes wrong: Ctrl+Alt+Shift+D, then End task on Ace Rig in Task Manager (Ctrl+Shift+Esc).
 ## Licences
 
-No code was copied. The four layouts follow the general arrangement of macOS, KDE Plasma and GNOME. The growth formula, the shadow and the Start sign were made here.
+No code was copied. The four layouts follow the general arrangement of macOS, KDE Plasma and GNOME. The growth formula, the shadow, the Start sign and the drawings of the weather were made here. Weather: Data from MET Norway, CC BY 4.0. Town list from GeoNames, CC BY 4.0, changed as said above. Both are credited on the Dock page and on the About page.

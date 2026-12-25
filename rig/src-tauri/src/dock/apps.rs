@@ -30,6 +30,9 @@ pub struct App {
     pub pinned: bool,
     pub active: bool,
     pub attention: bool,
+    /// From the titles of its windows, see `signs`.
+    pub badge: u32,
+    pub progress: Option<u8>,
 }
 
 /// Apps are the same if only the case differs: Windows does not mind either.
@@ -62,6 +65,8 @@ pub fn merge(pins: &[Pin], windows: &[Window], front: isize, attention: &[isize]
             active: all.iter().any(|w| w.id == front),
             attention: all.iter().any(|w| attention.contains(&w.id)),
             windows: all.iter().map(|w| w.id).collect(),
+            badge: all.iter().map(|w| super::signs::count_in(&w.title)).max().unwrap_or(0),
+            progress: None,
             pinned,
         }
     };

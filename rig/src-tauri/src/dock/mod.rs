@@ -5,21 +5,29 @@
 //! is there, and comes back at once when the dock is not, whatever the reason.
 
 pub mod apps;
+pub mod ink;
+pub mod keys;
 pub mod layout;
 pub mod live;
 pub mod model;
+pub mod pc;
 pub mod pieces;
 pub mod pixels;
 pub mod preview;
 pub mod room;
 pub mod scene;
 pub mod show;
+pub mod signs;
+pub mod towns;
 pub mod visit;
+pub mod weather;
 
 #[cfg(windows)]
 pub mod host;
 #[cfg(windows)]
 pub mod paint;
+#[cfg(windows)]
+pub mod reader;
 #[cfg(windows)]
 pub mod shell;
 
@@ -93,6 +101,9 @@ mod running {
     pub fn key_taken(_name: &str) -> bool {
         false
     }
+    pub fn reveal_taken() -> bool {
+        false
+    }
     pub fn start(_app: &AppHandle) {}
     pub fn stop() {}
 }
@@ -164,9 +175,13 @@ pub struct DockState {
     /// The emergency shortcuts to choose from, and whether another program has the chosen one.
     escapes: Vec<&'static str>,
     escape_taken: bool,
+    reveals: Vec<&'static str>,
+    reveal_taken: bool,
     kinds: Vec<Kind>,
     presets: Vec<Preset>,
     words: Vec<(&'static str, &'static str)>,
+    /// Whose data the weather is made from, and the name of their page.
+    credits: [(&'static str, &'static str); 3],
 }
 
 const BARE: &str = "There is nothing to click on the dock on the screens you have now, so Windows' taskbar stays. Add a piece such as Apps or Start, or choose another screen.";
@@ -181,9 +196,12 @@ fn state(app: &AppHandle) -> DockState {
         trial: running::trial(),
         escapes: ESCAPES.iter().map(|e| e.0).collect(),
         escape_taken: running::key_taken(&dock.escape),
+        reveals: keys::REVEALS.iter().map(|r| r.0).collect(),
+        reveal_taken: running::reveal_taken(),
         kinds: KINDS.iter().map(|k| Kind { id: k.0, name: k.1, ready: k.2 }).collect(),
         presets: PRESETS.iter().map(|p| Preset { id: p.0, name: p.1, about: p.2, strips: model::preset(p.0).unwrap_or_default() }).collect(),
         words: WORDS.to_vec(),
+        credits: [(weather::CREDIT, "met"), (towns::CREDIT, "geonames"), ("Licence of both", "licence")],
         dock,
     }
 }
@@ -302,12 +320,97 @@ pub async fn dock_with_start(app: AppHandle, window: tauri::WebviewWindow, on: b
     .await
 }
 
+/// Lets the user choose a picture file. None if they did not.
+#[tauri::command]
+pub async fn dock_choose_picture(window: tauri::WebviewWindow) -> Result<Option<String>, String> {
+    from_main(&window)?;
+    choose(window, false).await
+}
+
+/// The same for the folder of a stack.
+#[tauri::command]
+pub async fn dock_choose_folder(window: tauri::WebviewWindow) -> Result<Option<String>, String> {
+    from_main(&window)?;
+    choose(window, true).await
+}
+
+async fn choose(window: tauri::WebviewWindow, folder: bool) -> Result<Option<String>, String> {
+    #[cfg(windows)]
+    {
+        let owner = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+        let chosen = tauri::async_runtime::spawn_blocking(move || std::thread::spawn(move || if folder { shell::choose_folder(owner) } else { shell::choose_picture(owner) }).join().map_err(|_| "The file dialog failed.".to_string())?).await.map_err(|e| e.to_string())??;
+        match &chosen {
+            Some(path) if folder && !model::local_path(path) => return Err("Choose a folder on a drive of this PC.".into()),
+            Some(path) if !folder => model::picture_path(path)?,
+            _ => {}
+        }
+        Ok(chosen)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, folder);
+        Err("Only Windows has this.".into())
+    }
+}
+
+/// Towns to choose from for the weather. They are looked up in Ace Rig itself.
+#[tauri::command]
+pub async fn dock_find_town(window: tauri::WebviewWindow, text: String) -> Result<Vec<towns::Town>, String> {
+    use towns::Towns;
+    from_main(&window)?;
+    tauri::async_runtime::spawn_blocking(move || towns::Listed.find(&text, 8)).await.map_err(|e| e.to_string())
+}
+
+/// The user read what the weather sends and to whom, and agreed, or takes that back.
+#[tauri::command]
+pub async fn dock_weather(app: AppHandle, window: tauri::WebviewWindow, on: bool) -> Result<DockState, String> {
+    from_main(&window)?;
+    change(app, move |d| {
+        d.weather = on;
+        Ok(())
+    })
+    .await
+}
+
+/// Opens the page of those whose data is shown.
+#[tauri::command]
+pub async fn dock_link(window: tauri::WebviewWindow, name: String) -> Result<(), String> {
+    from_main(&window)?;
+    #[cfg(windows)]
+    return tauri::async_runtime::spawn_blocking(move || std::thread::spawn(move || shell::visit(&name)).join().unwrap_or(Err("Windows did not open the page.".into()))).await.map_err(|e| e.to_string())?;
+    #[cfg(not(windows))]
+    Err(format!("Only Windows opens {name}."))
+}
+
+/// A picture of the user's own for a pinned app. Empty for the app's own again.
+#[tauri::command]
+pub async fn dock_pin_icon(app: AppHandle, window: tauri::WebviewWindow, id: String, icon: String) -> Result<DockState, String> {
+    from_main(&window)?;
+    model::picture_path(&icon)?;
+    change(app, move |d| {
+        d.pins.iter_mut().find(|p| p.id == id).ok_or("This app is no longer on the dock.")?.icon = icon;
+        Ok(())
+    })
+    .await
+}
+
 /// Another shortcut to turn it off with.
 #[tauri::command]
 pub async fn dock_escape(app: AppHandle, window: tauri::WebviewWindow, key: String) -> Result<DockState, String> {
     from_main(&window)?;
     change(app, move |d| {
         d.escape = ESCAPES.iter().find(|e| e.0 == key).ok_or("There is no such shortcut.")?.0.into();
+        Ok(())
+    })
+    .await
+}
+
+/// The shortcut that brings all of it out for the keyboard. "" is none.
+#[tauri::command]
+pub async fn dock_reveal(app: AppHandle, window: tauri::WebviewWindow, key: String) -> Result<DockState, String> {
+    from_main(&window)?;
+    change(app, move |d| {
+        d.reveal = keys::REVEALS.iter().find(|r| r.0 == key).ok_or("There is no such shortcut.")?.0.into();
         Ok(())
     })
     .await

@@ -5,7 +5,8 @@
 //! they change. At rest nothing runs here at all. The blur behind glass is Windows' own host
 //! backdrop, cut to a rounded shape of any radius.
 
-use super::pixels::{halo, Pixels};
+use super::ink;
+use super::pixels::{cassette, grain, halo, Pixels};
 use super::scene::{Node, Plate, What};
 use crate::colour::{Colour, Fill};
 use std::collections::HashMap;
@@ -29,6 +30,12 @@ use windows::UI::Composition::*;
 use windows_numerics::{Vector2, Vector3};
 
 const FONT: &str = "Segoe UI Variable Text";
+/// Windows' own signs: the font of Windows 11, and that of Windows 10, which has the same ones.
+const SIGNS: [&str; 2] = ["Segoe Fluent Icons", "Segoe MDL2 Assets"];
+/// How much of an icon's size a sign takes.
+const SIGN: f32 = 0.56;
+/// A sign that grows is drawn anew only every so many pixels, and is scaled in between.
+const SIGN_STEP: u32 = 16;
 
 fn colour(c: Colour) -> Color {
     let [r, g, b, a] = c.0;
@@ -42,7 +49,9 @@ pub struct Painter {
     /// What it draws with, to ask whether that is still there.
     under: ID3D11Device,
     text: IDWriteFactory,
-    formats: HashMap<u32, IDWriteTextFormat>,
+    /// By their size, and whether they are for signs.
+    formats: HashMap<(u32, bool), IDWriteTextFormat>,
+    signs: Option<&'static str>,
     pictures: HashMap<String, Arc<Pixels>>,
     /// Goes up with every change of a picture, so visuals know theirs is old.
     versions: HashMap<String, u64>,
@@ -83,7 +92,7 @@ impl Painter {
         let (under, drawing) = d2d()?;
         let device = unsafe { compositor.cast::<ICompositorInterop>()?.CreateGraphicsDevice(&drawing)? };
         let text = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
-        Ok(Painter { compositor, device, under, text, formats: HashMap::new(), pictures: HashMap::new(), versions: HashMap::new(), _queue: queue })
+        Ok(Painter { compositor, device, under, text, formats: HashMap::new(), signs: None, pictures: HashMap::new(), versions: HashMap::new(), _queue: queue })
     }
 
     /// Whether the graphics device was taken away, as when the driver restarts.
@@ -105,6 +114,11 @@ impl Painter {
         Ok(())
     }
 
+    /// Lets go of the pictures nobody wants any more.
+    pub fn keep_pictures(&mut self, wanted: impl Fn(&str) -> bool) {
+        self.pictures.retain(|name, _| wanted(name));
+    }
+
     pub fn set_picture(&mut self, name: &str, p: Pixels) {
         if self.pictures.get(name).is_some_and(|old| **old == p) {
             return;
@@ -113,14 +127,34 @@ impl Painter {
         *self.versions.entry(name.into()).or_default() += 1;
     }
 
-    fn format(&mut self, size: f32) -> Result<IDWriteTextFormat> {
+    /// A picture that is there now.
+    pub fn pixels(&self, name: &str) -> Option<Arc<Pixels>> {
+        self.pictures.get(name).cloned()
+    }
+
+    fn sign_font(&mut self) -> &'static str {
+        *self.signs.get_or_insert_with(|| {
+            let there = |name: &str| unsafe {
+                let mut all = None;
+                self.text.GetSystemFontCollection(&mut all, false).ok()?;
+                let (mut n, mut found) = (0, windows::core::BOOL(0));
+                all?.FindFamilyName(&HSTRING::from(name), &mut n, &mut found).ok()?;
+                found.as_bool().then_some(())
+            };
+            SIGNS.into_iter().find(|name| there(name).is_some()).unwrap_or(SIGNS[0])
+        })
+    }
+
+    fn format(&mut self, size: f32, sign: bool) -> Result<IDWriteTextFormat> {
         // To a quarter of a pixel, so there are never many.
-        let key = (size * 4.0).round() as u32;
+        let px = (size * 4.0).round() as u32;
+        let key = (px, sign);
         if let Some(f) = self.formats.get(&key) {
             return Ok(f.clone());
         }
+        let font = if sign { self.sign_font() } else { FONT };
         let f = unsafe {
-            let f = self.text.CreateTextFormat(&HSTRING::from(FONT), None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, key as f32 / 4.0, &HSTRING::from(""))?;
+            let f = self.text.CreateTextFormat(&HSTRING::from(font), None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, px as f32 / 4.0, &HSTRING::from(""))?;
             f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
             f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
             f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
@@ -133,7 +167,7 @@ impl Painter {
     /// How wide and high lines of text are.
     pub fn measure(&mut self, lines: &[String], size: f32) -> (f32, f32) {
         let whole: Vec<u16> = lines.join("\n").encode_utf16().collect();
-        let sized = self.format(size).and_then(|f| unsafe {
+        let sized = self.format(size, false).and_then(|f| unsafe {
             let layout = self.text.CreateTextLayout(&whole, &f, 4096.0, 4096.0)?;
             let mut m = DWRITE_TEXT_METRICS::default();
             layout.GetMetrics(&mut m)?;
@@ -170,17 +204,51 @@ impl Painter {
         })
     }
 
-    fn words(&mut self, lines: &[String], size: f32, ink: [u8; 3], width: u32, height: u32) -> Result<CompositionDrawingSurface> {
-        let whole: Vec<u16> = lines.join("\n").encode_utf16().collect();
-        let format = self.format(size)?;
+    /// A tile laid side by side over a whole surface.
+    fn tiled(&self, tile: &Pixels, width: u32, height: u32) -> Result<CompositionDrawingSurface> {
+        self.surface(width, height, |context| unsafe {
+            let about = D2D1_BITMAP_PROPERTIES1 { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0, dpiY: 96.0, ..Default::default() };
+            let bitmap = context.CreateBitmap(D2D_SIZE_U { width: tile.width, height: tile.height }, Some(tile.data.as_ptr().cast()), tile.width * 4, &about)?;
+            let how = D2D1_BITMAP_BRUSH_PROPERTIES1 { extendModeX: D2D1_EXTEND_MODE_WRAP, extendModeY: D2D1_EXTEND_MODE_WRAP, interpolationMode: D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR };
+            let brush = context.CreateBitmapBrush(&bitmap, Some(&how), None)?;
+            let target: ID2D1RenderTarget = context.cast()?;
+            target.FillRectangle(&D2D_RECT_F { left: 0.0, top: 0.0, right: width as f32, bottom: height as f32 }, &brush);
+            Ok(())
+        })
+    }
+
+    fn words(&mut self, lines: &[String], size: f32, ink: [u8; 3], shade: bool, width: u32, height: u32) -> Result<CompositionDrawingSurface> {
+        let format = self.format(size, false)?;
+        let shade = shade.then(|| {
+            let room = self.measure(lines, size);
+            ink::shade(width, height, room, size * 0.6, ink)
+        });
+        self.letters(&lines.join("\n"), &format, ink, shade, width, height)
+    }
+
+    /// A sign in the middle of a square. It is drawn once at `side` and scaled from there.
+    fn sign(&mut self, sign: char, ink: [u8; 3], shade: bool, side: u32) -> Result<CompositionDrawingSurface> {
+        let size = side as f32 * SIGN;
+        let format = self.format(size, true)?;
+        let shade = shade.then(|| ink::shade(side, side, (size * 0.7, size * 0.7), size * 0.4, ink));
+        self.letters(&sign.to_string(), &format, ink, shade, side, side)
+    }
+
+    fn letters(&self, text: &str, format: &IDWriteTextFormat, ink: [u8; 3], shade: Option<Pixels>, width: u32, height: u32) -> Result<CompositionDrawingSurface> {
+        let whole: Vec<u16> = text.encode_utf16().collect();
         let c = |v: u8| v as f32 / 255.0;
         self.surface(width, height, |context| unsafe {
+            if let Some(p) = &shade {
+                let about = D2D1_BITMAP_PROPERTIES1 { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0, dpiY: 96.0, ..Default::default() };
+                let bitmap = context.CreateBitmap(D2D_SIZE_U { width: p.width, height: p.height }, Some(p.data.as_ptr().cast()), p.width * 4, &about)?;
+                context.DrawBitmap(&bitmap, None, 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None);
+            }
             // Smooth without colour: what is behind is not known here.
             context.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             let brush = context.CreateSolidColorBrush(&D2D1_COLOR_F { r: c(ink[0]), g: c(ink[1]), b: c(ink[2]), a: 1.0 }, None)?;
             let area = D2D_RECT_F { left: 0.0, top: 0.0, right: width as f32, bottom: height as f32 };
             let target: ID2D1RenderTarget = context.cast()?;
-            target.DrawText(&whole, &format, &area, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+            target.DrawText(&whole, format, &area, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
             Ok(())
         })
     }
@@ -226,10 +294,13 @@ impl Painter {
         let root = self.compositor.CreateContainerVisual()?;
         let all = root.Children()?;
         let mut soft = Vec::new();
+        let frame = p.cassette.map(cassette);
+        // Its steps are about as round as this.
+        let radius = p.cassette.map_or(p.radius, |unit| unit as f32 * 3.0);
         // The shadow lies a quarter of its size lower; the glow is even all round.
         for (size, fill, drop) in [(p.shadow, &p.shadow_colour, 0.25), (p.glow, &p.glow_colour, 0.0)] {
             if size > 0.0 {
-                let (v, out) = self.soft(size, p.radius, fill.at(0, 0, (1, 1)))?;
+                let (v, out) = self.soft(size, radius, fill.at(0, 0, (1, 1)))?;
                 all.InsertAtTop(&v)?;
                 soft.push((v, out, size * drop));
             }
@@ -244,11 +315,32 @@ impl Painter {
         }
         let back = self.sprite(&self.brush(&p.back, Vector2::default())?, Vector2::default())?;
         layers.push(back.clone());
+        // Not there yet: the background alone, and the plate is made anew when its picture comes.
+        if let Some(own) = p.picture.as_ref().and_then(|name| self.pictures.get(name)) {
+            let brush = self.compositor.CreateSurfaceBrushWithSurface(&self.picture(own)?)?;
+            brush.SetStretch(CompositionStretch::UniformToFill)?;
+            layers.push(self.sprite(&brush, Vector2::default())?);
+        }
+        let noise = if p.noise > 0 { Some((self.compositor.CreateSpriteVisual()?, (0, 0))) } else { None };
+        layers.extend(noise.iter().map(|n| n.0.clone()));
         for v in &layers {
             body.Children()?.InsertAtTop(v)?;
         }
         all.InsertAtTop(&body)?;
-        let border = if p.border > 0.0 {
+        let housing = match &frame {
+            Some(f) => {
+                let nine = self.compositor.CreateNineGridBrush()?;
+                let i = f.inset as f32;
+                nine.SetInsetsWithValues(i, i, i, i)?;
+                nine.SetIsCenterHollow(true)?;
+                nine.SetSource(&self.compositor.CreateSurfaceBrushWithSurface(&self.picture(&f.pixels)?)?)?;
+                let v = self.sprite(&nine, Vector2::default())?;
+                all.InsertAtTop(&v)?;
+                Some((v, f.under as f32))
+            }
+            None => None,
+        };
+        let border = if p.border > 0.0 && housing.is_none() {
             let line = self.compositor.CreateRoundedRectangleGeometry()?;
             let sprite = self.compositor.CreateSpriteShapeWithGeometry(&line)?;
             sprite.SetStrokeThickness(p.border)?;
@@ -259,7 +351,7 @@ impl Painter {
         } else {
             None
         };
-        Ok(PlateView { root, body, shape, layers, back, soft, border, size: Vector2::default() })
+        Ok(PlateView { root, body, shape, layers, back, noise, housing, soft, border, size: Vector2::default() })
     }
 }
 
@@ -278,6 +370,10 @@ struct PlateView {
     shape: CompositionRoundedRectangleGeometry,
     layers: Vec<SpriteVisual>,
     back: SpriteVisual,
+    /// The grain, and how large it was drawn.
+    noise: Option<(SpriteVisual, (u32, u32))>,
+    /// The cassette's frame, and how far in the background begins under it.
+    housing: Option<(SpriteVisual, f32)>,
     /// With how far each reaches out and how much lower it lies.
     soft: Vec<(SpriteVisual, f32, f32)>,
     border: Option<(ShapeVisual, CompositionRoundedRectangleGeometry, CompositionSpriteShape)>,
@@ -290,15 +386,36 @@ impl PlateView {
             return Ok(());
         }
         self.size = size;
-        let radius = p.radius.min(size.X / 2.0).min(size.Y / 2.0);
-        self.body.SetSize(size)?;
-        self.shape.SetSize(size)?;
-        self.shape.SetCornerRadius(Vector2 { X: radius, Y: radius })?;
-        for v in &self.layers {
+        let radius = if self.housing.is_some() { 0.0 } else { p.radius.min(size.X / 2.0).min(size.Y / 2.0) };
+        let under = self.housing.as_ref().map_or(0.0, |h| h.1.min(size.X / 2.0).min(size.Y / 2.0));
+        let within = Vector2 { X: size.X - under * 2.0, Y: size.Y - under * 2.0 };
+        if let Some((v, _)) = &self.housing {
             v.SetSize(size)?;
         }
+        self.body.SetOffset(Vector3 { X: under, Y: under, Z: 0.0 })?;
+        self.body.SetSize(within)?;
+        self.shape.SetSize(within)?;
+        self.shape.SetCornerRadius(Vector2 { X: radius, Y: radius })?;
+        for v in &self.layers {
+            v.SetSize(within)?;
+        }
+        if let Some((v, drawn)) = &mut self.noise {
+            // Grain is never stretched. It is drawn larger than needed, so a group that grows
+            // under the pointer does not draw it anew in every frame.
+            const STEP: u32 = 256;
+            let need = |len: f32, had: u32| (len.ceil().max(1.0) as u32).div_ceil(STEP).max(had / STEP) * STEP;
+            let now = (need(within.X, drawn.0), need(within.Y, drawn.1));
+            if now != *drawn {
+                let brush = painter.compositor.CreateSurfaceBrushWithSurface(&painter.tiled(&grain(p.noise), now.0, now.1)?)?;
+                brush.SetStretch(CompositionStretch::None)?;
+                brush.SetHorizontalAlignmentRatio(0.0)?;
+                brush.SetVerticalAlignmentRatio(0.0)?;
+                v.SetBrush(&brush)?;
+                *drawn = now;
+            }
+        }
         if matches!(p.back, Fill::Gradient { .. }) {
-            self.back.SetBrush(&painter.brush(&p.back, size)?)?;
+            self.back.SetBrush(&painter.brush(&p.back, within)?)?;
         }
         for (v, out, lower) in &self.soft {
             v.SetSize(Vector2 { X: size.X + out * 2.0, Y: size.Y + out * 2.0 })?;
@@ -326,7 +443,7 @@ enum View {
 struct Kept {
     what: What,
     version: u64,
-    /// For text, the size it was drawn at.
+    /// For text and signs, the size it was drawn at.
     drawn: (u32, u32),
     view: View,
 }
@@ -365,22 +482,31 @@ impl Canvas {
             let whole = (size.0.round().max(1.0) as u32, size.1.round().max(1.0) as u32);
             let version = match &n.what {
                 What::Picture(p) => painter.versions.get(p).copied().unwrap_or(0),
+                What::Plate(p) => p.picture.as_ref().and_then(|name| painter.versions.get(name)).copied().unwrap_or(0),
                 _ => 0,
             };
-            let drawn = if matches!(n.what, What::Text { .. }) { whole } else { (0, 0) };
+            let drawn = match n.what {
+                What::Text { .. } => whole,
+                What::Sign { .. } => {
+                    let side = whole.0.max(whole.1).next_multiple_of(SIGN_STEP);
+                    (side, side)
+                }
+                _ => (0, 0),
+            };
+            let still = matches!(n.what, What::Text { .. });
             let current = self.kept.get(&n.id).is_some_and(|k| k.what == n.what && k.version == version && k.drawn == drawn);
             if !current {
-                let view = Self::make(painter, n, whole)?;
+                let view = Self::make(painter, n, drawn)?;
                 self.kept.insert(n.id.clone(), Kept { what: n.what.clone(), version, drawn, view });
                 changed = true;
             }
             let Some(k) = self.kept.get_mut(&n.id) else { continue };
             let visual = k.visual()?;
             // Text is only sharp on whole pixels.
-            let snap = |v: f32| if drawn == (0, 0) { v } else { v.round() };
+            let snap = |v: f32| if still { v.round() } else { v };
             visual.SetOffset(Vector3 { X: snap(n.rect.0 - origin.0 as f32), Y: snap(n.rect.1 - origin.1 as f32), Z: 0.0 })?;
             visual.SetOpacity(n.opacity)?;
-            let size = if drawn == (0, 0) { Vector2 { X: size.0.max(0.0), Y: size.1.max(0.0) } } else { Vector2 { X: whole.0 as f32, Y: whole.1 as f32 } };
+            let size = if still { Vector2 { X: whole.0 as f32, Y: whole.1 as f32 } } else { Vector2 { X: size.0.max(0.0), Y: size.1.max(0.0) } };
             match (&mut k.view, &n.what) {
                 (View::Plate(p), What::Plate(plate)) => p.fit(painter, plate, size)?,
                 (View::Sprite(s), _) => s.SetSize(size)?,
@@ -401,7 +527,7 @@ impl Canvas {
         Ok(())
     }
 
-    fn make(painter: &mut Painter, n: &Node, whole: (u32, u32)) -> Result<View> {
+    fn make(painter: &mut Painter, n: &Node, drawn: (u32, u32)) -> Result<View> {
         let none = Vector2::default();
         Ok(match &n.what {
             What::Plate(p) => View::Plate(Box::new(painter.plate(p)?)),
@@ -414,8 +540,12 @@ impl Canvas {
                 let Some(p) = painter.pictures.get(name).cloned() else { return Ok(View::Sprite(painter.compositor.CreateSpriteVisual()?)) };
                 View::Sprite(Self::image(painter, &painter.picture(&p)?)?)
             }
-            What::Text { lines, size, ink } => {
-                let s = painter.words(lines, *size, *ink, whole.0, whole.1)?;
+            What::Text { lines, size, ink, shade } => {
+                let s = painter.words(lines, *size, *ink, *shade, drawn.0, drawn.1)?;
+                View::Sprite(Self::image(painter, &s)?)
+            }
+            What::Sign { sign, ink, shade } => {
+                let s = painter.sign(*sign, *ink, *shade, drawn.0)?;
                 View::Sprite(Self::image(painter, &s)?)
             }
         })

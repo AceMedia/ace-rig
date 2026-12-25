@@ -83,6 +83,10 @@ mod os {
         scale: f32,
     }
 
+    fn shape(text: &str) -> DRAW_TEXT_FORMAT {
+        DT_NOPREFIX | if text.contains('\n') { DT_EXPANDTABS } else { DT_SINGLELINE }
+    }
+
     impl Preview {
         pub fn new(window: HWND) -> Preview {
             // Round corners, as Windows gives its own small windows.
@@ -113,9 +117,27 @@ mod os {
             self.shows.clear();
         }
 
+        /// A name lets the pointer through to what it lies over. The pictures are there to be
+        /// clicked.
+        fn passes(&self, on: bool) {
+            const BOTH: isize = (WS_EX_LAYERED | WS_EX_TRANSPARENT) as isize;
+            let w = self.window as HWND;
+            unsafe {
+                let was = GetWindowLongPtrW(w, GWL_EXSTYLE);
+                let now = if on { was | BOTH } else { was & !BOTH };
+                if now != was {
+                    SetWindowLongPtrW(w, GWL_EXSTYLE, now);
+                    if on {
+                        SetLayeredWindowAttributes(w, 0, 255, LWA_ALPHA);
+                    }
+                }
+            }
+        }
+
         /// Shows live pictures of these windows. `place` turns a size into a corner on the screen.
         pub fn show(&mut self, windows: &[(isize, String)], column: bool, room: (i32, i32), scale: f32, place: &dyn Fn((f32, f32)) -> (i32, i32)) {
             self.drop_thumbs();
+            self.passes(false);
             self.scale = scale;
             let mut sizes = Vec::new();
             for (w, _) in windows {
@@ -147,9 +169,10 @@ mod os {
             self.place(whole, place);
         }
 
-        /// Only a name.
+        /// Only a name, or a few lines with tabs between their columns.
         pub fn label(&mut self, text: &str, scale: f32, place: &dyn Fn((f32, f32)) -> (i32, i32)) {
             self.drop_thumbs();
+            self.passes(true);
             self.scale = scale;
             self.texts = vec![text.to_string()];
             let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
@@ -157,7 +180,7 @@ mod os {
                 let dc = GetDC(self.window as HWND);
                 let font = self.font();
                 let old = SelectObject(dc, font);
-                DrawTextW(dc, wide(text).as_ptr(), -1, &mut r, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+                DrawTextW(dc, wide(text).as_ptr(), -1, &mut r, DT_CALCRECT | shape(text));
                 SelectObject(dc, old);
                 DeleteObject(font);
                 ReleaseDC(self.window as HWND, dc);
@@ -203,7 +226,13 @@ mod os {
                     if let (Some(r), Some(t)) = (self.rect, self.texts.first()) {
                         let pad = (6.0 * self.scale) as i32;
                         let mut r = RECT { left: pad, top: 0, right: r.2 - r.0 - pad, bottom: r.3 - r.1 };
-                        DrawTextW(dc, wide(t).as_ptr(), -1, &mut r, flags | DT_CENTER);
+                        if t.contains('\n') {
+                            let pad = (10.0 * self.scale) as i32;
+                            (r.left, r.top) = (pad, (5.0 * self.scale) as i32);
+                            DrawTextW(dc, wide(t).as_ptr(), -1, &mut r, shape(t));
+                        } else {
+                            DrawTextW(dc, wide(t).as_ptr(), -1, &mut r, flags | DT_CENTER);
+                        }
                     }
                 }
                 for (tile, t) in self.tiles.iter().zip(&self.texts) {

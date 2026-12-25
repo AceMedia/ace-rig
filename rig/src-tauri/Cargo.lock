@@ -6,6 +6,9 @@ version = 4
 name = "ace-rig"
 version = "0.2.0-alpha.1"
 dependencies = [
+ "flate2",
+ "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "sysinfo",
@@ -15,6 +18,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
  "windows 0.62.2",
+ "windows-core 0.62.2",
  "windows-numerics",
  "windows-sys 0.59.0",
  "winreg 0.55.0",
