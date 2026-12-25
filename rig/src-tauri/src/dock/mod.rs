@@ -5,21 +5,27 @@
 //! is there, and comes back at once when the dock is not, whatever the reason.
 
 pub mod apps;
+pub mod ink;
+pub mod keys;
 pub mod layout;
 pub mod live;
 pub mod model;
+pub mod pc;
 pub mod pieces;
 pub mod pixels;
 pub mod preview;
 pub mod room;
 pub mod scene;
 pub mod show;
+pub mod signs;
 pub mod visit;
 
 #[cfg(windows)]
 pub mod host;
 #[cfg(windows)]
 pub mod paint;
+#[cfg(windows)]
+pub mod reader;
 #[cfg(windows)]
 pub mod shell;
 
@@ -93,6 +99,9 @@ mod running {
     pub fn key_taken(_name: &str) -> bool {
         false
     }
+    pub fn reveal_taken() -> bool {
+        false
+    }
     pub fn start(_app: &AppHandle) {}
     pub fn stop() {}
 }
@@ -164,6 +173,8 @@ pub struct DockState {
     /// The emergency shortcuts to choose from, and whether another program has the chosen one.
     escapes: Vec<&'static str>,
     escape_taken: bool,
+    reveals: Vec<&'static str>,
+    reveal_taken: bool,
     kinds: Vec<Kind>,
     presets: Vec<Preset>,
     words: Vec<(&'static str, &'static str)>,
@@ -181,6 +192,8 @@ fn state(app: &AppHandle) -> DockState {
         trial: running::trial(),
         escapes: ESCAPES.iter().map(|e| e.0).collect(),
         escape_taken: running::key_taken(&dock.escape),
+        reveals: keys::REVEALS.iter().map(|r| r.0).collect(),
+        reveal_taken: running::reveal_taken(),
         kinds: KINDS.iter().map(|k| Kind { id: k.0, name: k.1, ready: k.2 }).collect(),
         presets: PRESETS.iter().map(|p| Preset { id: p.0, name: p.1, about: p.2, strips: model::preset(p.0).unwrap_or_default() }).collect(),
         words: WORDS.to_vec(),
@@ -306,17 +319,33 @@ pub async fn dock_with_start(app: AppHandle, window: tauri::WebviewWindow, on: b
 #[tauri::command]
 pub async fn dock_choose_picture(window: tauri::WebviewWindow) -> Result<Option<String>, String> {
     from_main(&window)?;
+    choose(window, false).await
+}
+
+/// The same for the folder of a stack.
+#[tauri::command]
+pub async fn dock_choose_folder(window: tauri::WebviewWindow) -> Result<Option<String>, String> {
+    from_main(&window)?;
+    choose(window, true).await
+}
+
+async fn choose(window: tauri::WebviewWindow, folder: bool) -> Result<Option<String>, String> {
     #[cfg(windows)]
     {
         let owner = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
-        let chosen = tauri::async_runtime::spawn_blocking(move || std::thread::spawn(move || shell::choose_picture(owner)).join().map_err(|_| "The file dialog failed.".to_string())?).await.map_err(|e| e.to_string())??;
-        if let Some(path) = &chosen {
-            model::picture_path(path)?;
+        let chosen = tauri::async_runtime::spawn_blocking(move || std::thread::spawn(move || if folder { shell::choose_folder(owner) } else { shell::choose_picture(owner) }).join().map_err(|_| "The file dialog failed.".to_string())?).await.map_err(|e| e.to_string())??;
+        match &chosen {
+            Some(path) if folder && !model::local_path(path) => return Err("Choose a folder on a drive of this PC.".into()),
+            Some(path) if !folder => model::picture_path(path)?,
+            _ => {}
         }
         Ok(chosen)
     }
     #[cfg(not(windows))]
-    Err("Only Windows has this.".into())
+    {
+        let _ = (window, folder);
+        Err("Only Windows has this.".into())
+    }
 }
 
 /// A picture of the user's own for a pinned app. Empty for the app's own again.
@@ -337,6 +366,17 @@ pub async fn dock_escape(app: AppHandle, window: tauri::WebviewWindow, key: Stri
     from_main(&window)?;
     change(app, move |d| {
         d.escape = ESCAPES.iter().find(|e| e.0 == key).ok_or("There is no such shortcut.")?.0.into();
+        Ok(())
+    })
+    .await
+}
+
+/// The shortcut that brings all of it out for the keyboard. "" is none.
+#[tauri::command]
+pub async fn dock_reveal(app: AppHandle, window: tauri::WebviewWindow, key: String) -> Result<DockState, String> {
+    from_main(&window)?;
+    change(app, move |d| {
+        d.reveal = keys::REVEALS.iter().find(|r| r.0 == key).ok_or("There is no such shortcut.")?.0.into();
         Ok(())
     })
     .await

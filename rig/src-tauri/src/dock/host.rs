@@ -9,16 +9,21 @@
 //! take a second.
 
 use super::apps::{self, Act, App, Press, Window};
+use super::ink::{self, Ink, Layer};
+use super::keys::{self, Key, Stop};
 use super::layout::{self, outer, Hit, Laid, Layout};
 use super::live::Pulse;
 use super::model::{Dock, Pin, Show};
 use super::paint::{Canvas, Painter};
-use super::pieces::{self, Facts, Target, Tray};
+use super::pc::{self, Do, Known, Pc};
+use super::pieces::{self, Facts, Tap, Target, Then, Tray};
 use super::pixels::{Pixels, WIDEST};
 use super::preview::{tile_at, Preview};
+use super::reader::{self, Board};
 use super::scene::{self, beside, item, plate, Cell, Face, Node, Plate, What};
 use super::shell::{self, wide, Shell};
 use super::show::{covered, full_screen, Around, Over, Part, Ramp};
+use super::signs::{Jump, Ways};
 use super::{room, visit};
 use crate::dock_tray::{self, Outcome, SystemPanel, TrayAction, TraySource};
 use crate::taskbar::{self, inside, now_ms, overlap, BarNow, HideOptions, Rect};
@@ -34,7 +39,8 @@ use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CLOAK, DWMW
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::{CreateWaitableTimerExW, GetCurrentThreadId, SetWaitableTimer, WaitForSingleObject, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS};
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON, VK_SHIFT};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, SetFocus, VK_F10, VK_LBUTTON, VK_RBUTTON, VK_SHIFT};
+use windows_sys::Win32::UI::Shell::DragAcceptFiles;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 /// How deep the part of the screen edge is that brings a group out.
@@ -45,8 +51,14 @@ const SLACK: f32 = 48.0;
 const IDLE_MS: u32 = 25;
 /// Growth comes and goes in this time.
 const GROW_MS: u32 = 120;
-/// The pointer rests on an app this long before its windows are shown.
+/// The pointer rests on something this long before its name is shown,
+const LABEL_MS: u64 = 80;
+/// and this long on an app before its windows are.
 const PREVIEW_MS: u64 = 400;
+/// The dock was called by its shortcut, and this long after it still has no window for the keyboard.
+const CALL_MS: u64 = 1500;
+/// How often what pieces show is looked for while one is in view.
+const INFORM_MS: u64 = 1000;
 /// It takes this long to cross the gap from an icon to its preview.
 const CROSS_MS: u64 = 250;
 /// How long an app that wants attention keeps the dock in view.
@@ -97,6 +109,21 @@ struct Shared {
     usable: AtomicBool,
     /// Every window of the dock that there is.
     windows: Windows,
+    /// What the pieces show. The worker puts it into the facts.
+    known: Mutex<Known>,
+    /// What is in a folder that was clicked, for the drawing thread to show.
+    stack: Mutex<Option<Stack>>,
+    /// The shortcut was pressed.
+    called: AtomicBool,
+    /// For screen readers.
+    board: Arc<Board>,
+}
+
+/// The list of a folder, and where to open it.
+struct Stack {
+    path: String,
+    lines: Vec<(String, String)>,
+    at: (i32, i32),
 }
 
 type Windows = Arc<Mutex<Vec<isize>>>;
@@ -115,6 +142,11 @@ impl Pulse for Shared {
 
     fn usable(&self) -> bool {
         self.usable.load(Ordering::SeqCst)
+    }
+
+    fn call(&self) {
+        self.called.store(true, Ordering::SeqCst);
+        self.wake();
     }
 
     /// The thread the windows belong to may never read a message again, so nothing here sends one
@@ -173,6 +205,20 @@ enum Job {
     /// Show Start, or one of Windows' panels.
     Start,
     Panel(SystemPanel),
+    /// Files were dropped on an app.
+    Drop(App, Vec<String>),
+    Stop,
+}
+
+/// What the thread that knows about the PC is told.
+enum Tell {
+    /// The pieces that are in view now want to know this. 0 is nothing, and then it sleeps.
+    Showing(u32),
+    /// All that the layout ever wants to know, to look for once.
+    Once(u32),
+    Do(Do, (i32, i32)),
+    /// Something was done elsewhere: look again.
+    Again,
     Stop,
 }
 
@@ -185,20 +231,25 @@ enum TrayJob {
 impl Host {
     /// Starts it, and waits until its windows are there. `ended` is called if it stops by itself,
     /// and `news` when `usable` changes. Both must not wait.
-    pub fn start(orders: Orders, source: Arc<dyn TraySource>, ask: impl Fn(Ask) + Send + Sync + 'static, ended: impl FnOnce() + Send + 'static, news: impl Fn() + Send + 'static) -> Result<Host, Failed> {
+    pub fn start(orders: Orders, source: Arc<dyn TraySource>, pc: Arc<dyn Pc>, ask: impl Fn(Ask) + Send + Sync + 'static, ended: impl FnOnce() + Send + 'static, news: impl Fn() + Send + 'static) -> Result<Host, Failed> {
         let shared = Arc::new(Shared { orders: Mutex::new(Some(orders.clone())), beat: AtomicU64::new(now_ms()), work_beat: AtomicU64::new(now_ms()), ..Shared::default() });
         let (work, jobs) = mpsc::channel();
         let (tray, tray_jobs) = mpsc::channel();
+        let (tell, told) = mpsc::channel();
         let (up, ready) = mpsc::channel::<Result<(), String>>();
         let ask: Asks = Arc::new(ask);
         let named = |name: &str| std::thread::Builder::new().name(name.into());
         let mut host = Host { shared: shared.clone(), work: work.clone(), threads: Vec::new() };
 
+        // Not one of the threads that a new dock waits for: it has no window, and a player that
+        // does not answer may hold it.
+        let (s, w, t, a) = (shared.clone(), work.clone(), tell.clone(), ask.clone());
+        let informs = named("dock-facts").spawn(move || inform(&s, &pc, told, &t, &w, &a));
         let (s, w) = (shared.clone(), work.clone());
         let a = ask.clone();
         let drawing = named("dock").spawn(move || {
-            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&s, &w, &tray, &up, &news)));
-            let _ = (w.send(Job::Stop), tray.send(TrayJob::Stop));
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&s, &w, &tray, &tell, &up, &news)));
+            let _ = (w.send(Job::Stop), tray.send(TrayJob::Stop), tell.send(Tell::Stop));
             s.usable.store(false, Ordering::SeqCst);
             super::set_parts(Vec::new());
             if !s.stop.swap(true, Ordering::SeqCst) {
@@ -214,7 +265,7 @@ impl Host {
         let worker = named("dock-apps").spawn(move || worker(&s, orders, jobs, &a));
         let (s, w) = (shared.clone(), work);
         let trays = named("dock-tray").spawn(move || tray_worker(&s, &*source, tray_jobs, &w, &ask));
-        let mut wrong = None;
+        let mut wrong = informs.err().map(|e| e.to_string());
         for t in [drawing, worker, trays] {
             match t {
                 Ok(t) => host.threads.push(t),
@@ -279,6 +330,7 @@ fn worker(shared: &Shared, orders: Orders, jobs: mpsc::Receiver<Job>, ask: &Asks
     let mut sent: HashMap<String, (String, u32)> = HashMap::new();
     let mut names: HashMap<String, String> = HashMap::new();
     let mut wall = shell::Wall::default();
+    let mut ways = Ways::default();
     let beat = || shared.work_beat.store(now_ms(), Ordering::SeqCst);
     while !shared.stop.load(Ordering::SeqCst) {
         beat();
@@ -289,6 +341,10 @@ fn worker(shared: &Shared, orders: Orders, jobs: mpsc::Receiver<Job>, ask: &Asks
         let screens = shell::screens();
         room::want(room::plan(&dock, &screens));
         let mut all = apps::merge(&dock.pins, &windows, front, &[], &mut order, false);
+        ways.look(&windows);
+        for a in &mut all {
+            a.progress = ways.of(&windows.iter().filter(|w| a.windows.contains(&w.id)).collect::<Vec<_>>());
+        }
         let scale = screens.iter().map(|s| s.2).fold(1.0, f32::max);
         // Drawn once at the size it grows to, so it is sharp then too.
         let side = dock.strips.iter().map(|s| s.icon as f32 * s.grow as f32 / 100.0 * scale).fold(16.0, f32::max).ceil().min(256.0) as u32;
@@ -328,8 +384,20 @@ fn worker(shared: &Shared, orders: Orders, jobs: mpsc::Receiver<Job>, ask: &Asks
         if dock.skins().any(|s| s.uses("wallpaper")) {
             wall.look(now_ms());
         }
+        let known = locked(&shared.known).clone();
+        // Folders, and the Recycle Bin as it is now.
+        let pieces = || dock.strips.iter().flat_map(|s| &s.groups).flat_map(|g| &g.pieces);
+        let bin = known.bin.filter(|_| pieces().any(|p| p.kind == "bin"));
+        let of_shell = pieces().filter_map(pieces::folder_of).map(|path| (pieces::folder_picture(path), path)).chain(bin.map(|full| (pieces::bin_picture(full).to_string(), pieces::BIN)));
+        for (key, path) in of_shell {
+            if sent.get(&key).map(|k| k.1) != Some(side) {
+                sent.insert(key.clone(), (String::new(), side));
+                pictures.extend(shell::picture("", path, "", side).map(|p| (key, p)));
+                beat();
+            }
+        }
         let tray: Vec<Tray> = locked(&shared.tray).iter().map(|t| Tray { id: t.id.clone(), name: t.tooltip.clone(), hidden: t.place == dock_tray::Place::Hidden }).collect();
-        let facts = Facts { apps: all, tray, clock: shell::clock(true) };
+        let facts = Facts { apps: all, tray, clock: shell::clock(true), known };
         let changed = {
             let mut f = locked(&shared.found);
             let changed = *f.facts != facts || f.windows != windows || f.front != front || f.screens != screens || f.wallpaper != wall.colour || !pictures.is_empty();
@@ -361,6 +429,10 @@ fn worker(shared: &Shared, orders: Orders, jobs: mpsc::Receiver<Job>, ask: &Asks
                     }
                 }
                 Ok(Job::Panel(p)) => aside(ask, move || dock_tray::open_system(p)),
+                Ok(Job::Drop(app, files)) => {
+                    let pin = pin_of(&dock, &app);
+                    aside(ask, move || open_with(&pin, &files));
+                }
                 Ok(Job::Look) => {}
                 Err(RecvTimeoutError::Timeout) => break,
             }
@@ -387,6 +459,80 @@ fn aside(ask: &Asks, what: impl FnOnce() -> Result<(), String> + Send + 'static)
     }
 }
 
+/// Looks for what the pieces in view show, and does what is pressed on them. With none in view
+/// it waits without a clock, so a hidden dock costs nothing here.
+fn inform(shared: &Arc<Shared>, pc: &Arc<dyn Pc>, told: mpsc::Receiver<Tell>, tell: &Sender<Tell>, work: &Sender<Job>, ask: &Asks) {
+    unsafe {
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+    }
+    let (mut known, mut showing) = (Known::default(), 0);
+    loop {
+        let first = if showing == 0 { told.recv().map_err(|_| RecvTimeoutError::Disconnected) } else { told.recv_timeout(Duration::from_millis(INFORM_MS)) };
+        let mut once = 0;
+        // Everything that waits, and then one look.
+        let mut next = match first {
+            Ok(t) => Some(t),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        while let Some(t) = next {
+            match t {
+                Tell::Stop => return,
+                Tell::Showing(needs) => showing = needs,
+                Tell::Once(needs) => once |= needs,
+                Tell::Again => {}
+                Tell::Do(Do::Folder { path, newest }, at) => {
+                    let shared = shared.clone();
+                    aside(ask, move || {
+                        let lines = pc::stack(&path, newest)?;
+                        *locked(&shared.stack) = Some(Stack { path, lines, at });
+                        shared.wake();
+                        Ok(())
+                    });
+                }
+                Tell::Do(what, _) if what.at_once() => {
+                    if let Err(e) = pc.act(what) {
+                        ask(Ask::Problem(e));
+                    }
+                }
+                Tell::Do(what, _) => {
+                    let (pc, tell) = (pc.clone(), tell.clone());
+                    aside(ask, move || {
+                        let done = pc.act(what);
+                        let _ = tell.send(Tell::Again);
+                        done
+                    });
+                }
+            }
+            next = told.try_recv().ok();
+        }
+        if shared.stop.load(Ordering::SeqCst) {
+            return;
+        }
+        if showing | once == 0 {
+            continue;
+        }
+        let was = known.clone();
+        pc.look(showing | once, &mut known);
+        if known != was {
+            *locked(&shared.known) = known.clone();
+            let _ = work.send(Job::Look);
+        }
+    }
+}
+
+fn open_with(pin: &Pin, files: &[String]) -> Result<(), String> {
+    #[cfg(test)]
+    if tests::dropped_on(pin, files) {
+        return Ok(());
+    }
+    shell::open_with(pin, files)
+}
+
+fn pin_of(dock: &Dock, app: &App) -> Pin {
+    dock.pins.iter().find(|p| apps::same(&p.id, &app.id)).cloned().unwrap_or_else(|| Pin { id: app.id.clone(), name: app.name.clone(), path: app.path.clone(), ..Pin::default() })
+}
+
 fn launch(pin: &Pin) -> Result<(), String> {
     // A test never starts a program.
     #[cfg(test)]
@@ -397,7 +543,7 @@ fn launch(pin: &Pin) -> Result<(), String> {
 }
 
 fn carry_out(act: Act, app: &App, dock: &Dock, windows: &[Window], ask: &Asks) {
-    let pin = || dock.pins.iter().find(|p| apps::same(&p.id, &app.id)).cloned().unwrap_or_else(|| Pin { id: app.id.clone(), name: app.name.clone(), path: app.path.clone(), ..Pin::default() });
+    let pin = || pin_of(dock, app);
     // A window may have closed since, and its number may be another's by now.
     let still = |w: &isize| windows.iter().any(|x| x.id == *w && apps::same(&x.app, &app.id));
     match act {
@@ -506,8 +652,13 @@ enum Button {
     Middle,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum Event {
+    /// A key, and whether Shift is down.
+    Key(u16, bool),
+    /// The keyboard went to another program.
+    Unfocus,
+    Drop(Vec<String>, (i32, i32)),
     Down(Button, (i32, i32)),
     Up(Button, (i32, i32)),
     Wheel(i32, (i32, i32)),
@@ -522,6 +673,8 @@ thread_local! {
     static PREVIEW: RefCell<Option<Preview>> = const { RefCell::new(None) };
     static HOOK_SAID: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static SHELL_MESSAGE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// What screen readers are told.
+    static BOARD: RefCell<Option<Arc<Board>>> = const { RefCell::new(None) };
 }
 
 const PAINT_CLASS: &str = "AceRigDock";
@@ -529,6 +682,12 @@ const TOUCH_CLASS: &str = "AceRigDockTouch";
 const PREVIEW_CLASS: &str = "AceRigDockPreview";
 /// All of them. The window tools know the dock by these.
 pub const CLASSES: [&str; 3] = [PAINT_CLASS, TOUCH_CLASS, PREVIEW_CLASS];
+
+fn is_touch(w: HWND) -> bool {
+    let mut b = [0u16; 32];
+    let n = unsafe { GetClassNameW(w, b.as_mut_ptr(), 32) }.max(0) as usize;
+    String::from_utf16_lossy(&b[..n]) == TOUCH_CLASS
+}
 
 unsafe extern "system" fn on_message(w: HWND, message: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let place = || {
@@ -554,6 +713,20 @@ unsafe extern "system" fn on_message(w: HWND, message: u32, wp: WPARAM, lp: LPAR
         WM_RBUTTONUP => say(Event::Up(Button::Right, place())),
         WM_MBUTTONUP => say(Event::Up(Button::Middle, place())),
         WM_MOUSEWHEEL => say(Event::Wheel((wp >> 16) as i16 as i32, place())),
+        // F10 comes as a menu key. Alt+F4 and the like are not for the dock.
+        WM_KEYDOWN => say(Event::Key(wp as u16, GetAsyncKeyState(VK_SHIFT as i32) < 0)),
+        WM_SYSKEYDOWN if wp == VK_F10 as usize => say(Event::Key(wp as u16, GetAsyncKeyState(VK_SHIFT as i32) < 0)),
+        WM_CLOSE => 0,
+        // From one group to the next it stays with the dock.
+        WM_KILLFOCUS if !is_touch(wp as HWND) => say(Event::Unfocus),
+        WM_DROPFILES => {
+            let (files, at) = shell::dropped(wp, w);
+            say(Event::Drop(files, at))
+        }
+        WM_GETOBJECT if is_touch(w) => {
+            let board = BOARD.with(|b| b.try_borrow().ok().and_then(|b| b.clone()));
+            board.and_then(|b| reader::answer(&b, w as isize, wp, lp)).unwrap_or_else(|| DefWindowProcW(w, message, wp, lp))
+        }
         WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_DPICHANGED => {
             say(Event::Screens);
             DefWindowProcW(w, message, wp, lp)
@@ -645,8 +818,12 @@ struct Group {
     cells: Vec<(Cell, Target, usize)>,
     plate: Option<Plate>,
     pieces: Vec<Option<Plate>>,
-    ink: [u8; 3],
+    ink: Ink,
+    /// One for each cell.
+    inks: Vec<Ink>,
     previews: bool,
+    /// What its pieces want to know while they are in view.
+    needs: u32,
     part: Part,
     grow: Ramp,
     /// Where the pointer last was along the strip, so growth goes away where it was.
@@ -685,6 +862,21 @@ struct Spot {
     hit: Hit,
 }
 
+/// The dock has the keyboard, or is about to.
+struct Keys {
+    /// What had it before.
+    front: isize,
+    /// When it is given up if nothing has come of it.
+    until: u64,
+    ours: bool,
+    /// The group and the cell it is on.
+    at: Option<(String, String)>,
+}
+
+fn key_of(c: &(Cell, Target, usize)) -> String {
+    format!("{}-{}", c.2, c.0.key)
+}
+
 struct Desk<'a> {
     painter: Painter,
     strips: Vec<Strip>,
@@ -702,12 +894,19 @@ struct Desk<'a> {
     quiet: Option<Spot>,
     /// What the preview belongs to, and since when the pointer is off both.
     open: Option<(Spot, Option<u64>)>,
+    /// The name in it, while that is all it shows.
+    label: Option<String>,
+    jumps: Vec<Jump>,
+    keys: Option<Keys>,
+    /// What the pieces in view want to know, as it was last told.
+    needs: u32,
     animate: bool,
     mirrored: bool,
     accent: [u8; 3],
     wallpaper: Option<[u8; 3]>,
     work: &'a Sender<Job>,
     tray: &'a Sender<TrayJob>,
+    tell: &'a Sender<Tell>,
     shared: &'a Shared,
     news: &'a dyn Fn(),
     /// When the full-screen windows were last looked for, and the screen the one in front fills.
@@ -715,7 +914,7 @@ struct Desk<'a> {
     filled: Option<Rect>,
 }
 
-fn run(shared: &Shared, work: &Sender<Job>, tray: &Sender<TrayJob>, up: &Sender<Result<(), String>>, news: &dyn Fn()) -> Result<(), String> {
+fn run(shared: &Shared, work: &Sender<Job>, tray: &Sender<TrayJob>, tell: &Sender<Tell>, up: &Sender<Result<(), String>>, news: &dyn Fn()) -> Result<(), String> {
     #[cfg(test)]
     tests::enter();
     // start reports this one, so the thread does not.
@@ -726,6 +925,8 @@ fn run(shared: &Shared, work: &Sender<Job>, tray: &Sender<TrayJob>, up: &Sender<
     };
     shared.thread.store(unsafe { GetCurrentThreadId() }, Ordering::SeqCst);
     shared.beat.store(now_ms(), Ordering::SeqCst);
+    shared.board.thread.store(unsafe { GetCurrentThreadId() }, Ordering::SeqCst);
+    BOARD.with(|b| *b.borrow_mut() = Some(shared.board.clone()));
     // Nothing is typed here. With text input on, taking the keyboard for a menu can take 2 seconds,
     // and it can only be put off before the first window.
     #[link(name = "imm32")]
@@ -761,12 +962,17 @@ fn run(shared: &Shared, work: &Sender<Job>, tray: &Sender<TrayJob>, up: &Sender<
         hover: None,
         quiet: None,
         open: None,
+        label: None,
+        jumps: Vec::new(),
+        keys: None,
+        needs: 0,
         animate: true,
         mirrored: false,
         accent: [0, 0x78, 0xd4],
         wallpaper: None,
         work,
         tray,
+        tell,
         shared,
         news,
         looked_full: 0,
@@ -866,6 +1072,15 @@ impl Desk<'_> {
             for (w, e) in EVENTS.with(|q| std::mem::take(&mut *q.borrow_mut())) {
                 self.event(w, e, shared)?;
             }
+            for (w, key) in shared.board.pressed() {
+                self.press_by_key(w, &key, shared);
+            }
+            // Not in one line: that would hold the lock while the menu is open.
+            let stack = locked(&shared.stack).take();
+            if let Some(stack) = stack {
+                self.show_stack(stack, shared);
+            }
+            self.keyboard(now, shared);
             // Drawing only what changes, a dock at rest would never notice that its device is gone,
             // and stay as an empty place.
             let gone = now >= asked + 1000 && {
@@ -906,7 +1121,9 @@ impl Desk<'_> {
             }
             (std::mem::take(&mut f.pictures), f.facts.clone(), f.screens.clone(), f.front, f.wallpaper)
         };
+        let mut backs = false;
         for (name, p) in pictures {
+            backs |= name.starts_with(scene::BACK_PICTURES);
             self.painter.set_picture(&name, p);
             self.strips.iter_mut().for_each(|s| s.nodes.clear());
         }
@@ -917,6 +1134,10 @@ impl Desk<'_> {
             self.front = front;
             self.attention.retain(|w| w.0 != front && self.windows.iter().any(|x| x.id == w.0));
             self.facts = facts;
+            let now = now_ms();
+            for j in &mut self.jumps {
+                j.sees(self.facts.apps.iter().find(|a| a.id == j.app).map_or(0, |a| a.windows.len()), now);
+            }
         }
         if moved {
             self.screens = screens;
@@ -924,7 +1145,8 @@ impl Desk<'_> {
         let tinted = std::mem::replace(&mut self.wallpaper, wallpaper) != wallpaper;
         if rebuild || moved || tinted {
             self.build()?;
-        } else if new {
+        } else if new || backs {
+            // A picture behind text decides the colour of the text.
             self.refill();
         }
         Ok(())
@@ -936,6 +1158,8 @@ impl Desk<'_> {
         self.strips.clear();
         self.close_preview();
         (self.hover, self.pressed) = (None, None);
+        // Its windows go, and the one that had the keyboard with them.
+        self.leave(true);
         self.animate = shell::animations();
         self.mirrored = shell::right_to_left();
         self.accent = crate::windows_tools::accent();
@@ -988,14 +1212,17 @@ impl Desk<'_> {
                     let id = format!("{n}/{}", g.id);
                     let (part, far) = was.get(&id).copied().unwrap_or_default();
                     let own = plate(&g.skin, *scale, &look_up);
-                    let behind = own.as_ref().or(back.as_ref()).map(|p| p.back.ink().0);
+                    if g.pieces.iter().any(|p| p.kind == "apps") {
+                        unsafe { DragAcceptFiles(touch.0, 1) };
+                    }
                     groups.push(Group {
                         show: g.show.unwrap_or(model.show),
                         cells: Vec::new(),
                         pieces: g.pieces.iter().map(|p| plate(&p.skin, *scale, &look_up)).collect(),
                         plate: own,
-                        // Over nothing at all white is the better guess: most desktops are dark.
-                        ink: behind.unwrap_or([0xff; 3]),
+                        ink: ink::PLAIN,
+                        inks: Vec::new(),
+                        needs: g.pieces.iter().fold(0, |all, p| all | pieces::needs(p)),
                         previews: g.pieces.iter().find(|p| p.kind == "apps").is_none_or(|p| p.flag("previews", true)),
                         part,
                         grow: Ramp::default(),
@@ -1009,6 +1236,10 @@ impl Desk<'_> {
                 }
                 self.strips.push(Strip { model: model.clone(), strip, layout: Layout::default(), zones: Vec::new(), groups, back, scale: *scale, halo, text, canvas, paint, rect: (0, 0, 0, 0), nodes: Vec::new(), shown: false });
             }
+        }
+        let all = self.strips.iter().flat_map(|s| &s.groups).fold(0, |all, g| all | g.needs);
+        if all != 0 {
+            let _ = self.tell.send(Tell::Once(all));
         }
         self.refill();
         Ok(())
@@ -1060,8 +1291,41 @@ impl Desk<'_> {
             }
             s.layout = s.strip.lay();
             s.zones = s.strip.zones(&s.layout, SLACK * s.scale);
-            s.rect = outer(scene::window(&s.strip, s.halo));
+            // Room for a jump and for the number on a corner.
+            s.rect = outer(scene::window(&s.strip, s.halo.max(s.strip.icon * scene::JUMP)));
             s.nodes.clear();
+            for (g, laid) in s.groups.iter_mut().zip(&s.layout.groups) {
+                let picture = |p: &Plate| p.picture.as_ref().and_then(|n| painter.pixels(n));
+                let mut base = Vec::new();
+                if let (Some(p), Some(span)) = (&s.back, s.layout.back) {
+                    base.push((p.clone(), s.strip.rect(span, s.strip.plate()), picture(p)));
+                }
+                let whole = s.strip.rect(laid.span, s.strip.plate());
+                if let Some(p) = &g.plate {
+                    base.push((p.clone(), whole, picture(p)));
+                }
+                let read = |all: &[(Plate, layout::RectF, Option<Arc<Pixels>>)], area| ink::over(&all.iter().map(|l| Layer { plate: &l.0, rect: l.1, picture: l.2.as_deref() }).collect::<Vec<_>>(), area);
+
+                let ink = read(&base, whole);
+                let mut inks = Vec::with_capacity(g.cells.len());
+                for (n, (c, _, piece)) in g.cells.iter().enumerate() {
+                    let span = laid.items.get(n).copied().flatten();
+                    inks.push(match (&c.face, span) {
+                        (Face::Text(_) | Face::Sign(_), Some(span)) => {
+                            let mut all = base.clone();
+                            if let Some(p) = g.pieces.get(*piece).and_then(|p| p.as_ref()) {
+                                let spans = g.cells.iter().zip(&laid.items).filter(|(c, _)| c.2 == *piece).filter_map(|(_, s)| *s);
+                                if let Some((along, across)) = scene::around_piece(&s.strip, s.scale, spans) {
+                                    all.push((p.clone(), s.strip.rect(along, across), picture(p)));
+                                }
+                            }
+                            read(&all, s.strip.rect(span, s.strip.plate()))
+                        }
+                        _ => ink,
+                    });
+                }
+                (g.ink, g.inks) = (ink, inks);
+            }
         }
         self.report();
     }
@@ -1105,6 +1369,11 @@ impl Desk<'_> {
         let mut spot = None;
         let mut parts = Vec::new();
         self.look_full(now);
+        if !self.animate {
+            self.jumps.clear();
+        }
+        self.jumps.retain(|j| j.height(now).is_some());
+        let mut needs = 0;
         // A look round the corner and not more: the mark on the icon stays.
         let news = self.attention.iter().any(|a| now < a.1 + PEEK_MS);
         let visits: Vec<Rect> = if taskbar::visiting() { taskbar::bars_now().into_iter().filter_map(|b| b.rect).collect() } else { Vec::new() };
@@ -1126,7 +1395,7 @@ impl Desk<'_> {
                     held,
                     covered: covered(&self.over, place),
                     full_screen: full,
-                    called: news && g.cells.iter().any(|c| c.0.marks.attention),
+                    called: self.keys.is_some() || news && g.cells.iter().any(|c| c.0.marks.attention),
                     away: visits.iter().any(|v| overlap(*v, place) > 0),
                 };
                 let o = g.part.step(now, g.show, around, times, self.animate);
@@ -1146,7 +1415,16 @@ impl Desk<'_> {
                 g.now = s.strip.grown(rest, &icons, g.at, strength);
                 if g.far > 0.0 {
                     let cells: Vec<(&Cell, usize)> = g.cells.iter().map(|c| (&c.0, c.2)).collect();
-                    scene::Group { id: &g.id, strip: &s.strip, laid: &g.now, cells: &cells, plate: g.plate.as_ref(), pieces: &g.pieces, far: g.far, scale: s.scale, text_size: s.text, ink: g.ink, accent: self.accent }.nodes(s.halo, &mut nodes);
+                    let pieces = &s.model.groups[gn].pieces;
+                    let jump = |c: &(Cell, Target, usize)| match (&c.1, &c.0.face) {
+                        (Target::App(id), Face::Picture(_)) if pieces.get(c.2).is_none_or(|p| p.flag("bounce", true)) => self.jumps.iter().find(|j| j.app == *id).and_then(|j| j.height(now)),
+                        _ => None,
+                    };
+                    let lifts: Vec<f32> = if self.jumps.is_empty() { Vec::new() } else { g.cells.iter().map(|c| jump(c).map_or(0.0, |h| h * scene::JUMP * s.strip.icon)).collect() };
+                    busy |= !self.jumps.is_empty() && g.cells.iter().any(|c| jump(c).is_some());
+                    let chosen = self.keys.as_ref().and_then(|k| k.at.as_ref()).filter(|at| at.0 == g.id).and_then(|at| g.cells.iter().position(|c| key_of(c) == at.1));
+                    scene::Group { id: &g.id, strip: &s.strip, laid: &g.now, cells: &cells, plate: g.plate.as_ref(), pieces: &g.pieces, far: g.far, scale: s.scale, text_size: s.text, ink: g.ink, inks: &g.inks, accent: self.accent, lifts: &lifts, chosen }.nodes(s.halo, &mut nodes);
+                    needs |= g.needs;
                 }
                 // The part that takes the pointer. Pushed against the edge it still counts.
                 let touch = (g.far >= 1.0).then(|| {
@@ -1193,13 +1471,28 @@ impl Desk<'_> {
             }
         }
         super::set_parts(parts);
-        self.point(now, at, spot, on_preview);
+        if std::mem::replace(&mut self.needs, needs) != needs {
+            let _ = self.tell.send(Tell::Showing(needs));
+        }
+        self.point(now, spot, on_preview);
+        self.tell_reader();
         Ok(busy)
     }
 
     /// Follows what the pointer rests on, for the labels and previews.
-    fn point(&mut self, now: u64, at: (i32, i32), spot: Option<Spot>, on_preview: bool) {
-        let _ = at;
+    fn point(&mut self, now: u64, spot: Option<Spot>, on_preview: bool) {
+        if let (Some(was), Some((open, _))) = (&self.label, &self.open) {
+            // Such as the volume while the wheel turns.
+            if let Some((c, _, _)) = self.cell(open).filter(|c| c.0.name != *was) {
+                let (spot, name) = (open.clone(), c.name.clone());
+                self.show_name(&spot, name);
+            }
+        }
+        // The keyboard says where it is, and the pointer lies somewhere.
+        if self.keys.is_some() {
+            self.hover = None;
+            return;
+        }
         let on_item = spot.filter(|s| matches!(s.hit, Hit::Item(_)));
         if on_item != self.hover.as_ref().map(|h| h.0.clone()) {
             self.hover = on_item.map(|s| (s, now));
@@ -1215,15 +1508,22 @@ impl Desk<'_> {
             }
         }
         if let Some((s, since)) = self.hover.clone() {
-            // The next one comes at once while one is open.
-            if self.open.is_none() && self.quiet.as_ref() != Some(&s) && now >= since + PREVIEW_MS && self.pressed.is_none() {
+            let free = self.quiet.as_ref() != Some(&s) && self.pressed.is_none();
+            // Its name first, and then its windows in the place of that.
+            let named = self.label.is_some() && self.open.as_ref().is_some_and(|o| o.0 == s);
+            if free && self.open.is_none() && now >= since + LABEL_MS {
+                if let Some(name) = self.label_of(&s) {
+                    self.show_name(&s, name);
+                }
+            }
+            if free && now >= since + PREVIEW_MS && (named || self.open.is_none()) && !self.windows_of(&s, false).is_empty() {
                 self.show_preview(&s, false);
             }
         }
     }
 
     fn close_preview(&mut self) {
-        self.open = None;
+        (self.open, self.label) = (None, None);
         PREVIEW.with(|p| p.borrow_mut().as_mut().map(|p| p.hide()));
     }
 
@@ -1236,34 +1536,266 @@ impl Desk<'_> {
         self.facts.apps.iter().find(|a| a.id == id).cloned()
     }
 
-    fn show_preview(&mut self, spot: &Spot, asked: bool) {
-        let Some((cell, target, _)) = self.cell(spot).cloned() else { return };
-        let Hit::Item(n) = spot.hit else { return };
-        let s = &self.strips[spot.strip];
-        let g = &s.groups[spot.group];
-        let Some(span) = g.now.items.get(n).copied().flatten() else { return };
-        let icon = s.strip.rect(span, (s.strip.margin, s.strip.plate().1.max(s.strip.across(s.strip.icon, span.1 - span.0).1)));
-        let place = |size: (f32, f32)| beside(&s.strip, icon, size, 8.0 * s.scale);
-        let windows: Vec<(isize, String)> = match &target {
-            Target::App(id) if asked || g.previews => self.app(id).map(|a| a.windows).unwrap_or_default().into_iter().filter_map(|w| self.windows.iter().find(|x| x.id == w)).map(|w| (w.id, w.title.clone())).collect(),
+    /// The name of what the pointer is on, if its piece shows names.
+    fn label_of(&self, spot: &Spot) -> Option<String> {
+        let (cell, target, piece) = self.cell(spot)?;
+        let piece = self.strips[spot.strip].model.groups[spot.group].pieces.get(*piece)?;
+        let shows = !matches!(target, Target::App(_)) || piece.word("labels", &pieces::LABELS) == "hover";
+        (shows && !cell.name.is_empty()).then(|| cell.name.clone())
+    }
+
+    /// The windows of an app, for their pictures.
+    fn windows_of(&self, spot: &Spot, asked: bool) -> Vec<(isize, String)> {
+        let previews = self.strips.get(spot.strip).and_then(|s| s.groups.get(spot.group)).is_some_and(|g| g.previews);
+        match self.cell(spot) {
+            Some((_, Target::App(id), _)) if asked || previews => self.app(id).map(|a| a.windows).unwrap_or_default().into_iter().filter_map(|w| self.windows.iter().find(|x| x.id == w)).map(|w| (w.id, w.title.clone())).collect(),
             _ => Vec::new(),
-        };
+        }
+    }
+
+    /// Where an item is drawn now.
+    fn drawn(&self, spot: &Spot) -> Option<layout::RectF> {
+        let Hit::Item(n) = spot.hit else { return None };
+        let s = self.strips.get(spot.strip)?;
+        let span = s.groups.get(spot.group)?.now.items.get(n).copied().flatten()?;
+        Some(s.strip.rect(span, (s.strip.margin, s.strip.plate().1.max(s.strip.across(s.strip.icon, span.1 - span.0).1))))
+    }
+
+    fn show_name(&mut self, spot: &Spot, name: String) {
+        let Some(icon) = self.drawn(spot) else { return };
+        let s = &self.strips[spot.strip];
+        let place = |size: (f32, f32)| beside(&s.strip, icon, size, 8.0 * s.scale);
+        PREVIEW.with(|p| {
+            if let Some(p) = p.borrow_mut().as_mut() {
+                p.label(&name, s.scale, &place);
+            }
+        });
+        (self.open, self.label) = (Some((spot.clone(), None)), Some(name));
+    }
+
+    /// The pictures of an app's windows, or its name when it has none.
+    fn show_preview(&mut self, spot: &Spot, asked: bool) {
+        let windows = self.windows_of(spot, asked);
+        if windows.is_empty() {
+            let name = self.cell(spot).map(|c| c.0.name.clone()).unwrap_or_default();
+            if !name.is_empty() {
+                self.show_name(spot, name);
+            }
+            return;
+        }
+        let Some(icon) = self.drawn(spot) else { return };
+        let s = &self.strips[spot.strip];
+        let place = |size: (f32, f32)| beside(&s.strip, icon, size, 8.0 * s.scale);
         let screen = s.strip.screen;
         let room = ((screen.2 - screen.0) * 8 / 10, (screen.3 - screen.1) * 8 / 10);
         let column = matches!(s.strip.edge, taskbar::Edge::Left | taskbar::Edge::Right);
-        let scale = s.scale;
         PREVIEW.with(|p| {
-            let mut p = p.borrow_mut();
-            let Some(p) = p.as_mut() else { return };
-            if !windows.is_empty() {
-                p.show(&windows, column, room, scale, &place);
-            } else if !cell.name.is_empty() {
-                p.label(&cell.name, scale, &place);
+            if let Some(p) = p.borrow_mut().as_mut() {
+                p.show(&windows, column, room, s.scale, &place);
             }
         });
-        self.open = Some((spot.clone(), None));
+        (self.open, self.label) = (Some((spot.clone(), None)), None);
     }
 
+    /// Everything one can press that is in its place now, in the order it lies on the screens,
+    /// with the key of its cell.
+    fn stops(&self) -> Vec<(Stop, String)> {
+        let mut all = Vec::new();
+        for (strip, s) in self.strips.iter().enumerate() {
+            let mut here = Vec::new();
+            for (group, g) in s.groups.iter().enumerate().filter(|(_, g)| g.touch_at.is_some()) {
+                for (item, c) in g.cells.iter().enumerate() {
+                    let Some(span) = g.now.items.get(item).copied().flatten() else { continue };
+                    // Text beside a button has no name of its own.
+                    if c.1 != Target::None && !c.0.name.is_empty() {
+                        here.push((span.0, Stop { strip, group, item, name: c.0.name.clone() }, key_of(c)));
+                    }
+                }
+            }
+            here.sort_by(|a, b| a.0.total_cmp(&b.0));
+            all.extend(here.into_iter().map(|h| (h.1, h.2)));
+        }
+        all
+    }
+
+    /// The shortcut brings everything out and takes the keyboard; the second time it gives it back.
+    fn keyboard(&mut self, now: u64, shared: &Shared) {
+        if shared.called.swap(false, Ordering::SeqCst) {
+            if self.keys.is_some() {
+                self.leave(true);
+            } else if !self.strips.is_empty() {
+                self.close_preview();
+                self.pressed = None;
+                self.keys = Some(Keys { front: unsafe { GetForegroundWindow() } as isize, until: now + CALL_MS, ours: false, at: None });
+            }
+        }
+        let Some(k) = &self.keys else { return };
+        let (waits, late) = (k.at.is_none(), !k.ours && now >= k.until);
+        if waits {
+            let stops = self.stops();
+            if !stops.is_empty() {
+                return self.go_to(0, &stops, now);
+            }
+        }
+        // An app has the screen to itself, or Windows did not give the keyboard.
+        if late {
+            self.leave(false);
+        }
+    }
+
+    fn go_to(&mut self, n: usize, stops: &[(Stop, String)], now: u64) {
+        let Some((stop, key)) = stops.get(n) else { return };
+        let g = &self.strips[stop.strip].groups[stop.group];
+        let (window, id) = (g.touch.0, g.id.clone());
+        let Some(k) = &mut self.keys else { return };
+        k.at = Some((id, key.clone()));
+        unsafe {
+            if !k.ours {
+                SetForegroundWindow(window);
+                k.ours = GetForegroundWindow() == window;
+                k.until = now + PEEK_MS;
+            }
+            SetFocus(window);
+        }
+        self.show_name(&Spot { strip: stop.strip, group: stop.group, hit: Hit::Item(stop.item) }, stop.name.clone());
+        self.tell_reader();
+        reader::moved(&self.shared.board, window as isize, key);
+    }
+
+    /// The keyboard goes back to the window that had it, if nothing else took it.
+    fn leave(&mut self, back: bool) {
+        if let Some(k) = self.keys.take() {
+            self.close_preview();
+            if back && k.at.is_some() {
+                unsafe { SetForegroundWindow(k.front as HWND) };
+            }
+        }
+    }
+
+    fn key(&mut self, vk: u16, shift: bool, shared: &Shared) {
+        let Some(k) = &self.keys else { return };
+        let stops = self.stops();
+        let now = k.at.as_ref().and_then(|at| stops.iter().position(|(s, key)| *key == at.1 && self.strips[s.strip].groups[s.group].id == at.0));
+        let turned = now.is_some_and(|n| {
+            let s = &self.strips[stops[n].0.strip].strip;
+            s.mirrored && matches!(s.edge, taskbar::Edge::Top | taskbar::Edge::Bottom)
+        });
+        let Some(key) = keys::read(vk, shift, turned) else { return };
+        match (key, now) {
+            (Key::Leave, _) => self.leave(true),
+            (Key::Press | Key::Menu, Some(n)) => {
+                let stop = &stops[n].0;
+                let spot = Spot { strip: stop.strip, group: stop.group, hit: Hit::Item(stop.item) };
+                // The pictures of windows are for the pointer. The menu has them as lines.
+                let many = matches!(self.cell(&spot), Some((_, Target::App(id), _)) if self.app(id).is_some_and(|a| a.windows.len() > 1));
+                self.leave(true);
+                self.press_at(&spot, if key == Key::Menu || many { Button::Right } else { Button::Left }, shared);
+            }
+            _ => {
+                let all: Vec<Stop> = stops.iter().map(|s| s.0.clone()).collect();
+                if let Some(to) = keys::go(&all, now, key) {
+                    self.go_to(to, &stops, now_ms());
+                }
+            }
+        }
+    }
+
+    /// A press without a pointer: in the middle of the item.
+    fn press_at(&mut self, spot: &Spot, b: Button, shared: &Shared) {
+        if let Some(r) = self.drawn(spot) {
+            self.press(spot, b, (((r.0 + r.2) / 2.0) as i32, ((r.1 + r.3) / 2.0) as i32), shared);
+        }
+    }
+
+    /// Pressed through a screen reader.
+    fn press_by_key(&mut self, window: isize, key: &str, shared: &Shared) {
+        let found = self.stops().into_iter().find(|(s, k)| k == key && self.strips[s.strip].groups[s.group].touch.0 as isize == window);
+        if let Some((s, _)) = found {
+            self.press_at(&Spot { strip: s.strip, group: s.group, hit: Hit::Item(s.item) }, Button::Left, shared);
+        }
+    }
+
+    /// The copy for screen readers. None is made until one has asked.
+    fn tell_reader(&self) {
+        if !self.shared.board.heard() {
+            return;
+        }
+        let stops = self.stops();
+        let mut views = Vec::new();
+        for (sn, s) in self.strips.iter().enumerate() {
+            for (gn, g) in s.groups.iter().enumerate() {
+                let Some(rect) = g.touch_at else { continue };
+                let own = |t: &&(Stop, String)| t.0.strip == sn && t.0.group == gn;
+                let item = |(stop, key): &(Stop, String)| {
+                    let c = &g.cells[stop.item];
+                    let at = self.drawn(&Spot { strip: sn, group: gn, hit: Hit::Item(stop.item) }).map_or(rect, outer);
+                    reader::Item { key: key.clone(), name: pieces::spoken(&c.0, &c.1), rect: at }
+                };
+                let model = &s.model.groups[gn];
+                let name = [&model.name, &s.model.name].into_iter().find(|n| !n.is_empty()).cloned().unwrap_or_else(|| "Dock".into());
+                let chosen = self.keys.as_ref().and_then(|k| k.at.as_ref()).filter(|at| at.0 == g.id).map(|at| at.1.clone());
+                views.push(reader::View { window: g.touch.0 as isize, name, rect, items: stops.iter().filter(own).map(item).collect(), chosen });
+            }
+        }
+        self.shared.board.put(views);
+    }
+
+    /// A menu at `at` for something on the dock, and which line was chosen. The app that had the
+    /// keyboard gets it back, unless what was chosen opens something.
+    fn menu(&mut self, owner: HWND, lines: &[&str], at: (i32, i32), opens: impl Fn(usize) -> bool, shared: &Shared) -> Option<usize> {
+        self.close_preview();
+        shared.menu.store(true, Ordering::SeqCst);
+        let (chosen, front) = show_menu(owner, lines, at);
+        shared.beat.store(now_ms(), Ordering::SeqCst);
+        shared.menu.store(false, Ordering::SeqCst);
+        if !chosen.is_some_and(opens) {
+            unsafe { SetForegroundWindow(front as HWND) };
+        }
+        chosen
+    }
+
+    fn carry_out(&mut self, then: Then, spot: &Spot, at: (i32, i32), shared: &Shared) {
+        let what = match then {
+            Then::Nothing => return,
+            Then::Do(what) => what,
+            Then::Menu(lines) => {
+                let owner = self.strips[spot.strip].groups[spot.group].touch.0;
+                let texts: Vec<String> = lines.iter().map(|l| l.0.replace('&', "&&")).collect();
+                let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+                let opens = |n: usize| matches!(lines.get(n), Some((_, Some(Do::Rig(_) | Do::Open(_) | Do::Chord(_) | Do::EmptyBin))));
+                let chosen = self.menu(owner, &texts, at, opens, shared);
+                let Some(what) = chosen.and_then(|n| lines.get(n)).and_then(|l| l.1.clone()) else { return };
+                what
+            }
+        };
+        let _ = self.tell.send(Tell::Do(what, at));
+    }
+
+    /// What is in a folder. It was read elsewhere, so the dock may have changed meanwhile.
+    fn show_stack(&mut self, stack: Stack, shared: &Shared) {
+        let Some(owner) = self.strips.iter().flat_map(|s| &s.groups).map(|g| g.touch.0).next() else { return };
+        let names: Vec<String> = stack.lines.iter().map(|l| pieces::cut(&l.0, 60).replace('&', "&&")).collect();
+        let mut lines: Vec<&str> = names.iter().map(String::as_str).collect();
+        if lines.is_empty() {
+            lines.push("Nothing is in it");
+        }
+        let last = lines.len() + 1;
+        lines.extend(["", "Open the folder"]);
+        let Some(n) = self.menu(owner, &lines, stack.at, |_| true, shared) else { return };
+        let path = if n == last { Some(stack.path.clone()) } else { stack.lines.get(n).map(|l| l.1.clone()) };
+        if let Some(path) = path {
+            let _ = self.tell.send(Tell::Do(Do::Open(path), stack.at));
+        }
+    }
+
+    /// An app that is being started jumps until its window is there.
+    fn send(&mut self, act: Act, app: App) {
+        if act == Act::Start {
+            self.jumps.retain(|j| j.app != app.id);
+            self.jumps.push(Jump::starts(&app.id, app.windows.len(), now_ms()));
+        }
+        let _ = self.work.send(Job::Do(act, app));
+    }
     fn spot_of(&self, window: isize, at: (i32, i32)) -> Option<Spot> {
         self.strips.iter().enumerate().find_map(|(strip, s)| {
             let group = s.groups.iter().position(|g| g.touch.0 as isize == window)?;
@@ -1286,6 +1818,10 @@ impl Desk<'_> {
             Event::Flash(w) => {
                 if w != self.front && !self.attention.iter().any(|x| x.0 == w) {
                     self.attention.push((w, now_ms()));
+                    if let Some(a) = self.facts.apps.iter().find(|a| a.windows.contains(&w)) {
+                        self.jumps.retain(|j| j.app != a.id);
+                        self.jumps.push(Jump::calls(&a.id, now_ms()));
+                    }
                     self.refill();
                 }
             }
@@ -1293,7 +1829,21 @@ impl Desk<'_> {
                 self.quiet = self.hover.as_ref().map(|h| h.0.clone());
                 self.press_preview(b, at);
             }
-            Event::Down(b, at) => self.pressed = self.spot_of(window, at).map(|s| (b, s)),
+            Event::Key(vk, shift) => self.key(vk, shift, shared),
+            Event::Unfocus => self.leave(false),
+            Event::Drop(files, at) => {
+                let Some(Target::App(id)) = self.spot_of(window, at).and_then(|s| self.cell(&s).map(|c| c.1.clone())) else { return Ok(()) };
+                if let Some(app) = self.app(&id).filter(|_| !files.is_empty()) {
+                    if app.windows.is_empty() {
+                        self.jumps.push(Jump::starts(&app.id, 0, now_ms()));
+                    }
+                    let _ = self.work.send(Job::Drop(app, files));
+                }
+            }
+            Event::Down(b, at) => {
+                self.leave(true);
+                self.pressed = self.spot_of(window, at).map(|s| (b, s));
+            }
             Event::Up(b, at) => {
                 let was = self.pressed.take();
                 let Some(spot) = self.spot_of(window, at) else { return Ok(()) };
@@ -1309,7 +1859,11 @@ impl Desk<'_> {
                 match self.cell(&spot).map(|c| c.1.clone()) {
                     Some(Target::App(id)) => self.on_app(&id, Press::Wheel(notches), &spot),
                     Some(Target::Tray(id)) => drop(self.tray.send(TrayJob::Act(id, TrayAction::Scroll(notches), at))),
-                    _ => {}
+                    Some(target) => {
+                        let then = pieces::tap(&target, Tap::Wheel(notches), &self.facts.known);
+                        self.carry_out(then, &spot, at, shared);
+                    }
+                    None => {}
                 }
             }
         }
@@ -1341,7 +1895,7 @@ impl Desk<'_> {
             Act::Nothing => {}
             act => {
                 self.close_preview();
-                let _ = self.work.send(Job::Do(act, app));
+                self.send(act, app);
             }
         }
     }
@@ -1353,18 +1907,11 @@ impl Desk<'_> {
                 let Some(app) = self.app(&id) else { return };
                 let title = |w: isize| self.windows.iter().find(|x| x.id == w).map_or(String::new(), |x| x.title.clone());
                 let lines = apps::menu(&app, &title);
-                self.close_preview();
                 let owner = self.strips[spot.strip].groups[spot.group].touch.0;
-                shared.menu.store(true, Ordering::SeqCst);
-                let (chosen, front) = show_menu(owner, &lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), at);
-                shared.beat.store(now_ms(), Ordering::SeqCst);
-                shared.menu.store(false, Ordering::SeqCst);
-                let chosen = chosen.and_then(|n| lines.get(n));
-                if !chosen.is_some_and(|l| takes_keyboard(&l.act)) {
-                    unsafe { SetForegroundWindow(front as HWND) };
-                }
-                if let Some(l) = chosen {
-                    let _ = self.work.send(Job::Do(l.act.clone(), app));
+                let texts: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
+                let chosen = self.menu(owner, &texts, at, |n| lines.get(n).is_some_and(|l| takes_keyboard(&l.act)), shared);
+                if let Some(l) = chosen.and_then(|n| lines.get(n)) {
+                    self.send(l.act.clone(), app);
                 }
             }
             (Target::App(id), b) => {
@@ -1389,7 +1936,16 @@ impl Desk<'_> {
             (Target::Clock, Button::Left) => drop(self.work.send(Job::Panel(SystemPanel::Notifications))),
             (Target::Clock, Button::Right) => drop(self.work.send(Job::Panel(SystemPanel::ClockSettings))),
             (Target::Start, Button::Left) => drop(self.work.send(Job::Start)),
-            _ => {}
+            (Target::Clock | Target::Start | Target::None, _) => {}
+            (target, b) => {
+                let tap = match b {
+                    Button::Left => Tap::Left,
+                    Button::Right => Tap::Right,
+                    Button::Middle => Tap::Middle,
+                };
+                let then = pieces::tap(&target, tap, &self.facts.known);
+                self.carry_out(then, spot, at, shared);
+            }
         }
     }
 }
@@ -1450,6 +2006,30 @@ pub(super) mod tests {
 
     pub(super) fn each_look() {
         std::thread::sleep(Duration::from_millis(WORK_STALL_MS.swap(0, Ordering::SeqCst)));
+    }
+
+    static DROPPED: Mutex<Vec<(String, Vec<String>)>> = Mutex::new(Vec::new());
+
+    pub(super) fn dropped_on(pin: &Pin, files: &[String]) -> bool {
+        locked(&DROPPED).push((pin.id.clone(), files.to_vec()));
+        true
+    }
+
+    /// A PC that says how often it was asked, and what it was to do.
+    struct FakePc;
+    static LOOKS: AtomicUsize = AtomicUsize::new(0);
+    static DONE: Mutex<Vec<Do>> = Mutex::new(Vec::new());
+
+    impl Pc for FakePc {
+        fn look(&self, needs: u32, k: &mut Known) {
+            LOOKS.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(needs, pc::need::SYSTEM, "only what the pieces show");
+            k.volume = Some(dock_tray::Volume { percent: 40 + LOOKS.load(Ordering::SeqCst) as u8 % 2, muted: false });
+        }
+        fn act(&self, what: Do) -> Result<(), String> {
+            locked(&DONE).push(what);
+            Ok(())
+        }
     }
 
     pub(super) fn launched(pin: &Pin) -> Option<Result<(), String>> {
@@ -1540,7 +2120,7 @@ pub(super) mod tests {
             locked(&TRAYED).clear();
             let ended = Arc::new(AtomicBool::new(false));
             let e = ended.clone();
-            let host = Host::start(Orders { dock, times: TIMES }, Arc::new(FakeTray), |_| {}, move || e.store(true, Ordering::SeqCst), || NEWS.store(NEWS.load(Ordering::SeqCst) + 1, Ordering::SeqCst)).unwrap();
+            let host = Host::start(Orders { dock, times: TIMES }, Arc::new(FakeTray), Arc::new(FakePc), |_| {}, move || e.store(true, Ordering::SeqCst), || NEWS.store(NEWS.load(Ordering::SeqCst) + 1, Ordering::SeqCst)).unwrap();
             Run { host: Some(host), ended, screen }
         }
         fn beats(&self) -> bool {
@@ -1686,7 +2266,8 @@ pub(super) mod tests {
             let at = ((rest.0 + rest.2) / 2, rest.1 + (rest.3 - rest.1) * 3 / 4);
             point_at(at);
             soon("it grows", || apps().is_some_and(|t| t.1 .3 - t.1 .1 > rest.3 - rest.1 + 10));
-            soon("its windows are shown", || shown(PREVIEW_CLASS).len() == 1);
+            // Its name first.
+            soon("its windows are shown", || shown(PREVIEW_CLASS).first().is_some_and(|p| p.1 .3 - p.1 .1 > 150));
             let preview = shown(PREVIEW_CLASS)[0].1;
             assert!(preview.2 <= rest.0 && preview.3 - preview.1 > 150, "two pictures, beside the dock: {preview:?}");
 
@@ -1716,6 +2297,72 @@ pub(super) mod tests {
             let (tray, r) = shown(TOUCH_CLASS).into_iter().max_by_key(|t| t.1 .1).unwrap();
             click(tray, ((r.0 + r.2) / 2, r.1 + 30), WM_LBUTTONDOWN, WM_LBUTTONUP);
             soon("the tray hears it", || locked(&TRAYED).as_slice() == [("one".to_string(), TrayAction::LeftClick)]);
+            run.stop();
+        });
+    }
+
+    /// A volume control in the middle that hides, and nothing else.
+    fn only_volume(show: Show) -> Dock {
+        let mut dock = side(show, show);
+        let mut piece = Piece::of("controls");
+        for (key, on) in [("network", false), ("battery", false), ("brightness", false), ("power", false)] {
+            piece = piece.with(key, on);
+        }
+        dock.strips[0].groups.truncate(1);
+        dock.strips[0].groups[0].pieces = vec![piece];
+        dock
+    }
+
+    #[test]
+    fn a_hidden_piece_asks_for_nothing_and_one_in_view_does_what_is_pressed() {
+        with_dock("dock-pieces", |all| {
+            LOOKS.store(0, Ordering::SeqCst);
+            locked(&DONE).clear();
+            let run = Run::start(all, only_volume(Show::Hide));
+            soon("it looks once at first", || LOOKS.load(Ordering::SeqCst) == 1);
+            std::thread::sleep(Duration::from_millis(2500));
+            assert_eq!(LOOKS.load(Ordering::SeqCst), 1, "and not again while it is hidden");
+            let at = (run.screen.2 - 1, (run.screen.1 + run.screen.3) / 2);
+            point_at(at);
+            soon("it comes, and looks each second", || shown(TOUCH_CLASS).len() == 1 && LOOKS.load(Ordering::SeqCst) >= 3);
+            let (touch, r) = shown(TOUCH_CLASS)[0];
+            click(touch, middle(r), WM_MBUTTONDOWN, WM_MBUTTONUP);
+            soon("the sound is off", || locked(&DONE).as_slice() == [Do::Mute]);
+            point_at((run.screen.0 + 200, run.screen.1 + 200));
+            soon("it goes", || shown(TOUCH_CLASS).is_empty());
+            std::thread::sleep(Duration::from_millis(300));
+            let now = LOOKS.load(Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(2200));
+            assert_eq!(LOOKS.load(Ordering::SeqCst), now);
+            run.stop();
+        });
+    }
+
+    #[test]
+    fn the_shortcut_brings_everything_out_for_the_keyboard() {
+        with_dock("dock-keys", |all| {
+            locked(&TRAYED).clear();
+            let run = Run::start(all, side(Show::Hide, Show::Hide));
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(shown(TOUCH_CLASS).is_empty());
+            let call = || run.host.as_ref().unwrap().pulse().call();
+            let key = |k: u16| unsafe { PostMessageW(shown(TOUCH_CLASS)[0].0, WM_KEYDOWN, k as usize, 0) };
+            call();
+            soon("both groups are there, and the name of the first one", || shown(TOUCH_CLASS).len() == 2 && shown(PREVIEW_CLASS).len() == 1);
+            // The next group begins with the first tray icon.
+            key(0x09);
+            std::thread::sleep(Duration::from_millis(100));
+            key(0x0d);
+            soon("Enter presses it", || locked(&TRAYED).as_slice() == [("one".to_string(), TrayAction::LeftClick)]);
+            soon("and all of it goes again", || shown(TOUCH_CLASS).is_empty() && shown(PREVIEW_CLASS).is_empty());
+            call();
+            soon("once more", || shown(TOUCH_CLASS).len() == 2);
+            key(0x1b);
+            soon("Escape puts it away", || shown(TOUCH_CLASS).is_empty());
+            call();
+            soon("a third time", || shown(TOUCH_CLASS).len() == 2);
+            call();
+            soon("the shortcut itself puts it away too", || shown(TOUCH_CLASS).is_empty());
             run.stop();
         });
     }

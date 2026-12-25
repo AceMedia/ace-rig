@@ -43,6 +43,9 @@ static TAKEN: AtomicBool = AtomicBool::new(false);
 /// The key the shortcut is to have, and the one the keeper has registered now.
 static KEY: AtomicU32 = AtomicU32::new(0);
 static HELD: Mutex<Option<u32>> = Mutex::new(None);
+/// The same for the shortcut that brings the dock out. 0 is none.
+static REVEAL: AtomicU32 = AtomicU32::new(0);
+static REVEAL_TAKEN: AtomicBool = AtomicBool::new(false);
 static KEEPER: AtomicU32 = AtomicU32::new(0);
 
 /// Where the tray icons come from. Another source takes its place here.
@@ -91,6 +94,7 @@ pub fn apply(app: &AppHandle) {
     let on = dock.on && !QUITTING.load(Ordering::SeqCst) && !BLOCKED.load(Ordering::SeqCst);
     WANTED.store(on, Ordering::SeqCst);
     KEY.store(model::escape_key(&dock.escape), Ordering::SeqCst);
+    REVEAL.store(keys::reveal_key(&dock.reveal), Ordering::SeqCst);
     poke();
     let orders = Orders { dock, times: bar::times(app) };
     match (&*host, on) {
@@ -151,7 +155,7 @@ fn begin(app: &AppHandle, host: &mut Option<(u64, Host)>, orders: Orders) -> Res
     }
     let (id, kept) = (NEXT.fetch_add(1, Ordering::SeqCst), orders.dock.kept);
     let (asks, ends) = (app.clone(), app.clone());
-    match Host::start(orders, source(), move |a| answer(&asks, a), move || fell(&ends, id), poke) {
+    match Host::start(orders, source(), Arc::new(pc::Real::new(app)), move |a| answer(&asks, a), move || fell(&ends, id), poke) {
         Ok(h) => {
             // From here on it is watched. One that has ended meanwhile is found by the keeper.
             locked(&LIVE).put(id, h.pulse(), now_ms());
@@ -313,6 +317,26 @@ fn register(id: i32, key: u32) -> bool {
     unsafe { RegisterHotKey(std::ptr::null_mut(), id, MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, key) != 0 }
 }
 
+/// Whether another program has the shortcut that brings the dock out. Known while the dock is on.
+pub fn reveal_taken() -> bool {
+    wanted() && REVEAL_TAKEN.load(Ordering::SeqCst)
+}
+
+/// Gives up the shortcut `held` for `want`, where that is free. Again each time while it is not.
+fn hold_reveal(held: &mut u32, want: u32) -> bool {
+    const ID: i32 = 3;
+    unsafe {
+        if *held != 0 && *held != want {
+            UnregisterHotKey(std::ptr::null_mut(), ID);
+            *held = 0;
+        }
+        if want != 0 && *held == 0 && RegisterHotKey(std::ptr::null_mut(), ID, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, want) != 0 {
+            *held = want;
+        }
+    }
+    *held != want
+}
+
 /// When Ace Rig starts.
 pub fn start(app: &AppHandle) {
     let dock = saved(app);
@@ -388,7 +412,13 @@ fn keep(app: &AppHandle) {
         PeekMessageW(&mut m, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
         KEEPER.store(GetCurrentThreadId(), Ordering::SeqCst);
     }
+    let mut reveal = 0;
     loop {
+        let taken = hold_reveal(&mut reveal, if wanted() { REVEAL.load(Ordering::SeqCst) } else { 0 });
+        if REVEAL_TAKEN.swap(taken, Ordering::SeqCst) != taken {
+            let app = app.clone();
+            std::thread::spawn(move || announce(&app));
+        }
         let want = wanted().then(|| KEY.load(Ordering::SeqCst));
         {
             let mut held = locked(&HELD);
@@ -407,18 +437,23 @@ fn keep(app: &AppHandle) {
                 }
             }
         }
-        let mut pressed = false;
+        let (mut pressed, mut called) = (false, false);
         unsafe {
             MsgWaitForMultipleObjectsEx(0, std::ptr::null(), if want.is_some() { LOOK_MS } else { u32::MAX }, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             let mut m: MSG = std::mem::zeroed();
             while PeekMessageW(&mut m, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
-                pressed |= m.message == WM_HOTKEY;
+                let key = m.message == WM_HOTKEY;
+                pressed |= key && m.wParam == ID as usize;
+                called |= key && m.wParam != ID as usize;
                 DispatchMessageW(&m);
             }
         }
         if pressed {
             emergency(app);
         } else if wanted() {
+            if called {
+                locked(&LIVE).call();
+            }
             look(app);
         }
     }
