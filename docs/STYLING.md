@@ -47,7 +47,41 @@ Each page shows a live preview. Each part can be left as Windows has it.
 - Turning it off, quitting, updating or uninstalling Ace Rig puts Windows back as it was.
 - No file of Windows is replaced or patched.
 
-## Settled by the research
+## What the research settled (25 December 2026)
 
-To be filled in: what works from outside on current Windows, per kind of program; what squircles
-and shadows need; how existing tools do it, and their licences.
+Read from Microsoft's documentation and the sources of existing tools. Nothing was tested here
+yet, so each line still needs its own check.
+
+- **Buttons:** start with click-through overlays above the real buttons, so snap layouts, hover
+  and screen readers keep working. It is the only general route for Chrome, Edge, Office and
+  Firefox. The hard part is covering the old icons over tabs, glass and browser themes. The
+  overlay may trail in a fast drag; fade it until the window stops.
+- **Buttons, deeper:** Windhawk's Caption Buttons Customizer (MIT) draws custom buttons from
+  inside dwm.exe for ordinary title bars. Programs that draw their own are not changed.
+- **Corners:** Windows offers square, small and round (8 px). Any other radius or shadow needs
+  code in dwm.exe.
+- **Squircles:** no tool was found that makes windows true squircles. It would be new work on the
+  clip, border and shadow together. A squircle-shaped outline over the normal corner is possible
+  from outside.
+- **Glass:** the supported backdrops usually show only in the title bar, because programs paint
+  over the rest.
+- **dwm.exe:** a fault can blank the whole desktop, even at sign-in, and needs an administrator
+  helper. Similar tools have crashed on this Windows build line (26300) since October.
+- **Menu bar:** can show the clock, stats and switches. Most programs do not offer their menus,
+  so a full macOS app menu would be patchy.
+- **Fonts:** changing the system font everywhere is machine-wide and breaks layouts. Leave it out.
+
+### Rules this adds
+
+- Work in dwm.exe is developed in a virtual machine, never first on somebody's own PC.
+- It loads only for exact tested versions of uDWM.dll, never at sign-in, and not again after one
+  crash. Its off switch works without a visible screen, and Safe Mode steps are written down.
+- It is off while a game with anti-cheat runs. Browsers are never loaded into.
+- Original values are saved before the first change and restored from that copy.
+- Code under the GPL, or with no clear licence, is not copied. MIT code keeps its notice.
+
+### Order after the research
+
+Base; overlay buttons on ordinary windows, then browsers and Office one by one; dock styling;
+menu bar, launcher, overview and control centre; icons, pointers and sounds; the dwm.exe work,
+with buttons and radius before shadows; true squircles last.
