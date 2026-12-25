@@ -206,6 +206,36 @@ fn it_unloads_when_the_size_was_never_ours() {
     }
 }
 
+/// One build of the library in an Explorer, and three loads that use its contents.
+#[test]
+fn an_explorer_gets_one_build_and_few_loads() {
+    let mut h = Host::new("right", &["--xaml"]);
+    let aligned = Config { align: 0, ..thick(0) };
+    for n in 0..5 {
+        let (s, rx) = h.load(aligned);
+        if n < 3 {
+            known(&s, ALL);
+        } else {
+            let Event::Unable(why) = wait_for(&rx, |e| *e != Event::Healthy) else { panic!("load {n}") };
+            assert!(why.contains("next time you sign in"), "{why}");
+            assert_eq!(h.ask("hooked"), "true", "the rest of it works");
+        }
+        s.stop().unwrap();
+        h.until("let go", |h| !held_in(h.child.id()));
+    }
+    // Ace Rig was updated.
+    let other = h.dir.join("other.dll");
+    std::fs::write(&other, [std::fs::read(dll()).unwrap(), vec![0]].concat()).unwrap();
+    let opt = Options { dll: other.clone(), ..h.options() };
+    let Err(Refusal::Failed(why)) = Session::start(&h.target(), &opt, aligned, |_| {}) else { panic!() };
+    assert!(why.contains("next time you sign in") && h.ask("hooked") == "false", "{why}");
+    // The next Explorer starts afresh.
+    let h = Host::new("right", &["--xaml"]);
+    let s = Session::start(&h.target(), &Options { dll: other, ..h.options() }, aligned, |_| {}).unwrap();
+    known(&s, ALL);
+    s.stop().unwrap();
+}
+
 /// Explorer never forgets a size of ours. The library keeps the bar and its strip at Windows'
 /// own, however it was told to go, for as long as Explorer runs.
 #[test]
@@ -574,6 +604,63 @@ fn it_does_not_fight_for_the_work_area_for_ever() {
     eventually("the work area follows", || s.work_area() == h.work(120));
     s.stop().unwrap();
     assert_eq!(place_of(&h), NATIVE);
+}
+
+/// Moves the bar on the pretend screen as Explorer does, at its own thickness.
+fn dock_at(h: &mut Host, r: Rect) {
+    assert_eq!(h.ask(&format!("native {} {} {} {}", r.l, r.t, r.r, r.b)), "ok");
+}
+
+/// Explorer leaves strips of ours behind, and these come after the bar has moved on.
+#[test]
+fn no_strip_stays_on_any_edge_that_was_left() {
+    use geom::{with_inset, Edge};
+    let far = |w: usize, all: &[(Edge, i32)]| {
+        set_stand_in_work(w, all.iter().fold(SCREEN, |a, (e, px)| with_inset(a, SCREEN, *e, *px)), false);
+    };
+    // Twice in a moment.
+    let mut h = Host::new("right", &[]);
+    let (_s, _rx) = h.load(thick(100));
+    let w = h.window() as usize;
+    eventually("wider", || stand_in_work(w) == Some(h.work(100)));
+    dock_at(&mut h, at_edge("bottom", 48));
+    dock_at(&mut h, at_edge("left", 48));
+    far(w, &[(Edge::Right, 100), (Edge::Bottom, 100), (Edge::Left, 48)]);
+    eventually("only the new one", || stand_in_work(w) == Some(with_inset(SCREEN, SCREEN, Edge::Left, 100)));
+
+    // To the bottom in two calls: its place first, still upright, then its size.
+    let mut h = Host::new("right", &[]);
+    let (_s, _rx) = h.load(thick(100));
+    let w = h.window() as usize;
+    eventually("wider", || stand_in_work(w) == Some(h.work(100)));
+    dock_at(&mut h, Rect::new(0, 0, 48, 1440));
+    dock_at(&mut h, at_edge("bottom", 48));
+    far(w, &[(Edge::Right, 100), (Edge::Bottom, 48)]);
+    eventually("only the new one", || stand_in_work(w) == Some(with_inset(SCREEN, SCREEN, Edge::Bottom, 100)));
+
+    // Elsewhere for a moment only: what was taken away meanwhile comes back.
+    dock_at(&mut h, at_edge("top", 48));
+    eventually("none at the bottom", || geom::inset(stand_in_work(w).unwrap(), SCREEN, Edge::Bottom) == 0);
+    dock_at(&mut h, at_edge("bottom", 48));
+    eventually("there again", || stand_in_work(w) == Some(with_inset(SCREEN, SCREEN, Edge::Bottom, 100)));
+}
+
+/// Explorer may take the strip for any size it ever had from us.
+#[test]
+fn a_strip_for_an_earlier_size_is_put_right() {
+    let h = Host::new("right", &[]);
+    let (s, _rx) = h.load(thick(100));
+    for px in [100, 80, 64] {
+        s.apply(thick(px)).unwrap();
+        eventually("its strip", || s.work_area() == h.work(px as i32));
+    }
+    for px in [100, 80] {
+        set_stand_in_work(h.window() as usize, h.work(px), false);
+        eventually("put right", || s.work_area() == h.work(64));
+    }
+    set_stand_in_work(h.window() as usize, h.work(77), false);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(s.work_area(), h.work(77), "somebody else's");
 }
 
 fn place_of(h: &Host) -> Rect {
@@ -1728,8 +1815,8 @@ fn a_dock_works_on_every_edge_at_every_scaling() {
             }
             let Event::Resized(new) = wait_for(&rx, |e| *e != Event::Healthy) else { panic!("{what}") };
             assert!(new.abs_diff(size + 20) <= 1, "{what}: {new}");
-            // Along the bottom the taskbar gets shorter, as on another screen.
             h.until(&format!("{what}, dragged"), |h| is_dock_at(h, dpi, edge, new, long, 1));
+            // The taskbar gets shorter, as on another screen.
             let full = at_edge(edge, own);
             let short = if side { Rect { b: 1080, ..full } } else { Rect { r: 1920, ..full } };
             h.ask(&format!("native {} {} {} {}", short.l, short.t, short.r, short.b));
@@ -1816,6 +1903,24 @@ fn contents_that_do_not_follow_end_the_size() {
             assert_eq!((h.rect(), h.ask("fixed"), h.ask("region")), (NATIVE, fixed, was), "{more:?}, dock: {dock}");
         }
     }
+}
+
+/// The contents are as wide as they were told, but XAML's own element around them is not.
+#[test]
+fn contents_that_are_cut_off_end_the_size() {
+    let mut h = Host::new("right", &["--xaml"]);
+    let fixed = h.ask("fixed");
+    let (s, rx) = h.load(thick(64));
+    h.until("64", |h| h.rect().w() == 64 && h.is_filled());
+    std::thread::sleep(Duration::from_millis(500));
+    no_trouble(&rx);
+    assert_eq!(h.ask("bound 48"), "ok");
+    let Event::Unable(why) = wait_for(&rx, |e| *e != Event::Healthy) else { panic!() };
+    assert!(why.contains("do not fill it"), "{why}");
+    h.until("Windows' own", |h| h.rect() == NATIVE);
+    assert_eq!(h.ask("bound 0"), "ok");
+    s.stop().unwrap();
+    assert_eq!(h.ask("fixed"), fixed);
 }
 
 #[test]
@@ -2049,6 +2154,7 @@ fn elements_that_were_known_are_looked_for_again_later() {
 #[test]
 fn many_loads_with_xaml_leak_nothing() {
     let mut h = Host::new("right", &["--xaml"]);
+    std::fs::write(h.dir.join("TEST-MANY-LOADS"), "").unwrap();
     let before = h.look("TaskbarFrameRepeater");
     let cycle = |h: &mut Host| {
         let (s, _rx) = h.load(Config { align: 0, ..thick(0) });

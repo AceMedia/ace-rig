@@ -146,6 +146,17 @@ pub fn stays() -> bool {
     os::stays()
 }
 
+/// Why some of it works only after the next sign-in, though no library stays: this Explorer has had
+/// another version of it, or its contents were changed often enough.
+pub fn later() -> Option<&'static str> {
+    os::later()
+}
+
+/// The first of those: then nothing can be loaded at all.
+pub fn outdated() -> bool {
+    os::outdated()
+}
+
 /// Whether the kill switch file keeps the library out. That is no trip.
 pub fn switched_off() -> bool {
     off_file().is_some()
@@ -219,6 +230,12 @@ mod os {
     pub fn stays() -> bool {
         false
     }
+    pub fn later() -> Option<&'static str> {
+        None
+    }
+    pub fn outdated() -> bool {
+        false
+    }
     pub fn off_file() -> Option<std::path::PathBuf> {
         None
     }
@@ -238,7 +255,7 @@ mod os {
 mod os {
     use super::*;
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::sync::{mpsc, Mutex, MutexGuard, OnceLock};
     use std::time::{Duration, Instant};
     use taskbar_hook::control::{self, Event, Options, Refusal, Session, Target};
@@ -323,8 +340,7 @@ mod os {
         #[cfg(test)]
         let from = lock(&STAND_IN).as_ref().map_or(from, |s| s.1.clone());
         let bytes = std::fs::read(from).map_err(|_| "The taskbar library is missing from this installation.")?;
-        let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3));
-        let to = dir.join(format!("ace_taskbar_hook-{hash:016x}.dll"));
+        let to = dir.join(format!("ace_taskbar_hook-{:016x}.dll", control::build_of(&bytes)));
         if std::fs::read(&to).ok().as_deref() != Some(&bytes) {
             std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&to, &bytes)).map_err(|e| format!("The taskbar library could not be copied: {e}"))?;
         }
@@ -370,7 +386,7 @@ mod os {
 
     /// Files that an earlier version kept there and nothing reads any more.
     fn tidy(dir: &Path) {
-        for f in ["sizes", "sizes.new", "restarting"] {
+        for f in ["sizes", "sizes.new", "restarting", "ALLOW-LIVE", "ALLOW-LIVE.txt"] {
             let _ = std::fs::remove_file(dir.join(f));
         }
     }
@@ -547,6 +563,23 @@ mod os {
         now
     }
 
+    /// The Explorer that was found to have had another build.
+    static OTHER: AtomicU32 = AtomicU32::new(0);
+
+    pub fn outdated() -> bool {
+        let pid = OTHER.load(Ordering::SeqCst);
+        pid != 0 && explorer() == Some(pid)
+    }
+
+    pub fn later() -> Option<&'static str> {
+        if outdated() {
+            return Some(control::OTHER_BUILD);
+        }
+        let w = hub().work.try_lock().ok()?;
+        let spent = w.session.as_ref().is_some_and(Session::running) && w.unable.as_ref().is_some_and(|u| u.contains(proto::SPENT));
+        spent.then_some(proto::SPENT)
+    }
+
     pub fn off_file() -> Option<PathBuf> {
         Guard::new(&state_dir()).off_file()
     }
@@ -568,6 +601,8 @@ mod os {
             let events = lock(&hub().events).clone();
             Session::start(&t, &opt, settings(dir, c), move |e| drop(events.send((turn, e))))
         });
+        let other = matches!(&result, Err(Refusal::Failed(why)) if why == control::OTHER_BUILD);
+        OTHER.store(explorer().filter(|_| other).unwrap_or(0), Ordering::SeqCst);
         let (status, answer) = match result {
             Ok(s) => {
                 w.session = Some(s);
@@ -782,6 +817,42 @@ mod os {
             let _ = std::fs::remove_dir_all(dir);
         }
 
+        /// After an update, and after many changes of the contents.
+        #[test]
+        fn what_waits_for_the_next_sign_in_is_said() {
+            let _alone = lock(&super::super::ALONE);
+            let dir = afresh();
+            let aligned = HookConfig { align: Align::Start, ..HookConfig::default() };
+            let mut h = Host::new("later", &["--xaml"]);
+            for n in 0..4 {
+                assert_eq!((enable(&aligned), later()), (Ok(()), None));
+                if n < 3 {
+                    until("counted", || lock(&hub().work).session.as_ref().unwrap().caps() & proto::CAP_KNOWN != 0);
+                } else {
+                    until("said", || later().is_some_and(|w| w.contains("next time you sign in")));
+                    assert_eq!((status(), outdated()), (HookStatus::On, false));
+                }
+                disable().unwrap();
+                until("let go", || !proto::held_in(explorer().unwrap()));
+            }
+            assert_eq!(later(), None, "turned off");
+            // The installed library is another one now.
+            let new = dir.join("new.bin");
+            let old = lock(&STAND_IN).as_ref().unwrap().1.clone();
+            std::fs::write(&new, [std::fs::read(old).unwrap(), vec![0]].concat()).unwrap();
+            lock(&STAND_IN).as_mut().unwrap().1 = new.clone();
+            assert!(resume(&aligned).unwrap_err().contains("next time you sign in"));
+            assert_eq!((status(), outdated(), later().is_some(), h.ask("hooked")), (HookStatus::Off, true, true, "false".into()));
+            drop(h);
+            let h = Host::new("next", &[]);
+            assert_eq!((outdated(), later()), (false, None), "a new Explorer");
+            lock(&STAND_IN).as_mut().unwrap().1 = new;
+            assert_eq!(resume(&aligned), Ok(()));
+            disable().unwrap();
+            drop(h);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+
         #[test]
         fn the_off_file_is_no_trip() {
             let _alone = lock(&super::super::ALONE);
@@ -807,11 +878,12 @@ mod os {
         fn old_files_are_removed() {
             let dir = std::env::temp_dir().join(format!("ace-hook-old-{}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();
-            for f in ["sizes", "restarting", "OFF"] {
+            for f in ["sizes", "restarting", "OFF", "ALLOW-LIVE", "ALLOW-LIVE.txt"] {
                 std::fs::write(dir.join(f), "").unwrap();
             }
             tidy(&dir);
-            assert!(!dir.join("sizes").exists() && !dir.join("restarting").exists() && dir.join("OFF").exists());
+            let left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().file_name()).collect();
+            assert_eq!(left, ["OFF"]);
             std::fs::remove_dir_all(dir).unwrap();
         }
 
@@ -973,7 +1045,7 @@ mod os {
             let mut h = Host::new("c", &[]);
             Guard::new(&dir).clear_trip();
             *lock(&hub().status) = None;
-            std::fs::write(dir.join("attempt"), format!("{} 12345 1 loading", std::process::id())).unwrap();
+            std::fs::write(dir.join("attempt"), format!("{} 12345 {} loading", std::process::id(), i64::MAX)).unwrap();
             assert!(resume(&wide).is_err() && trip(status()));
             assert_eq!(h.ask("loaded"), "false");
             drop(h);

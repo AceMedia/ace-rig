@@ -815,7 +815,11 @@ mod os {
 
     /// Hides a taskbar at the given place, in one step so it is never seen there. Like `show`,
     /// without asking Explorer: told by ShowWindow, it was seen taking its strip back twice.
-    fn hide_at(w: HWND, r: Rect) {
+    /// Only ShowWindow takes the keyboard from it, though, so one `in_front` is told that way.
+    fn hide_at(w: HWND, r: Rect, in_front: bool) {
+        if in_front {
+            unsafe { ShowWindowAsync(w, SW_HIDE) };
+        }
         move_to(w, r, null_mut(), SWP_NOZORDER | SWP_HIDEWINDOW);
     }
 
@@ -1024,7 +1028,7 @@ mod os {
         }
 
         /// Brings the taskbar one frame closer to being in view, or away.
-        fn drive(&mut self, bar: &Bar, now: u64, want: bool, slide_ms: u32) {
+        fn drive(&mut self, bar: &Bar, now: u64, want: bool, slide_ms: u32, in_front: bool) {
             /// The first frame moves at once instead of waiting for time to pass.
             const FIRST_MS: u64 = 8;
             const GIVE_UP_MS: u64 = 500;
@@ -1057,7 +1061,7 @@ mod os {
                         raise(bar);
                     } else {
                         arrived(w);
-                        hide_at(w, bar.home);
+                        hide_at(w, bar.home, in_front);
                     }
                     return;
                 }
@@ -1102,7 +1106,7 @@ mod os {
             self.done = (self.done + if want { part } else { -part }).clamp(0.0, 1.0);
 
             if self.done <= 0.0 && !want {
-                hide_at(w, home);
+                hide_at(w, home, in_front);
                 (s.asked, s.at, s.leaving) = (home, now, true);
                 return;
             }
@@ -1244,7 +1248,7 @@ mod os {
                 self.strips.push(strip);
                 let want = track.reveal.step(now, !full && inside(at, strip), holding, bar.visible, options);
                 let slides = options.slide_ms > 0 && has_room(bar.home, bar.edge, screen, &monitors) && desk.animations();
-                track.drive(bar, now, want, if slides { options.slide_ms } else { 0 });
+                track.drive(bar, now, want, if slides { options.slide_ms } else { 0 }, front == bar.window);
                 if want && bar.visible && regular && !on_top(bar.window) {
                     raise(bar);
                 }
@@ -1460,6 +1464,10 @@ mod os {
                 (*(lp as *mut WINDOWPOS)).flags |= SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER;
                 return 0;
             }
+            // Clicked on an empty part.
+            if msg == WM_APP + 1 {
+                windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus(w);
+            }
             // From now on it goes back to where it is now every `wp` milliseconds.
             if msg == WM_APP {
                 let r = rect_of(w).unwrap();
@@ -1473,7 +1481,15 @@ mod os {
             app_proc(w, msg, wp, lp)
         }
 
+        /// Every finished move of a stand-in, in the order they finished: when, which, where to
+        /// and whether it shows. The window notes it itself, so nothing is read halfway.
+        static MOVES: Mutex<Vec<(Instant, isize, Rect, bool)>> = Mutex::new(Vec::new());
+
         unsafe extern "system" fn app_proc(w: HWND, msg: u32, wp: usize, lp: isize) -> isize {
+            if msg == WM_WINDOWPOSCHANGED {
+                let mut all = MOVES.lock().unwrap();
+                all.push((Instant::now(), w as isize, rect_of(w).unwrap(), visible(w)));
+            }
             if msg == WM_DESTROY {
                 PostQuitMessage(0);
             }
@@ -1956,6 +1972,37 @@ mod os {
             });
         }
 
+        /// Clicked on an empty part, the bar has the keyboard. Hidden in one step it would keep it,
+        /// and what is typed next would go nowhere.
+        #[test]
+        fn a_bar_in_front_lets_go_of_the_keyboard_as_it_hides() {
+            on_private_desktop("keyboard", |all| {
+                let s = real_screen();
+                let (home, less) = (s.2 - 48, (s.0, s.1, s.2 - 48, s.3));
+                let desk = FakeDesk::new(vec![Monitor { rect: s, work: less, primary: true }]);
+                let bar = all.bar(BAR, (home, s.1, s.2, s.3));
+                let has_keyboard = || unsafe {
+                    let mut g: GUITHREADINFO = std::mem::zeroed();
+                    g.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
+                    assert!(GetGUIThreadInfo(GetWindowThreadProcessId(bar, null_mut()), &mut g) != 0);
+                    g.hwndFocus == bar
+                };
+                let (mut w, mut now) = (Watcher::default(), 1000);
+                for slide_ms in [100, 0] {
+                    let o = HideOptions { reveal_ms: 0, linger_ms: 0, slide_ms };
+                    desk.pointer.set((s.2 - 1, s.1 + 300));
+                    pass(&mut w, &desk, &mut now, 400, o);
+                    unsafe { SendMessageW(bar, WM_APP + 1, 0, 0) };
+                    desk.front.set(bar);
+                    assert!(visible(bar) && has_keyboard());
+                    desk.pointer.set((s.0 + 300, s.1 + 300));
+                    pass(&mut w, &desk, &mut now, 400, o);
+                    assert_eq!((visible(bar), rect_of(bar).unwrap().0, desk.work(0)), (false, home, s));
+                    assert!(!has_keyboard(), "sliding for {slide_ms} ms");
+                    desk.front.set(null_mut());
+                }
+            });
+        }
         /// Explorer insists on its strip, so Ace Rig waits. Windows must not go back and forth.
         #[test]
         fn windows_keep_their_size_while_explorer_holds_the_strip() {
@@ -2497,15 +2544,45 @@ mod os {
             }
         }
 
+        /// How often a notification and a bar lay over each other after a finished move, for how
+        /// long in all, and how deep at most.
+        fn overlaps_in_order(bar: HWND, note: HWND) -> (usize, Duration, i32) {
+            let all = MOVES.lock().unwrap();
+            let ours: Vec<_> = all.iter().filter(|m| m.1 == bar as isize || m.1 == note as isize).collect();
+            let (mut b, mut n) = (None, None);
+            let (mut times, mut long, mut worst) = (0, Duration::ZERO, 0);
+            for (i, m) in ours.iter().enumerate() {
+                *(if m.1 == bar as isize { &mut b } else { &mut n }) = m.3.then_some(m.2);
+                let (Some(b), Some(n)) = (b, n) else { continue };
+                let deep = (n.2.min(b.2) - n.0.max(b.0)).min(n.3.min(b.3) - n.1.max(b.1));
+                if deep > 0 {
+                    times += 1;
+                    worst = worst.max(deep);
+                    long += ours.get(i + 1).map_or(Duration::ZERO, |next| next.0 - m.0);
+                }
+            }
+            (times, long, worst)
+        }
+
         /// The real watcher and the real follower together: a notification is up while the
-        /// taskbar comes and goes.
+        /// taskbar comes and goes, sliding or at once, and with the keyboard in the bar or not.
         #[test]
         fn a_notification_moves_with_the_bar_and_back() {
             use crate::notify::{followers, Choice};
             on_private_desktop("notify-slide", |all| {
                 let s = followers::main_screen().rect;
                 let mid = ((s.0 + s.2) / 2, (s.1 + s.3) / 2);
-                for (edge, thick) in [(Edge::Right, 48), (Edge::Right, 300), (Edge::Left, 90), (Edge::Top, 48), (Edge::Bottom, 48)] {
+                let mut wrong = Vec::new();
+                for (edge, thick, slide_ms, keyboard) in [
+                    (Edge::Right, 48, 160, false),
+                    (Edge::Right, 300, 160, false),
+                    (Edge::Right, 300, 160, true),
+                    (Edge::Right, 48, 0, false),
+                    (Edge::Right, 48, 0, true),
+                    (Edge::Left, 90, 160, false),
+                    (Edge::Top, 48, 160, false),
+                    (Edge::Bottom, 48, 160, true),
+                ] {
                     let (docked, touch) = match edge {
                         Edge::Right => ((s.2 - thick, s.1, s.2, s.3), (s.2 - 1, mid.1)),
                         Edge::Left => ((s.0, s.1, s.0 + thick, s.3), (s.0, mid.1)),
@@ -2518,11 +2595,12 @@ mod os {
                         Edge::Top => (s.2 - 396, s.1, s.2, s.1 + 200),
                         _ => (s.2 - 396, s.3 - 200, s.2, s.3),
                     };
+                    let what = format!("{edge:?} {thick}, {slide_ms} ms, keyboard {keyboard}");
                     let desk = FakeDesk::new(vec![Monitor { rect: s, work: s, primary: true }]);
                     desk.pointer.set(mid);
                     let bar = all.bar(BAR, docked);
                     let note = all.window(APP, WS_POPUP, own, SW_HIDE, true);
-                    let o = HideOptions { reveal_ms: 0, linger_ms: 0, slide_ms: 160 };
+                    let o = HideOptions { reveal_ms: 0, linger_ms: 0, slide_ms };
                     let (mut w, begun) = (Watcher::default(), Instant::now());
                     let mut run = |ms: u64| {
                         let until = Instant::now() + Duration::from_millis(ms);
@@ -2532,56 +2610,41 @@ mod os {
                         }
                     };
                     run(400);
-                    assert!(!visible(bar), "{edge:?}");
+                    assert!(!visible(bar), "{what}");
                     let sight = followers::Shadow { popups: vec![note as isize], bars: Box::new(|| super::bars_now(&ReadOnly)), game: Arc::default() };
                     followers::followed(all, sight, Choice::default(), |_| {
                         unsafe { ShowWindow(note, SW_SHOWNA) };
                         run(150);
                         let resting = rect_of(note).unwrap();
                         assert_ne!(resting, own);
-                        // Looks as often as it can while the bar goes in and out.
-                        let end = Arc::new(AtomicBool::new(false));
-                        let (stop, pair) = (end.clone(), (bar as isize, note as isize));
-                        let looker = std::thread::spawn(move || {
-                            let _px = RealPixels::new();
-                            let (mut looks, mut over, mut worst) = (0u64, 0u64, 0);
-                            while !stop.load(Ordering::SeqCst) {
-                                let (b, n) = (pair.0 as HWND, pair.1 as HWND);
-                                let (was, at, now) = (rect_of(b).unwrap(), rect_of(n).unwrap(), rect_of(b).unwrap());
-                                if was != now || !visible(b) {
-                                    continue;
-                                }
-                                looks += 1;
-                                let deep = (at.2.min(now.2) - at.0.max(now.0)).min(at.3.min(now.3) - at.1.max(now.1));
-                                if deep > 0 {
-                                    over += 1;
-                                    worst = worst.max(deep);
-                                }
-                            }
-                            (looks, over, worst)
-                        });
                         for _ in 0..4 {
                             desk.pointer.set(touch);
                             run(350);
-                            assert_eq!(rect_of(bar), Some(docked));
+                            assert_eq!((rect_of(bar), visible(bar)), (Some(docked), true), "{what}");
                             let beside = rect_of(note).unwrap();
-                            assert_eq!(overlap(beside, docked), 0);
-                            assert_eq!((beside.0 - resting.0).abs() + (beside.1 - resting.1).abs(), thick, "{edge:?}");
+                            assert_eq!(overlap(beside, docked), 0, "{what}");
+                            assert_eq!((beside.0 - resting.0).abs() + (beside.1 - resting.1).abs(), thick, "{what}");
+                            if keyboard {
+                                unsafe { SendMessageW(bar, WM_APP + 1, 0, 0) };
+                                desk.front.set(bar);
+                            }
                             desk.pointer.set(mid);
                             run(350);
-                            assert!(!visible(bar));
-                            assert_eq!(rect_of(note), Some(resting), "{edge:?}: back where it was");
+                            desk.front.set(null_mut());
+                            assert!(!visible(bar), "{what}");
+                            assert_eq!(rect_of(note), Some(resting), "{what}: back where it was");
                         }
-                        end.store(true, Ordering::SeqCst);
-                        let (looks, over, worst) = looker.join().unwrap();
-                        println!("{edge:?} {thick}: over the bar in {over} of {looks} looks, at most {worst} px");
-                        assert!(over * 200 <= looks, "{edge:?}: over the bar in {over} of {looks} looks, {worst} px");
                     });
+                    let (times, long, worst) = overlaps_in_order(bar, note);
+                    println!("{what}: over the bar after {times} moves, {long:?} in all, at most {worst} px");
+                    if times > 0 {
+                        wrong.push(what);
+                    }
                     [bar, note].into_iter().for_each(|w| all.close(w));
                 }
+                assert!(wrong.is_empty(), "over the bar: {wrong:?}");
             });
         }
-
         /// Looks only.
         #[test]
         fn reads_the_real_taskbars() {
