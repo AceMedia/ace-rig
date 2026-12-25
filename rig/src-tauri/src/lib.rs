@@ -92,6 +92,8 @@ pub struct Settings {
     hover_open: bool,
     /// The tray menu takes the taskbar's colour.
     match_taskbar: bool,
+    /// The controls click when they are pressed.
+    click_sounds: bool,
     /// The animated background behind the window's pages: a scene name, or "none".
     backdrop: String,
     /// The live wallpaper behind the desktop icons.
@@ -120,6 +122,7 @@ impl Default for Settings {
             rules_imported: false,
             hover_open: true,
             match_taskbar: true,
+            click_sounds: true,
             backdrop: "none".into(),
             wallpaper: wallpaper::Wallpaper::default(),
             taskbar: bar::Bar::default(),
@@ -1752,7 +1755,7 @@ mod tests {
     #[test]
     fn settings_from_before_the_redesign_still_load() {
         let s: Settings = serde_json::from_str(r#"{"theme":"dark","glitch":false,"run_hooks":false,"confirm_shutdown":false,"rules":[{"process":"vodka","action":"live","profile":"Gaming","enabled":true}],"presets":[{"name":"Gaming","memory_gb":8,"processors":4}]}"#).unwrap();
-        assert!(!s.glitch && !s.run_hooks && !s.confirm_shutdown && s.hover_open);
+        assert!(!s.glitch && !s.run_hooks && !s.confirm_shutdown && s.hover_open && s.click_sounds);
         assert_eq!((s.rules[0].action.as_str(), s.presets[0].memory_gb), ("live", 8));
     }
 

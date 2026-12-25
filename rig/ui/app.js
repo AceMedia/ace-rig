@@ -438,6 +438,7 @@ const pages = {
       el('h2', { class: 'group' }, 'Behaviour'),
       el('div', { class: 'card' },
         sw('close_to_tray', 'Close button keeps Ace Rig in the tray', 'Off: the close button quits Ace Rig.'),
+        sw('click_sounds', 'Click sounds', 'A soft click when you press a key in any Ace Rig window. Only your own presses make it.'),
         sw('hover_open', 'Open the tray menu on hover', 'Resting the pointer on a tray icon opens the menu. Off: it opens on a click only.'),
         sw('match_taskbar', 'Tray menu matches the taskbar', 'The tray menu takes the taskbar\'s colour. Off: it uses the Ace Rig theme.')),
       ...(hasWsl(snap) ? [
