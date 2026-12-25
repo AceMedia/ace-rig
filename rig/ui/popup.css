@@ -1,0 +1,151 @@
+/* The layout of the tray panel. Loaded after app.css, and only there.
+   One left and right edge for everything: --side. Tabs, charts, lines and the footer run from
+   one side of the panel to the other. */
+body.popup { --side: 12px; --label: 86px; }
+.pop { padding: 0; gap: 0; overflow: hidden; }
+.pop > header { padding: 7px var(--side) 5px; }
+.pop .wordmark { height: 24px; }
+.pop > header .muted { font-size: 12.5px; }
+
+/* ----- tabs ----- */
+.pop > .pop-tabs { gap: 0; }
+.pop-tabs button { padding: 5px 0 6px; }
+
+/* ----- the open tab ----- */
+.pop > .pop-body { padding: 9px var(--side) 0; min-height: 0; scrollbar-gutter: auto; }
+.pop-limits { padding: 0; gap: 7px; }
+.pop-quick.pop-body { gap: 9px; display: flex; flex-direction: column; }
+.pop-quick > * { flex: none; }
+.pop-quick .quick-part { gap: 4px; }
+.pop .bar-why, .pop .live-note { font-size: 12.5px; line-height: 1.3; }
+.pop .live-note { margin: 0; min-height: 0; }
+
+/* A label, its control, and perhaps a value, on one row. */
+.slim-row, .pop-bar .bar-hide { display: grid; grid-template-columns: var(--label) minmax(0, 1fr); align-items: center; gap: 0 8px; min-height: 28px; font-size: 13px; font-weight: 600; }
+.slim-row:has(> b) { grid-template-columns: var(--label) minmax(0, 1fr) auto; }
+.slim-row > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.slim-row > b { min-width: 38px; text-align: right; font-variant-numeric: tabular-nums; }
+.slim-row:has(:focus-visible) > span:first-child { color: var(--accent-text); text-decoration: underline; text-underline-offset: 3px; }
+.pop-bar .bar-hide { grid-template-columns: 1fr auto; }
+.pop-wsl .slim-row > b { min-width: 70px; }
+
+/* ----- slim controls: the kit's own sizes, set smaller ----- */
+body.popup .pop .ace-cassette { --ace-control-scale: .5; --ace-cassette-depth: 0 !important; --cassette-shell-top: 3px; --cassette-shell-rad: 6px; }
+.pop .pop-limits .ace-cassette, .pop .pop-limits .bar-row .ace-cassette, .pop .pop-limits .quick-part .ace-cassette { margin: 0; }
+body.popup .pop .ace-cassette > .cassette-aperture > .btn { --u: 1px; --d: 3px; --arc-face-h: 25px; --arc-shift: 4px; box-sizing: border-box; height: 25px; min-height: 25px; min-block-size: 25px; margin: 0; padding: 0 4px; font-size: 12.5px; }
+/* On a panel in the accent colour every key has that colour, so the pressed one moves away from it, and from its text. */
+body.popup.is-accent .pop .btn[aria-pressed="true"]::before { filter: brightness(.45); }
+body.popup.is-accent.is-light .pop .btn[aria-pressed="true"]::before { filter: saturate(.55) brightness(1.5); }
+body.popup .pop .ace-control-well { font-size: 6.6px; }
+body.popup .pop .ace-control-well select { font-size: 12.5px; height: 24px; min-block-size: 24px !important; padding: 0 22px 2px 9px !important; }
+body.popup .pop .ace-range-well { font-size: 7.6px; width: 100%; }
+body.popup .pop .ace-range { min-block-size: 24px; }
+body.popup .pop .ace-toggle-well { font-size: 9px; }
+.mode-line .ace-control-well { flex: none; }
+
+/* ----- power, modes, WSL ----- */
+.pop .settings-link { padding: 2px 9px; min-height: 20px; align-items: center; font-size: 12.5px; }
+.pop .mode-says { align-items: center; gap: 8px; min-height: 24px; }
+.pop .mode-open, .pop .ask { border-left: 0; padding: 7px 9px; margin-inline: -2px; background: color-mix(in srgb, var(--ink) 7%, transparent); box-shadow: inset 2px 0 0 var(--accent); }
+.pop .mode-open { gap: 6px; --label: 104px; }
+.pop .mode-edit { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 5px 12px; }
+.pop .mode-edit .mode-line { font-size: 12.5px; gap: 6px; min-height: 26px; }
+.pop .mode-edit .mode-line:has(select) { grid-column: 1 / -1; display: grid; grid-template-columns: var(--label) minmax(0, 1fr); gap: 8px; }
+/* The long one of the three switches has a row to itself. */
+.pop .mode-edit .mode-line:has(input):nth-of-type(4) { grid-column: 1 / -1; }
+.pop .mode-edit > p { grid-column: 1 / -1; margin: 0; font-size: 12px; line-height: 1.3; }
+.pop .ask b { font-size: 13.5px; }
+.pop .mode-notes { margin: 0; }
+
+/* ----- brightness ----- */
+.fold-row { display: flex; align-items: center; gap: 6px; }
+.fold-row > .slim-row { flex: 1; min-width: 0; }
+.fold { all: unset; box-sizing: border-box; flex: none; width: 24px; height: 24px; display: grid; place-items: center; cursor: pointer; background: var(--bg-3); border: 1px solid var(--hairline); }
+.fold::before { content: ""; width: 6px; height: 6px; margin-top: -3px; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.fold[aria-expanded="true"]::before { margin-top: 3px; transform: rotate(225deg); }
+.fold[disabled] { opacity: .45; cursor: default; }
+.fold:hover:not([disabled]), .fold:focus-visible { box-shadow: inset 0 -2px 0 var(--accent); color: var(--accent-text); }
+/* The contrast slider ends where the one above it does. */
+.quick-part.screens > .slim-row { margin-right: 30px; }
+.screen-one { padding-left: 9px; box-shadow: inset 2px 0 0 var(--hairline); --label: 77px; }
+.screen-name { font-size: 12.5px; font-weight: 600; color: var(--muted); }
+
+/* ----- what is left of the Quick tab ----- */
+.pop-quick > .live-room { flex: 1 1 0; min-height: 0; container-type: size; margin-inline: calc(-1 * var(--side)); }
+.live-tiles { height: 100%; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 1px; background: var(--hairline); border-top: 1px solid var(--hairline); box-sizing: border-box; }
+.live-tile { all: unset; cursor: pointer; display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--panel-solid, var(--below)); }
+.live-tile > span, .live-tile > b { padding-inline: 7px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.live-tile:first-child > :is(span, b) { padding-left: var(--side); }
+.live-tile > span { padding-top: 4px; font-size: 11.5px; color: var(--muted); }
+.live-tile > b { font-size: 13px; font-variant-numeric: tabular-nums; }
+.pop .live-tile canvas { flex: 1 1 0; height: 0; min-height: 0; margin-top: 3px; border: 0; background: transparent; }
+.live-tile:hover, .live-tile:focus-visible { box-shadow: inset 0 2px 0 var(--accent); }
+.live-tile:focus-visible > span { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
+/* Two by two once there is the height for it, so that the charts are wide enough to read. */
+@container (min-height: 170px) {
+  .live-tiles { grid-auto-flow: row; grid-template-columns: 1fr 1fr; grid-auto-rows: minmax(0, 1fr); }
+  .live-tile { position: relative; }
+  .live-tile > b { position: absolute; top: 3px; right: 0; }
+  .live-tile:nth-child(odd) > span { padding-left: var(--side); }
+  .live-tile:nth-child(even) > b, .live-tile:last-child:nth-child(odd) > b { padding-right: var(--side); }
+  .live-tile:last-child:nth-child(odd) { grid-column: 1 / -1; }
+}
+@container (max-height: 63px) { .live-tiles { display: none; } }
+
+/* ----- charts, from edge to edge ----- */
+.pop > .pop-charts.pop-body { padding: 0; gap: 0; }
+.chart { flex: 1 1 0; min-height: 62px; display: flex; flex-direction: column; }
+.pop .chart-head { display: flex; align-items: baseline; gap: 7px; margin: 0; padding: 6px var(--side) 4px; font-size: 13px; }
+.pop .chart-head > span:first-child { font-weight: 600; }
+.pop .chart-head b { font-size: 15px; font-variant-numeric: tabular-nums; color: var(--accent-text); }
+.pop .chart-head small { margin-left: auto; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pop .chart canvas { flex: 1 1 0; height: 0; min-height: 34px; border: solid var(--hairline); border-width: 1px 0; }
+.w-part { margin-left: 9px; }
+.w-part::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 4px; background: var(--accent); }
+.chart.is-disk { flex: none; min-height: 0; padding-bottom: 10px; }
+.disk-bar { position: relative; height: 8px; margin-inline: var(--side); background: var(--below); box-shadow: 0 0 0 1px var(--hairline); }
+.disk-bar i { position: absolute; inset: 0 auto 0 0; background: var(--muted); }
+.disk-bar i.w { background: var(--accent); }
+
+/* ----- WSL ----- */
+.pop-wsl.pop-body { display: flex; flex-direction: column; gap: 9px; }
+.pop-wsl > * { flex: none; }
+.pop-wsl > .chart { flex: 1 1 0; margin-inline: calc(-1 * var(--side)); }
+.pop-wsl > .chart + .chart { margin-top: -9px; }
+.distro-rows { margin: -9px calc(-1 * var(--side)) 0; margin-top: auto; }
+.pop-wsl > .chart + .distro-rows { margin-top: -9px; }
+.distro-row { all: unset; box-sizing: border-box; width: 100%; display: flex; justify-content: space-between; align-items: center; min-height: 26px; padding: 0 var(--side); font-size: 13px; font-weight: 600; cursor: pointer; }
+.distro-row + .distro-row { border-top: 1px solid var(--hairline); }
+.distro-row small { font-weight: 400; font-size: 12px; }
+
+/* ----- switches ----- */
+.pop > .pop-switches.pop-body { padding-top: 4px; gap: 0; }
+.pop-switches .switch-group + .switch-group { margin-top: 5px; }
+.pop-switches h2.group { margin: 5px 0 3px; font-family: inherit; font-size: 12px; letter-spacing: 0; text-transform: none; font-weight: 600; color: var(--muted); }
+.pop-switches .field { padding: 0; min-height: 28px; }
+.pop-switches .field .name { font-size: 13px; }
+.pop-switches .settings-links { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; padding: 4px 0 2px; }
+.pop-switches .settings-link { box-sizing: border-box; min-height: 25px; justify-content: center; text-align: center; font-size: 12.5px; padding: 0 6px; }
+.pop-switches .settings-link:last-child:nth-child(odd) { grid-column: 1 / -1; }
+
+/* ----- the footer ----- */
+.pop-foot { flex: none; display: flex; border-top: 1px solid var(--hairline); margin-top: auto; }
+.pop-foot button { all: unset; box-sizing: border-box; flex: 1 1 auto; min-height: 30px; padding: 0 6px; text-align: center; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.pop-foot button:hover, .distro-row:hover { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.pop-foot button:active, .distro-row:active { background: color-mix(in srgb, var(--accent) 30%, transparent); }
+.pop-foot button:focus-visible, .distro-row:focus-visible { background: color-mix(in srgb, var(--accent) 16%, transparent); text-decoration: underline; text-underline-offset: 3px; }
+
+/* ----- the taskbar's menu, one chart, and the game's question ----- */
+.pop > .pop-bar { padding: 7px var(--side) 10px; gap: 7px; min-height: 0; overflow-y: auto; }
+.pop > header:has(+ .pop-bar) { border-bottom: 1px solid var(--hairline); }
+.pop > header.is-detail { padding-top: 10px; }
+.pop > header.is-detail ~ :is(div) { padding-inline: var(--side); }
+.pop > #p-chart { flex: 1 1 0; height: 0; min-height: 60px; margin-top: 6px; border-width: 1px 0; }
+.pop > header.is-detail ~ .legend { padding-block: 7px; }
+.pop > header.is-detail ~ .foot { margin-top: 10px; padding-bottom: 8px; }
+.pop > .foot .ace-cassette, .pop > .foot .cassette-aperture { width: 100%; }
+.pop > .foot .cassette-aperture { display: flex; }
+.pop > .foot .btn { flex: 1 1 0; }
+.pop > .game-msg { padding: 6px var(--side) 0; }
+.pop:has(> .game-msg) { overflow-y: auto; }
+.pop > .menu button { padding-inline: var(--side); }
