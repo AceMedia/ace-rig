@@ -5,7 +5,7 @@
 //! they change. At rest nothing runs here at all. The blur behind glass is Windows' own host
 //! backdrop, cut to a rounded shape of any radius.
 
-use super::pixels::{halo, Pixels};
+use super::pixels::{cassette, grain, halo, Pixels};
 use super::scene::{Node, Plate, What};
 use crate::colour::{Colour, Fill};
 use std::collections::HashMap;
@@ -105,6 +105,11 @@ impl Painter {
         Ok(())
     }
 
+    /// Lets go of the pictures nobody wants any more.
+    pub fn keep_pictures(&mut self, wanted: impl Fn(&str) -> bool) {
+        self.pictures.retain(|name, _| wanted(name));
+    }
+
     pub fn set_picture(&mut self, name: &str, p: Pixels) {
         if self.pictures.get(name).is_some_and(|old| **old == p) {
             return;
@@ -170,6 +175,19 @@ impl Painter {
         })
     }
 
+    /// A tile laid side by side over a whole surface.
+    fn tiled(&self, tile: &Pixels, width: u32, height: u32) -> Result<CompositionDrawingSurface> {
+        self.surface(width, height, |context| unsafe {
+            let about = D2D1_BITMAP_PROPERTIES1 { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0, dpiY: 96.0, ..Default::default() };
+            let bitmap = context.CreateBitmap(D2D_SIZE_U { width: tile.width, height: tile.height }, Some(tile.data.as_ptr().cast()), tile.width * 4, &about)?;
+            let how = D2D1_BITMAP_BRUSH_PROPERTIES1 { extendModeX: D2D1_EXTEND_MODE_WRAP, extendModeY: D2D1_EXTEND_MODE_WRAP, interpolationMode: D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR };
+            let brush = context.CreateBitmapBrush(&bitmap, Some(&how), None)?;
+            let target: ID2D1RenderTarget = context.cast()?;
+            target.FillRectangle(&D2D_RECT_F { left: 0.0, top: 0.0, right: width as f32, bottom: height as f32 }, &brush);
+            Ok(())
+        })
+    }
+
     fn words(&mut self, lines: &[String], size: f32, ink: [u8; 3], width: u32, height: u32) -> Result<CompositionDrawingSurface> {
         let whole: Vec<u16> = lines.join("\n").encode_utf16().collect();
         let format = self.format(size)?;
@@ -226,10 +244,13 @@ impl Painter {
         let root = self.compositor.CreateContainerVisual()?;
         let all = root.Children()?;
         let mut soft = Vec::new();
+        let frame = p.cassette.map(cassette);
+        // Its steps are about as round as this.
+        let radius = p.cassette.map_or(p.radius, |unit| unit as f32 * 3.0);
         // The shadow lies a quarter of its size lower; the glow is even all round.
         for (size, fill, drop) in [(p.shadow, &p.shadow_colour, 0.25), (p.glow, &p.glow_colour, 0.0)] {
             if size > 0.0 {
-                let (v, out) = self.soft(size, p.radius, fill.at(0, 0, (1, 1)))?;
+                let (v, out) = self.soft(size, radius, fill.at(0, 0, (1, 1)))?;
                 all.InsertAtTop(&v)?;
                 soft.push((v, out, size * drop));
             }
@@ -244,11 +265,32 @@ impl Painter {
         }
         let back = self.sprite(&self.brush(&p.back, Vector2::default())?, Vector2::default())?;
         layers.push(back.clone());
+        // Not there yet: the background alone, and the plate is made anew when its picture comes.
+        if let Some(own) = p.picture.as_ref().and_then(|name| self.pictures.get(name)) {
+            let brush = self.compositor.CreateSurfaceBrushWithSurface(&self.picture(own)?)?;
+            brush.SetStretch(CompositionStretch::UniformToFill)?;
+            layers.push(self.sprite(&brush, Vector2::default())?);
+        }
+        let noise = if p.noise > 0 { Some((self.compositor.CreateSpriteVisual()?, (0, 0))) } else { None };
+        layers.extend(noise.iter().map(|n| n.0.clone()));
         for v in &layers {
             body.Children()?.InsertAtTop(v)?;
         }
         all.InsertAtTop(&body)?;
-        let border = if p.border > 0.0 {
+        let housing = match &frame {
+            Some(f) => {
+                let nine = self.compositor.CreateNineGridBrush()?;
+                let i = f.inset as f32;
+                nine.SetInsetsWithValues(i, i, i, i)?;
+                nine.SetIsCenterHollow(true)?;
+                nine.SetSource(&self.compositor.CreateSurfaceBrushWithSurface(&self.picture(&f.pixels)?)?)?;
+                let v = self.sprite(&nine, Vector2::default())?;
+                all.InsertAtTop(&v)?;
+                Some((v, f.under as f32))
+            }
+            None => None,
+        };
+        let border = if p.border > 0.0 && housing.is_none() {
             let line = self.compositor.CreateRoundedRectangleGeometry()?;
             let sprite = self.compositor.CreateSpriteShapeWithGeometry(&line)?;
             sprite.SetStrokeThickness(p.border)?;
@@ -259,7 +301,7 @@ impl Painter {
         } else {
             None
         };
-        Ok(PlateView { root, body, shape, layers, back, soft, border, size: Vector2::default() })
+        Ok(PlateView { root, body, shape, layers, back, noise, housing, soft, border, size: Vector2::default() })
     }
 }
 
@@ -278,6 +320,10 @@ struct PlateView {
     shape: CompositionRoundedRectangleGeometry,
     layers: Vec<SpriteVisual>,
     back: SpriteVisual,
+    /// The grain, and how large it was drawn.
+    noise: Option<(SpriteVisual, (u32, u32))>,
+    /// The cassette's frame, and how far in the background begins under it.
+    housing: Option<(SpriteVisual, f32)>,
     /// With how far each reaches out and how much lower it lies.
     soft: Vec<(SpriteVisual, f32, f32)>,
     border: Option<(ShapeVisual, CompositionRoundedRectangleGeometry, CompositionSpriteShape)>,
@@ -290,15 +336,36 @@ impl PlateView {
             return Ok(());
         }
         self.size = size;
-        let radius = p.radius.min(size.X / 2.0).min(size.Y / 2.0);
-        self.body.SetSize(size)?;
-        self.shape.SetSize(size)?;
-        self.shape.SetCornerRadius(Vector2 { X: radius, Y: radius })?;
-        for v in &self.layers {
+        let radius = if self.housing.is_some() { 0.0 } else { p.radius.min(size.X / 2.0).min(size.Y / 2.0) };
+        let under = self.housing.as_ref().map_or(0.0, |h| h.1.min(size.X / 2.0).min(size.Y / 2.0));
+        let within = Vector2 { X: size.X - under * 2.0, Y: size.Y - under * 2.0 };
+        if let Some((v, _)) = &self.housing {
             v.SetSize(size)?;
         }
+        self.body.SetOffset(Vector3 { X: under, Y: under, Z: 0.0 })?;
+        self.body.SetSize(within)?;
+        self.shape.SetSize(within)?;
+        self.shape.SetCornerRadius(Vector2 { X: radius, Y: radius })?;
+        for v in &self.layers {
+            v.SetSize(within)?;
+        }
+        if let Some((v, drawn)) = &mut self.noise {
+            // Grain is never stretched. It is drawn larger than needed, so a group that grows
+            // under the pointer does not draw it anew in every frame.
+            const STEP: u32 = 256;
+            let need = |len: f32, had: u32| (len.ceil().max(1.0) as u32).div_ceil(STEP).max(had / STEP) * STEP;
+            let now = (need(within.X, drawn.0), need(within.Y, drawn.1));
+            if now != *drawn {
+                let brush = painter.compositor.CreateSurfaceBrushWithSurface(&painter.tiled(&grain(p.noise), now.0, now.1)?)?;
+                brush.SetStretch(CompositionStretch::None)?;
+                brush.SetHorizontalAlignmentRatio(0.0)?;
+                brush.SetVerticalAlignmentRatio(0.0)?;
+                v.SetBrush(&brush)?;
+                *drawn = now;
+            }
+        }
         if matches!(p.back, Fill::Gradient { .. }) {
-            self.back.SetBrush(&painter.brush(&p.back, size)?)?;
+            self.back.SetBrush(&painter.brush(&p.back, within)?)?;
         }
         for (v, out, lower) in &self.soft {
             v.SetSize(Vector2 { X: size.X + out * 2.0, Y: size.Y + out * 2.0 })?;
@@ -365,6 +432,7 @@ impl Canvas {
             let whole = (size.0.round().max(1.0) as u32, size.1.round().max(1.0) as u32);
             let version = match &n.what {
                 What::Picture(p) => painter.versions.get(p).copied().unwrap_or(0),
+                What::Plate(p) => p.picture.as_ref().and_then(|name| painter.versions.get(name)).copied().unwrap_or(0),
                 _ => 0,
             };
             let drawn = if matches!(n.what, What::Text { .. }) { whole } else { (0, 0) };

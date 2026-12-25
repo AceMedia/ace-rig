@@ -14,7 +14,7 @@ use super::live::Pulse;
 use super::model::{Dock, Pin, Show};
 use super::paint::{Canvas, Painter};
 use super::pieces::{self, Facts, Target, Tray};
-use super::pixels::Pixels;
+use super::pixels::{Pixels, WIDEST};
 use super::preview::{tile_at, Preview};
 use super::scene::{self, beside, item, plate, Cell, Face, Node, Plate, What};
 use super::shell::{self, wide, Shell};
@@ -74,6 +74,8 @@ struct Found {
     front: isize,
     screens: Vec<(Rect, bool, f32)>,
     pictures: Vec<(String, Pixels)>,
+    /// The colour of Windows' wallpaper, while a look wants it.
+    wallpaper: Option<[u8; 3]>,
 }
 
 #[derive(Default)]
@@ -276,6 +278,7 @@ fn worker(shared: &Shared, orders: Orders, jobs: mpsc::Receiver<Job>, ask: &Asks
     let (mut shell, mut order) = (Shell::default(), Vec::new());
     let mut sent: HashMap<String, (String, u32)> = HashMap::new();
     let mut names: HashMap<String, String> = HashMap::new();
+    let mut wall = shell::Wall::default();
     let beat = || shared.work_beat.store(now_ms(), Ordering::SeqCst);
     while !shared.stop.load(Ordering::SeqCst) {
         beat();
@@ -312,14 +315,28 @@ fn worker(shared: &Shared, orders: Orders, jobs: mpsc::Receiver<Job>, ask: &Asks
             sent.insert(pieces::START_PICTURE.into(), (String::new(), side));
             pictures.push((pieces::START_PICTURE.into(), pieces::start_mark(side)));
         }
+        // Behind strips and groups. One that is no longer used is asked for anew if it comes back.
+        let backs: Vec<&String> = dock.skins().map(|s| &s.picture).filter(|p| !p.is_empty()).collect();
+        sent.retain(|key, _| !key.starts_with(scene::BACK_PICTURES) || backs.iter().any(|b| scene::back_picture(b) == *key));
+        for path in backs {
+            let key = scene::back_picture(path);
+            if sent.insert(key.clone(), (String::new(), WIDEST)).is_none() {
+                pictures.extend(shell::photo(path, WIDEST).map(|p| (key, p)));
+                beat();
+            }
+        }
+        if dock.skins().any(|s| s.uses("wallpaper")) {
+            wall.look(now_ms());
+        }
         let tray: Vec<Tray> = locked(&shared.tray).iter().map(|t| Tray { id: t.id.clone(), name: t.tooltip.clone(), hidden: t.place == dock_tray::Place::Hidden }).collect();
         let facts = Facts { apps: all, tray, clock: shell::clock(true) };
         let changed = {
             let mut f = locked(&shared.found);
-            let changed = *f.facts != facts || f.windows != windows || f.front != front || f.screens != screens || !pictures.is_empty();
+            let changed = *f.facts != facts || f.windows != windows || f.front != front || f.screens != screens || f.wallpaper != wall.colour || !pictures.is_empty();
             if changed {
                 f.facts = Arc::new(facts);
                 (f.windows, f.front, f.screens) = (windows.clone(), front, screens);
+                f.wallpaper = wall.colour;
                 f.pictures.append(&mut pictures);
             }
             changed
@@ -688,6 +705,7 @@ struct Desk<'a> {
     animate: bool,
     mirrored: bool,
     accent: [u8; 3],
+    wallpaper: Option<[u8; 3]>,
     work: &'a Sender<Job>,
     tray: &'a Sender<TrayJob>,
     shared: &'a Shared,
@@ -746,6 +764,7 @@ fn run(shared: &Shared, work: &Sender<Job>, tray: &Sender<TrayJob>, up: &Sender<
         animate: true,
         mirrored: false,
         accent: [0, 0x78, 0xd4],
+        wallpaper: None,
         work,
         tray,
         shared,
@@ -880,12 +899,12 @@ impl Desk<'_> {
         if let Some(o) = orders {
             self.orders = o;
         }
-        let (pictures, facts, screens, front) = {
+        let (pictures, facts, screens, front, wallpaper) = {
             let mut f = locked(&shared.found);
             if !Arc::ptr_eq(&f.facts, &self.facts) {
                 self.windows = f.windows.clone();
             }
-            (std::mem::take(&mut f.pictures), f.facts.clone(), f.screens.clone(), f.front)
+            (std::mem::take(&mut f.pictures), f.facts.clone(), f.screens.clone(), f.front, f.wallpaper)
         };
         for (name, p) in pictures {
             self.painter.set_picture(&name, p);
@@ -902,7 +921,8 @@ impl Desk<'_> {
         if moved {
             self.screens = screens;
         }
-        if rebuild || moved {
+        let tinted = std::mem::replace(&mut self.wallpaper, wallpaper) != wallpaper;
+        if rebuild || moved || tinted {
             self.build()?;
         } else if new {
             self.refill();
@@ -920,6 +940,8 @@ impl Desk<'_> {
         self.mirrored = shell::right_to_left();
         self.accent = crate::windows_tools::accent();
         let failed = |e: windows::core::Error| e.to_string();
+        let dock = &self.orders.dock;
+        self.painter.keep_pictures(|name| !name.starts_with(scene::BACK_PICTURES) || dock.on && dock.skins().any(|s| scene::back_picture(&s.picture) == name));
         if !self.orders.dock.on {
             self.report();
             return Ok(());
@@ -943,8 +965,12 @@ impl Desk<'_> {
                     groups: Vec::new(),
                 };
                 let halo = model.groups.iter().map(|g| &g.skin).chain([&model.skin]).map(|s| s.halo()).max().unwrap_or(0) as f32 * scale;
-                let accent = self.accent;
-                let look_up = |w: &str| (w == "accent").then_some(accent);
+                let (accent, wallpaper) = (self.accent, self.wallpaper);
+                let look_up = |w: &str| match w {
+                    "accent" => Some(accent),
+                    "wallpaper" => wallpaper,
+                    _ => None,
+                };
                 let back = plate(&model.skin, *scale, &look_up);
                 let title = if model.name.is_empty() { "Dock" } else { &model.name };
                 let paint = Own::new(&self.shared.windows, window(PAINT_CLASS, title, WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT)?);
@@ -1962,6 +1988,46 @@ pub(super) mod tests {
                     }
                 }
             }
+            run.stop();
+        });
+    }
+
+    #[test]
+    fn a_picture_grain_and_the_cassette_are_drawn() {
+        with_dock("dock-looks", |all| {
+            // Not a file: what the worker would find in one is put in its place below.
+            const PATH: &str = r"C:\no such folder\blue.png";
+            let mut dock = side(Show::Always, Show::Always);
+            let plain = Skin { back: Paint::Own(Fill::Plain(Colour([0, 200, 0, 255]))), ..Skin::none() };
+            dock.strips[0].groups.truncate(1);
+            dock.strips[0].groups[0].skin = Skin { picture: PATH.into(), noise: 60, cassette: true, radius: 40, ..plain.clone() };
+            let run = Run::start(all, dock.clone());
+            soon("it stands", || shown(PAINT_CLASS).len() == 1);
+            // Counted by what a pixel mostly is.
+            let count = || {
+                let (w, r) = shown(PAINT_CLASS)[0];
+                let d = picture_of(w, r).unwrap();
+                let of = |is: &dyn Fn(u8, u8, u8) -> bool| d.chunks_exact(4).filter(|p| is(p[0], p[1], p[2])).count();
+                (of(&|b, g, r| b > 120 && g < 90 && r < 90), of(&|b, g, r| g > 120 && b < 90 && r < 90), of(&|b, g, r| (150..170).contains(&b) && (150..170).contains(&g) && (150..170).contains(&r)))
+            };
+            soon("the background is there, with its frame", || {
+                let (blue, green, line) = count();
+                green > 1000 && line > 200 && blue < green
+            });
+            let host = run.host.as_ref().unwrap();
+            locked(&host.shared.found).pictures.push((scene::back_picture(PATH), Pixels { width: 2, height: 2, data: [220, 0, 0, 255].repeat(4) }));
+            host.shared.wake();
+            soon("the picture covers it", || {
+                let (blue, green, line) = count();
+                blue > 1000 && green < 50 && line > 200
+            });
+            dock.strips[0].groups[0].skin = plain;
+            host.give(Orders { dock, times: TIMES });
+            soon("all of it goes again", || {
+                let (_, green, line) = count();
+                green > 1000 && line < 50
+            });
+            assert!(!run.ended.load(Ordering::SeqCst));
             run.stop();
         });
     }

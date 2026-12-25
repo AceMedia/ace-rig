@@ -15,7 +15,11 @@ const DockLook = (() => {
     if (s.shadow && !clear(s.shadow_colour)) shadows.push(`0 ${px(s.shadow / 4)} ${px(s.shadow)} ${first(s.shadow_colour)}`);
     if (s.glow && !clear(s.glow_colour)) shadows.push(`0 0 ${px(s.glow)} ${first(s.glow_colour)}`);
     if (s.border && !clear(s.border_colour)) shadows.unshift(`inset 0 0 0 ${Math.max(1, s.border * by).toFixed(2)}px ${first(s.border_colour)}`);
-    return { background: css(s.back), 'border-radius': px(s.radius), ...(shadows.length ? { 'box-shadow': shadows.join(', ') } : {}), ...(s.glass ? { 'backdrop-filter': 'blur(6px)' } : {}) };
+    // Which picture it is cannot be shown here, only that there is one, and grain likewise.
+    const over = [...(s.noise ? [`repeating-conic-gradient(rgb(255 255 255 / ${(s.noise / 400).toFixed(2)}) 0 25%, rgb(0 0 0 / ${(s.noise / 400).toFixed(2)}) 0 50%) 0 0 / 3px 3px`] : []), ...(s.picture ? ['repeating-linear-gradient(135deg, rgb(255 255 255 / 22%) 0 6px, rgb(0 0 0 / 22%) 6px 12px)'] : [])];
+    const background = [...over, over.length && !s.back.stops ? `linear-gradient(${css(s.back)}, ${css(s.back)})` : css(s.back)].join(', ');
+    if (s.cassette) return { background, 'border-radius': '3px', 'box-shadow': ['inset 0 0 0 1px #9c9ea2', 'inset 0 0 0 3px #08080a', ...shadows.filter((x) => !x.startsWith('inset'))].join(', ') };
+    return { background, 'border-radius': px(s.radius), ...(shadows.length ? { 'box-shadow': shadows.join(', ') } : {}), ...(s.glass ? { 'backdrop-filter': 'blur(6px)' } : {}) };
   }
   // How large an icon is with the pointer `away` from its middle.
   const grown = (away, reach, grow) => (Math.abs(away) >= reach ? 1 : 1 + (grow - 1) * (1 + Math.cos(Math.PI * away / reach)) / 2);
@@ -148,15 +152,32 @@ const dockPage = (() => {
       oninput: (v) => { s[prop] = v; preview(); }, onchange: (v) => { s[prop] = v; changed(true); },
     }));
   }
+  // A file is only known by its path, so Windows' own dialog asks for it and not the page's.
+  async function choosePicture(set) {
+    try { const path = await invoke('dock_choose_picture'); if (path) set(path); } catch (e) { toast(e?.message ?? e, true); }
+  }
+  const fileName = (path) => path.split(/[\\/]/).pop();
+  function pictureKeys(k, label, path, set, word = 'Choose') {
+    const pick = key(path ? 'Another' : word, () => choosePicture(set), 'btn-ghost'), none = path ? key('Remove', () => set(''), 'btn-ghost') : null;
+    pick.dataset.k = 'dock/' + k;
+    pick.setAttribute('aria-label', `${path ? 'Choose another' : 'Choose a'} picture: ${label}`);
+    none?.setAttribute('aria-label', `Remove the picture: ${label}`);
+    return el('div', { class: 'dock-keys' }, cassette(pick, none));
+  }
+  const pictureRow = (k, label, help, path, set) => row(label, path ? `${fileName(path)}. ${help}` : help, pictureKeys(k, label, path, set));
   function skinRows(k, s) {
     const none = DockLook.clear(s.back);
     return [
       colour(k + '/back', 'Background', 'At 0% opacity there is nothing: no border, shadow or glow either.', s, 'back', 'No background'),
       ...(none ? [] : [
         toggle(k + '/glass', 'Glass', 'What is behind shows through blurred. Needs a background that is partly clear, and "Transparency effects" on in Windows.', s.glass, (v) => { s.glass = v; changed(); }),
-        slider(k + '/radius', 'Corner radius', '', s, 'radius', 0, 100),
-        slider(k + '/border', 'Border', '', s, 'border', 0, 12, (v) => (v ? v + ' px' : 'None')),
-        colour(k + '/border_colour', 'Border colour', '', s, 'border_colour', 'No border'),
+        pictureRow(k + '/picture', 'Picture', 'Fills the background and is cut to its shape. The preview shows stripes in its place.', s.picture, (v) => { s.picture = v; changed(true); }),
+        slider(k + '/noise', 'Grain', '', s, 'noise', 0, 100, (v) => (v ? v + '%' : 'None')),
+        toggle(k + '/cassette', 'Cassette look', 'The housing of Ace Rig\'s own keys: a light line, a black rim and corners in steps.', s.cassette, (v) => { s.cassette = v; changed(true); }),
+        ...(s.cassette ? [] : [
+          slider(k + '/radius', 'Corner radius', '', s, 'radius', 0, 100),
+          slider(k + '/border', 'Border', '', s, 'border', 0, 12, (v) => (v ? v + ' px' : 'None')),
+          colour(k + '/border_colour', 'Border colour', '', s, 'border_colour', 'No border')]),
         slider(k + '/shadow', 'Shadow', '', s, 'shadow', 0, 60, (v) => (v ? v + ' px' : 'None')),
         colour(k + '/shadow_colour', 'Shadow colour', '', s, 'shadow_colour', 'No shadow'),
         slider(k + '/glow', 'Glow', '', s, 'glow', 0, 60, (v) => (v ? v + ' px' : 'None')),
@@ -345,7 +366,7 @@ const dockPage = (() => {
         groupCard(s)] : []),
       el('h2', { class: 'group' }, 'Pinned apps'),
       el('div', { class: 'card' },
-        d.pins.length ? d.pins.map((p, i) => el('div', { class: 'dock-pin' }, el('span', {}, p.name || p.id), orderKeys(d.pins, i, p.name || p.id, (pins) => ask('dock_pins', { pins })))) : el('p', { class: 'muted' }, 'None yet. Right-click an app on the dock and choose "Keep on the dock".')),
+        d.pins.length ? d.pins.map((p, i) => el('div', { class: 'dock-pin' }, el('span', {}, p.name || p.id, p.icon ? el('small', { class: 'muted' }, '  ' + fileName(p.icon)) : null), pictureKeys('pin-icon/' + i, 'icon of ' + (p.name || p.id), p.icon, (icon) => ask('dock_pin_icon', { id: p.id, icon }), 'Own icon'), orderKeys(d.pins, i, p.name || p.id, (pins) => ask('dock_pins', { pins })))) : el('p', { class: 'muted' }, 'None yet. Right-click an app on the dock and choose "Keep on the dock".')),
     ].filter(Boolean)));
     preview();
     page.scrollTop = top;

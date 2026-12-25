@@ -769,6 +769,8 @@ body.popup .toast { left: 12px; right: 12px; bottom: 12px; max-width: none; tran
 .dock-piece > .field { margin-left: 14px; }
 .dock-pieces { border-top: 1px solid var(--hairline); padding-top: 12px; }
 .dock-pieces > .name { font-weight: 650; padding-bottom: 6px; }
+.dock-keys { justify-self: end; margin-left: auto; }
+.dock-pin .dock-keys + .actions { margin-left: 0; }
 .dock-pin { display: flex; align-items: center; gap: 10px; padding: 6px 0; }
 .dock-step { all: unset; box-sizing: border-box; min-width: 30px; height: 28px; text-align: center; cursor: pointer; border: 1px solid var(--k-outline); background: var(--below); }
 .dock-step:hover, .dock-step:focus-visible { background: color-mix(in srgb, var(--accent) 20%, var(--below)); }

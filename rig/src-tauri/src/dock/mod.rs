@@ -302,6 +302,35 @@ pub async fn dock_with_start(app: AppHandle, window: tauri::WebviewWindow, on: b
     .await
 }
 
+/// Lets the user choose a picture file. None if they did not.
+#[tauri::command]
+pub async fn dock_choose_picture(window: tauri::WebviewWindow) -> Result<Option<String>, String> {
+    from_main(&window)?;
+    #[cfg(windows)]
+    {
+        let owner = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+        let chosen = tauri::async_runtime::spawn_blocking(move || std::thread::spawn(move || shell::choose_picture(owner)).join().map_err(|_| "The file dialog failed.".to_string())?).await.map_err(|e| e.to_string())??;
+        if let Some(path) = &chosen {
+            model::picture_path(path)?;
+        }
+        Ok(chosen)
+    }
+    #[cfg(not(windows))]
+    Err("Only Windows has this.".into())
+}
+
+/// A picture of the user's own for a pinned app. Empty for the app's own again.
+#[tauri::command]
+pub async fn dock_pin_icon(app: AppHandle, window: tauri::WebviewWindow, id: String, icon: String) -> Result<DockState, String> {
+    from_main(&window)?;
+    model::picture_path(&icon)?;
+    change(app, move |d| {
+        d.pins.iter_mut().find(|p| p.id == id).ok_or("This app is no longer on the dock.")?.icon = icon;
+        Ok(())
+    })
+    .await
+}
+
 /// Another shortcut to turn it off with.
 #[tauri::command]
 pub async fn dock_escape(app: AppHandle, window: tauri::WebviewWindow, key: String) -> Result<DockState, String> {

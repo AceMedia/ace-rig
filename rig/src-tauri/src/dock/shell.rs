@@ -213,9 +213,54 @@ fn is_app_id(id: &str) -> bool {
 }
 
 fn picture_of(name: &str, side: u32) -> Option<Pixels> {
+    image_of(name, side, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK)
+}
+
+/// What is in a picture file, as Windows shows it: every kind it has a preview for. side is the
+/// longest side it may have. None for a file that is no picture.
+pub fn photo(path: &str, side: u32) -> Option<Pixels> {
+    use windows::Win32::UI::Shell::{SIIGBF_RESIZETOFIT, SIIGBF_THUMBNAILONLY};
+    image_of(path, side, SIIGBF_RESIZETOFIT | SIIGBF_THUMBNAILONLY)
+}
+
+/// The colour of Windows' wallpaper, looked for again only when that has changed.
+#[derive(Default)]
+pub struct Wall {
+    key: Option<(String, Option<std::time::SystemTime>)>,
+    looked: u64,
+    pub colour: Option<[u8; 3]>,
+}
+
+impl Wall {
+    pub fn look(&mut self, now: u64) {
+        const EACH_MS: u64 = 5000;
+        if self.key.is_some() && now < self.looked + EACH_MS {
+            return;
+        }
+        self.looked = now;
+        let mut b = [0u16; 1024];
+        unsafe { SystemParametersInfoW(SPI_GETDESKWALLPAPER, b.len() as u32, b.as_mut_ptr().cast(), 0) };
+        let path = String::from_utf16_lossy(&b[..b.iter().position(|c| *c == 0).unwrap_or(0)]);
+        // A slideshow keeps the path and writes this copy anew.
+        let copy = std::env::var_os("APPDATA").map(|d| std::path::PathBuf::from(d).join(r"Microsoft\Windows\Themes\TranscodedWallpaper"));
+        let written = copy.and_then(|f| f.metadata().ok()).and_then(|m| m.modified().ok());
+        let key = Some((path.clone(), written));
+        if key == self.key {
+            return;
+        }
+        self.key = key;
+        let plain = || {
+            let c = unsafe { windows_sys::Win32::Graphics::Gdi::GetSysColor(windows_sys::Win32::Graphics::Gdi::COLOR_DESKTOP) };
+            [c as u8, (c >> 8) as u8, (c >> 16) as u8]
+        };
+        self.colour = (!path.is_empty()).then(|| photo(&path, 96)).flatten().and_then(|p| super::pixels::main_colour(&p)).or_else(|| path.is_empty().then(plain));
+    }
+}
+
+fn image_of(name: &str, side: u32, how: windows::Win32::UI::Shell::SIIGBF) -> Option<Pixels> {
     unsafe {
         let item: IShellItemImageFactory = SHCreateItemFromParsingName(&HSTRING::from(name), None).ok()?;
-        let bitmap = item.GetImage(SIZE { cx: side as i32, cy: side as i32 }, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK).ok()?;
+        let bitmap = item.GetImage(SIZE { cx: side as i32, cy: side as i32 }, how).ok()?;
         let pixels = read_bitmap(bitmap);
         let _ = DeleteObject(bitmap.into());
         pixels
@@ -228,7 +273,8 @@ unsafe fn read_bitmap(bitmap: HBITMAP) -> Option<Pixels> {
         return None;
     }
     let (w, h) = (about.bmWidth, about.bmHeight.abs());
-    if !(1..=1024).contains(&w) || !(1..=1024).contains(&h) {
+    let most = super::pixels::WIDEST as i32;
+    if !(1..=most).contains(&w) || !(1..=most).contains(&h) {
         return None;
     }
     let mut info = BITMAPINFO {
@@ -248,13 +294,44 @@ pub fn picture(id: &str, path: &str, own: &str, side: u32) -> Option<Pixels> {
     let from_file = || {
         const LARGEST: u64 = 8 * 1024 * 1024;
         std::fs::metadata(own).ok().filter(|m| m.is_file() && m.len() <= LARGEST)?;
-        Pixels::from_png(&std::fs::read(own).ok()?)
+        // Other kinds, and very large ones, by way of Windows.
+        Pixels::from_png(&std::fs::read(own).ok()?).or_else(|| photo(own, side)).or_else(|| own.to_lowercase().ends_with(".ico").then(|| picture_of(own, side)).flatten())
     };
     (!own.is_empty())
         .then(from_file)
         .flatten()
         .or_else(|| is_app_id(id).then(|| picture_of(&format!(r"shell:AppsFolder\{id}"), side)).flatten())
         .or_else(|| (!path.is_empty()).then(|| picture_of(path, side)).flatten())
+}
+
+/// Asks for a picture file with Windows' own dialog, over the window `owner`. None if the user
+/// chose nothing. For a thread of its own.
+pub fn choose_picture(owner: isize) -> Result<Option<String>, String> {
+    use windows::core::w;
+    use windows::Win32::Foundation::ERROR_CANCELLED;
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
+    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+    use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, FOS_DONTADDTORECENT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, SIGDN_FILESYSPATH};
+    let ask = || unsafe {
+        let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+        dialog.SetOptions(dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_DONTADDTORECENT)?;
+        dialog.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("Pictures"), pszSpec: w!("*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp;*.ico") }])?;
+        dialog.Show(Some(ComWindow(owner as *mut _)))?;
+        let text = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+        let path = text.to_string();
+        CoTaskMemFree(Some(text.0 as *const _));
+        windows::core::Result::Ok(path.unwrap_or_default())
+    };
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let chosen = ask();
+        CoUninitialize();
+        match chosen {
+            Ok(path) => Ok(Some(path)),
+            Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => Ok(None),
+            Err(e) => Err(format!("Windows' file dialog did not open: {}", e.message())),
+        }
+    }
 }
 
 /// The name Windows shows for an app, such as "Calculator".

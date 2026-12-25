@@ -26,6 +26,8 @@ Saved in `settings.json` under `dock`; `rig/src-tauri/src/dock/model.rs` is the 
 
 Sizes are pixels at 100% scaling. Unreadable entries fall back on their own and do not lose the rest. A background at 0% opacity means no border, shadow or glow; `Skin::seen` is the one place for that rule. The wait, stay and slide times are the taskbar's own saved ones.
 
+A background is drawn in this order: glass, colour or gradient, picture, grain, and then the border or the cassette's frame. With the cassette look the border and the corner radius do not count. A picture is any kind Windows has a preview for; it is taken at 2048 pixels at most, fills the shape and is cut to it. Its colours do not change the colour of text on it, which follows the background. `wallpaper` is the strongest hue in Windows' own wallpaper, looked for every 5 seconds while a look uses it; Ace Rig's live wallpaper is not seen by it.
+
 A shared layout never holds pins, commands or paths. Pictures may only come from a local drive: a network path would make Windows sign in to someone else's computer.
 
 ## How it is drawn
@@ -105,11 +107,11 @@ The source is anything that implements `dock_tray::TraySource`, chosen in one pl
 2. **Prove it**: done on private desktops. The live check below remains.
 3. **Reach**: keyboard use and screen readers, dropping files on apps, a shortcut that shows all, moving pieces by dragging, app labels.
 4. **Pieces**: search, overview, system controls, stats, now playing, weather, folders, Recycle Bin, desktops.
-5. **Looks**: noise, light edge, pictures, cassette look, colours from the wallpaper, light and dark by time.
-6. **Icons**: packs, own icons on the page, tint, bounce, badges and progress.
+5. **Looks**: grain, pictures, cassette look and colours from the wallpaper are written, **not compiled or tested yet**. Left: light edge, light and dark by time.
+6. **Icons**: own icons for pinned apps are written, not compiled yet. Left: packs, tint, labels, bounce, badges and progress.
 7. **Rules**: layouts that switch by app, time or screen; a layout of its own for each screen.
 
-Seams for that work: a new piece is a field in `pieces::Facts`, an arm in `pieces::put` and a `Target` in `host`. A new look is a field of `scene::Plate` and a layer in `Painter::plate`. A colour word is looked up in `Desk::build`; `wallpaper` shows a plain grey until then.
+Seams for that work: a new piece is a field in `pieces::Facts`, an arm in `pieces::put` and a `Target` in `host`. A new look is a field of `scene::Plate` and a layer in `Painter::plate`. A colour word is looked up in `Desk::build`; `wallpaper` shows a plain grey until its colour is known.
 
 ## What Windows makes hard, or does not allow
 

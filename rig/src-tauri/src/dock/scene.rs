@@ -58,6 +58,12 @@ pub struct Plate {
     pub shadow_colour: Fill,
     pub glow: f32,
     pub glow_colour: Fill,
+    /// The name of its picture in the picture store.
+    pub picture: Option<String>,
+    /// Grain, in percent.
+    pub noise: u32,
+    /// The size of one step of the cassette's corners. Its frame takes the place of the border.
+    pub cassette: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -66,6 +72,13 @@ pub struct Node {
     pub rect: RectF,
     pub opacity: f32,
     pub what: What,
+}
+
+/// Large, so the store lets go of those that are not used any more.
+pub const BACK_PICTURES: &str = "back:";
+
+pub fn back_picture(path: &str) -> String {
+    format!("{BACK_PICTURES}{path}")
 }
 
 /// None when nothing of the skin is seen: then no border, shadow or glow is drawn either.
@@ -81,6 +94,9 @@ pub fn plate(skin: &Skin, scale: f32, look_up: &dyn Fn(&str) -> Option<[u8; 3]>)
         shadow_colour: skin.shadow_colour.now(look_up),
         glow: size(skin.glow, &skin.glow_colour),
         glow_colour: skin.glow_colour.now(look_up),
+        picture: (!skin.picture.is_empty()).then(|| back_picture(&skin.picture)),
+        noise: skin.noise,
+        cassette: skin.cassette.then(|| (2.0 * scale).round().max(1.0) as u32),
     })
 }
 

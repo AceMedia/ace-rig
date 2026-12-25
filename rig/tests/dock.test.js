@@ -60,3 +60,12 @@ test('no question promises a shortcut that another program has', () => {
   assert.match(Look.wayBack({ dock, escape_taken: false }), /^Ctrl\+Alt\+Shift\+K turns the dock off/);
   assert.match(Look.wayBack({ dock, escape_taken: true }), /^Another program uses Ctrl\+Alt\+Shift\+K.*Choose another/);
 });
+test('grain, pictures and the cassette lie over the background, and go with it', () => {
+  const s = Look.skin(skin({ noise: 40, picture: 'C:\\a.png' }), 1);
+  assert.match(s.background, /^repeating-conic.*repeating-linear.*linear-gradient\(#1a1b1e8c, #1a1b1e8c\)$/);
+  assert.equal(Look.skin(skin(), 1).background, '#1a1b1e8c');
+  const c = Look.skin(skin({ cassette: true }), 1);
+  assert.match(c['box-shadow'], /#9c9ea2.*#08080a.*#00000066/);
+  assert.doesNotMatch(c['box-shadow'], /#ffffff33/, 'its frame takes the place of the border');
+  assert.deepEqual(Look.skin(skin({ back: '#00000000', noise: 40, picture: 'C:\\a.png', cassette: true }), 1), {});
+});

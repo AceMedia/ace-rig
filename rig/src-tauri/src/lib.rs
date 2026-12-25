@@ -1794,6 +1794,8 @@ pub fn run() {
             dock::dock_on,
             dock::dock_keep,
             dock::dock_escape,
+            dock::dock_choose_picture,
+            dock::dock_pin_icon,
             dock::dock_strips,
             dock::dock_layout,
             dock::dock_pins,

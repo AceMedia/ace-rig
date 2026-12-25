@@ -319,9 +319,11 @@ pub struct Skin {
     pub glow: u32,
     #[serde(deserialize_with = "or_default")]
     pub glow_colour: Paint,
-    /// These wait for the stage that draws them.
+    /// Grain over the background, in percent.
     pub noise: u32,
+    /// A picture over the background, as a full path. It fills the shape and is cut to it.
     pub picture: String,
+    /// The housing of Ace Rig's own keys, in the place of the border and the round corners.
     pub cassette: bool,
 }
 
@@ -372,6 +374,12 @@ impl Skin {
         self.back.shows()
     }
 
+    /// Whether one of its colours is looked up by this word.
+    pub fn uses(&self, word: &str) -> bool {
+        let is = |p: &Paint| matches!(p, Paint::Word(w) if w == word);
+        self.seen() && (is(&self.back) || self.border > 0 && is(&self.border_colour) || self.shadow > 0 && is(&self.shadow_colour) || self.glow > 0 && is(&self.glow_colour))
+    }
+
     /// How wide the border is drawn. A clear one is none.
     #[cfg(test)]
     pub fn border(&self) -> u32 {
@@ -409,6 +417,16 @@ impl Skin {
         }
     }
 }
+
+/// What the page may take as a picture. `clean` drops others too, but then nobody is told.
+pub fn picture_path(text: &str) -> Result<(), String> {
+    if text.is_empty() || local_path(text) {
+        Ok(())
+    } else {
+        Err("The picture has to be on a drive of this PC.".into())
+    }
+}
+
 /// Ids name windows and saved state, so each is plain and used once.
 fn own_id(id: &mut String, taken: &mut Vec<String>, kind: &str) {
     let plain = !id.is_empty() && id.len() <= 40 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
@@ -446,7 +464,19 @@ fn clean_strips(strips: &mut Vec<Strip>) {
     }
 }
 
+impl Strip {
+    /// Its own look, those of its groups and those of their pieces.
+    pub fn skins(&self) -> impl Iterator<Item = &Skin> {
+        std::iter::once(&self.skin).chain(self.groups.iter().flat_map(|g| std::iter::once(&g.skin).chain(g.pieces.iter().map(|p| &p.skin))))
+    }
+}
+
 impl Dock {
+    /// Every look that is drawn.
+    pub fn skins(&self) -> impl Iterator<Item = &Skin> {
+        self.strips.iter().flat_map(Strip::skins).filter(|s| s.seen())
+    }
+
     pub fn clean(mut self) -> Dock {
         self.version = VERSION;
         if self.layout != "own" && preset(&self.layout).is_none() {
@@ -669,6 +699,18 @@ mod tests {
         for bad in ["", "{}", "[]", r#"{"format":"ace-rig-dock","version":99,"strips":[{}]}"#, r#"{"format":"ace-rig-dock","version":1,"strips":[]}"#] {
             assert!(other.import(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn looks_words_up_only_where_they_are_seen() {
+        let word = || Paint::Word("wallpaper".into());
+        assert!(Skin { back: word(), ..Skin::none() }.uses("wallpaper"));
+        let border = |border| Skin { border, border_colour: word(), ..Skin::plain("#ffffff") };
+        assert!(border(1).uses("wallpaper") && !border(0).uses("wallpaper") && !border(1).uses("accent"));
+        assert!(!Skin { border: 1, border_colour: word(), ..Skin::none() }.uses("wallpaper"), "a clear background draws nothing");
+        let mut d = Dock::default();
+        d.strips[0].groups[0].pieces[0].skin = Skin { back: word(), ..Skin::none() };
+        assert_eq!(d.skins().filter(|s| s.uses("wallpaper")).count(), 1);
     }
 
     #[test]
