@@ -29,6 +29,13 @@ const DockLook = (() => {
   const fresh = (kind, taken) => { for (let n = 1; ; n++) if (!taken.includes(`${kind}-${n}`)) return `${kind}-${n}`; };
   return { css, clear, skin, grown, move, fresh };
 })();
+// The first time, the way back is shown before the taskbar goes. Afterwards the switch just works.
+DockLook.asksFirst = (state, on) => on && !state.dock.kept;
+// What the box "Keep this dock?" does with a new state: open it, close it, or leave it as it is.
+DockLook.trialStep = (open, state) => {
+  const asked = state.dock.on && !state.dock.kept && state.trial != null;
+  return asked === open ? '' : asked ? 'open' : 'close';
+};
 if (typeof module === 'object') module.exports = DockLook;
 
 const dockPage = (() => {
@@ -40,6 +47,7 @@ const dockPage = (() => {
 
   function take(s) {
     state = s;
+    trial();
     if (!sending) strips = structuredClone(s.dock.strips);
     at = Math.min(at, Math.max(0, strips.length - 1));
     group = Math.min(group, Math.max(0, (strips[at]?.groups.length || 1) - 1));
@@ -48,6 +56,44 @@ const dockPage = (() => {
     try { take(await invoke(command, args)); } catch (e) { toast(e?.message ?? e, true); }
     draw();
   }
+  // ---------- on and off ----------
+  // "Keep this dock?", as Windows asks after a new screen resolution. Ace Rig itself counts, and
+  // turns the dock off at the end, so it also works when this page is closed or stuck.
+  let box = null;
+  function trial() {
+    const step = DockLook.trialStep(!!box, state);
+    if (step === 'close') { box.close(); box = null; }
+    if (step !== 'open') return;
+    const left = el('b'), end = Date.now() + state.trial * 1000;
+    const show = () => {
+      const s = Math.max(0, Math.ceil((end - Date.now()) / 1000));
+      left.textContent = s + (s === 1 ? ' second' : ' seconds');
+      if (!s && box && !box.asked) { box.asked = true; load(); }
+    };
+    const answer = (keep) => {
+      if (!box) return;
+      box.close();
+      box = null;
+      ask('dock_keep', { keep });
+    };
+    const yes = key('Keep it', () => answer(true)), no = key('Go back', () => answer(false), 'btn-ghost');
+    const close = openBox('Keep this dock?', () => answer(false),
+      el('p', {}, 'Move the pointer to where your dock is and try it. Without an answer it goes, and Windows\' taskbar comes back, in ', left, '.'),
+      el('p', {}, `${state.escape} turns the dock off at any time, also when you cannot see this window.`),
+      el('div', { class: 'actions' }, cassette(no, yes)));
+    const tick = setInterval(show, 250);
+    box = { asked: false, close: () => { clearInterval(tick); close(); } };
+    show();
+    no.focus();
+  }
+  async function turn(on) {
+    if (DockLook.asksFirst(state, on) && !(await confirmBox('Turn on the dock?', [
+      'It takes the place of Windows\' taskbar, which is tucked away. If something is not right, there is a way back that needs neither:',
+      `Press ${state.escape}. The dock goes, Windows' taskbar comes back, and it stays that way until you turn the dock on again here.`,
+      'After it is on you have 20 seconds to say that you want to keep it. If you do not, it goes again by itself.'], 'Turn it on'))) { draw(); return; }
+    ask('dock_on', { on });
+  }
+
   // The preview follows at once, the dock itself a moment later.
   function changed(whole) {
     preview();
@@ -227,7 +273,9 @@ const dockPage = (() => {
 
   function status() {
     if (state.error) return el('div', { class: 'banner bad', role: 'status' }, el('span', {}, state.error));
+    if (state.dock.on && state.escape_taken) return el('div', { class: 'banner bad', role: 'status' }, el('span', {}, `Another program uses ${state.escape}, so it does not turn the dock off now. Close that program, or turn the dock off here.`));
     if (state.waiting) return el('div', { class: 'banner', role: 'status' }, el('span', {}, state.waiting), key('Sign out of Windows', signOut));
+    if (state.dock.on && state.stays) return el('div', { class: 'banner', role: 'status' }, el('span', {}, state.stays));
     return null;
   }
   async function layout(id) {
@@ -266,7 +314,8 @@ const dockPage = (() => {
     redrawKeeping(body, () => body.replaceChildren(...[
       status(),
       el('div', { class: 'card' },
-        toggle('on', 'Use Ace Rig\'s own dock', 'It takes the place of Windows\' taskbar, which is tucked away and comes straight back when you turn this off or Ace Rig closes. Start, Alt+Tab and the Windows key shortcuts keep working. Nothing is loaded into Windows Explorer.', d.on, (on) => ask('dock_on', { on })),
+        toggle('on', 'Use Ace Rig\'s own dock', 'It takes the place of Windows\' taskbar, which is tucked away and comes straight back when you turn this off or Ace Rig closes. Start, Alt+Tab and the Windows key shortcuts keep working. Nothing is loaded into Windows Explorer.', d.on, turn),
+        el('p', { class: 'muted small after' }, `${state.escape} turns the dock off from anywhere and brings Windows' taskbar back. It works without this window.`),
         toggle('with-start', 'Windows\' taskbar comes with Start', 'It shows while Start or search is open, and goes with them.', d.taskbar_with_start, (on) => ask('dock_with_start', { on }))),
       el('div', { id: 'dock-preview' }),
       el('h2', { class: 'group' }, 'Layout'),
@@ -309,6 +358,6 @@ const dockPage = (() => {
     return load();
   }
   // The dock changed by itself, as when an app was pinned on it.
-  open.heard = (s) => { if (here() && !sending) { take(s); draw(); } };
+  open.heard = (s) => { if (sending && here()) { state = { ...state, trial: s.trial, escape_taken: s.escape_taken, dock: { ...state.dock, on: s.dock.on, kept: s.dock.kept } }; trial(); } else { take(s); draw(); } };
   return open;
 })();

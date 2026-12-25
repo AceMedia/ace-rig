@@ -1524,7 +1524,6 @@ fn sampler(app: AppHandle) {
             let secs = last_sample.elapsed().as_secs_f64().min(30.0).max(0.2);
             last_sample = Instant::now();
             bar::check_edge(&app);
-            dock::check(&app);
             sys.refresh_cpu_usage();
             sys.refresh_memory();
             sys.refresh_processes(ProcessesToUpdate::All, true);
@@ -1776,6 +1775,7 @@ pub fn run() {
             bar::open_task_manager,
             dock::dock_state,
             dock::dock_on,
+            dock::dock_keep,
             dock::dock_strips,
             dock::dock_layout,
             dock::dock_pins,
@@ -1929,8 +1929,8 @@ pub fn run() {
         .run(|app, event| {
             // Never leave the taskbar changed or hidden behind us.
             if let tauri::RunEvent::Exit = event {
-                notify::stop();
                 dock::stop();
+                notify::stop();
                 bar::stop();
                 gpu::stop();
                 windows_tools::stop();

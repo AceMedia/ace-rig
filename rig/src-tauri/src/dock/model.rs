@@ -51,11 +51,13 @@ pub struct Dock {
     pub pins: Vec<Pin>,
     /// Windows' taskbar comes into view while Start or search is open, as when it only hides.
     pub taskbar_with_start: bool,
+    /// The user has seen the dock and said that it stays. Until then it goes by itself.
+    pub kept: bool,
 }
 
 impl Default for Dock {
     fn default() -> Self {
-        Dock { on: false, version: VERSION, layout: "split".into(), strips: preset("split").unwrap_or_default(), pins: Vec::new(), taskbar_with_start: false }
+        Dock { on: false, version: VERSION, layout: "split".into(), strips: preset("split").unwrap_or_default(), pins: Vec::new(), taskbar_with_start: false, kept: false }
     }
 }
 

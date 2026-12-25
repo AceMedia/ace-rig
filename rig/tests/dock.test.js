@@ -38,3 +38,19 @@ test('things move by one and stay in the list', () => {
   assert.deepEqual(Look.move(['a', 'b'], 0, -1), ['a', 'b']);
   assert.equal(Look.fresh('group', ['group-1', 'group-3']), 'group-2');
 });
+
+test('the first switch-on shows the way back, and later ones do not', () => {
+  assert.equal(Look.asksFirst({ dock: { kept: false } }, true), true);
+  assert.equal(Look.asksFirst({ dock: { kept: true } }, true), false);
+  assert.equal(Look.asksFirst({ dock: { kept: false } }, false), false);
+});
+
+test('"Keep this dock?" opens once and closes when the dock has gone or stays', () => {
+  const at = (on, kept, trial) => ({ dock: { on, kept }, trial });
+  assert.equal(Look.trialStep(false, at(true, false, 20)), 'open');
+  assert.equal(Look.trialStep(true, at(true, false, 12)), '');
+  assert.equal(Look.trialStep(true, at(false, false, null)), 'close');
+  assert.equal(Look.trialStep(true, at(true, true, null)), 'close');
+  assert.equal(Look.trialStep(false, at(true, true, null)), '');
+  assert.equal(Look.trialStep(false, at(false, false, 5)), '');
+});

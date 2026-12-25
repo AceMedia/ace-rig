@@ -607,6 +607,11 @@ pub fn full_screen_in_front() -> Option<Rect> {
     os::full_screen_in_front()
 }
 
+/// Those of the given windows that fill a screen, each with that screen. Waits for nobody.
+pub fn filling(windows: &[isize]) -> Vec<(isize, Rect)> {
+    os::filling(windows)
+}
+
 /// Every window that fills its screen, in front or not.
 pub fn full_screen_windows() -> Vec<isize> {
     os::full_screen_windows()
@@ -1007,6 +1012,12 @@ mod os {
             return None;
         }
         fills(front, &monitors())
+    }
+
+    pub fn filling(windows: &[isize]) -> Vec<(isize, Rect)> {
+        let _px = RealPixels::new();
+        let monitors = monitors();
+        windows.iter().filter_map(|w| Some((*w, fills(*w as HWND, &monitors)?))).collect()
     }
 
     pub fn full_screen_windows() -> Vec<isize> {
@@ -3040,6 +3051,9 @@ mod os {
     }
     pub fn full_screen_in_front() -> Option<Rect> {
         None
+    }
+    pub fn filling(_windows: &[isize]) -> Vec<(isize, Rect)> {
+        Vec::new()
     }
     pub fn full_screen_windows() -> Vec<isize> {
         Vec::new()

@@ -45,6 +45,20 @@ fn held<T>(f: impl FnOnce(&mut Held) -> T) -> T {
     thread_local!(static HELD: std::cell::RefCell<Held> = std::cell::RefCell::default());
     HELD.with(|h| f(&mut h.borrow_mut()))
 }
+
+/// Room is only for a dock that stands: its worker may still ask for some after it was let go.
+#[cfg(not(test))]
+fn may_have() -> bool {
+    super::stands()
+}
+
+#[cfg(test)]
+thread_local!(pub static STANDS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) });
+
+#[cfg(test)]
+fn may_have() -> bool {
+    STANDS.get()
+}
 fn side(edge: Edge) -> usize {
     match edge {
         Edge::Left => 0,
@@ -136,6 +150,9 @@ pub fn want(rooms: Vec<Room>) {
 }
 
 pub fn wanted(screen: Rect) -> Sides {
+    if !may_have() {
+        return [0; 4];
+    }
     held(|h| h.wanted.iter().find(|r| r.screen == screen).map_or([0; 4], |r| r.sides))
 }
 
@@ -212,6 +229,17 @@ mod tests {
     use super::*;
 
     const S: Rect = (0, 0, 2560, 1440);
+
+    #[test]
+    fn no_room_for_a_dock_that_does_not_stand() {
+        let room = || vec![Room { screen: S, sides: [0, 0, 76, 0] }];
+        want(room());
+        assert_eq!(wanted(S), [0, 0, 76, 0]);
+        STANDS.set(false);
+        // Its worker asks once more after the dock was let go.
+        want(room());
+        assert_eq!(wanted(S), [0; 4]);
+    }
 
     #[test]
     fn only_strips_that_always_show_take_room() {

@@ -39,6 +39,8 @@ fn colour(c: Colour) -> Color {
 pub struct Painter {
     compositor: Compositor,
     device: CompositionGraphicsDevice,
+    /// What it draws with, to ask whether that is still there.
+    under: ID3D11Device,
     text: IDWriteFactory,
     formats: HashMap<u32, IDWriteTextFormat>,
     pictures: HashMap<String, Arc<Pixels>>,
@@ -65,10 +67,11 @@ fn choose() -> Result<ID3D11Device> {
     d3d(D3D_DRIVER_TYPE_HARDWARE, none).or_else(|_| d3d(D3D_DRIVER_TYPE_WARP, none))
 }
 
-fn d2d() -> Result<ID2D1Device> {
+fn d2d() -> Result<(ID3D11Device, ID2D1Device)> {
     // Without a graphics card that will do, Windows draws in software.
     let device = choose()?;
-    unsafe { D2D1CreateDevice(&device.cast::<IDXGIDevice>()?, None) }
+    let on_it = unsafe { D2D1CreateDevice(&device.cast::<IDXGIDevice>()?, None)? };
+    Ok((device, on_it))
 }
 
 impl Painter {
@@ -77,15 +80,27 @@ impl Painter {
         let options = DispatcherQueueOptions { dwSize: std::mem::size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA };
         let queue = unsafe { CreateDispatcherQueueController(options)? };
         let compositor = Compositor::new()?;
-        let device = unsafe { compositor.cast::<ICompositorInterop>()?.CreateGraphicsDevice(&d2d()?)? };
+        let (under, drawing) = d2d()?;
+        let device = unsafe { compositor.cast::<ICompositorInterop>()?.CreateGraphicsDevice(&drawing)? };
         let text = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
-        Ok(Painter { compositor, device, text, formats: HashMap::new(), pictures: HashMap::new(), versions: HashMap::new(), _queue: queue })
+        Ok(Painter { compositor, device, under, text, formats: HashMap::new(), pictures: HashMap::new(), versions: HashMap::new(), _queue: queue })
+    }
+
+    /// Whether the graphics device was taken away, as when the driver restarts.
+    pub fn lost(&self) -> bool {
+        #[cfg(test)]
+        if super::host::tests::device_gone() {
+            return true;
+        }
+        unsafe { self.under.GetDeviceRemovedReason() }.is_err()
     }
 
     /// After the graphics driver restarted or was updated everything drawn is lost. True means a
     /// new device was made, and every canvas has to be drawn again.
     pub fn renew(&mut self) -> Result<()> {
-        unsafe { self.device.cast::<windows::Win32::System::WinRT::Composition::ICompositionGraphicsDeviceInterop>()?.SetRenderingDevice(&d2d()?) }?;
+        let (under, drawing) = d2d()?;
+        unsafe { self.device.cast::<windows::Win32::System::WinRT::Composition::ICompositionGraphicsDeviceInterop>()?.SetRenderingDevice(&drawing) }?;
+        self.under = under;
         self.versions.values_mut().for_each(|v| *v += 1);
         Ok(())
     }

@@ -10,6 +10,7 @@
 
 use super::apps::{self, Act, App, Press, Window};
 use super::layout::{self, outer, Hit, Laid, Layout};
+use super::live::Pulse;
 use super::model::{Dock, Pin, Show};
 use super::paint::{Canvas, Painter};
 use super::pieces::{self, Facts, Target, Tray};
@@ -20,7 +21,7 @@ use super::shell::{self, wide, Shell};
 use super::show::{covered, full_screen, Around, Over, Part, Ramp};
 use super::{room, visit};
 use crate::dock_tray::{self, Outcome, SystemPanel, TrayAction, TraySource};
-use crate::taskbar::{self, inside, now_ms, overlap, HideOptions, Rect};
+use crate::taskbar::{self, inside, now_ms, overlap, BarNow, HideOptions, Rect};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ptr::{null, null_mut};
@@ -29,7 +30,7 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
-use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_HOSTBACKDROPBRUSH};
+use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CLOAK, DWMWA_USE_HOSTBACKDROPBRUSH};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::{CreateWaitableTimerExW, GetCurrentThreadId, SetWaitableTimer, WaitForSingleObject, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS};
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
@@ -88,6 +89,47 @@ struct Shared {
     beat: AtomicU64,
     /// A menu is open: then it does not go round, and that is all right.
     menu: AtomicBool,
+    /// When the worker last got something done.
+    work_beat: AtomicU64,
+    /// There is something to click on a screen that is there.
+    usable: AtomicBool,
+    /// Every window of the dock that there is.
+    windows: Windows,
+}
+
+type Windows = Arc<Mutex<Vec<isize>>>;
+
+impl Pulse for Shared {
+    fn beats(&self, now: u64) -> bool {
+        const DRAWS: u64 = 5000;
+        const WORKS: u64 = 15_000;
+        let since = |t: &AtomicU64| now.saturating_sub(t.load(Ordering::SeqCst));
+        (self.menu.load(Ordering::SeqCst) || since(&self.beat) < DRAWS) && since(&self.work_beat) < WORKS
+    }
+
+    fn over(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
+    }
+
+    fn usable(&self) -> bool {
+        self.usable.load(Ordering::SeqCst)
+    }
+
+    /// The thread the windows belong to may never read a message again, so nothing here sends one
+    /// that waits for it. An opacity of 0 and the cloak are Windows' own doing, and work at once.
+    fn disarm(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+        for w in locked(&self.windows).iter().map(|w| *w as HWND) {
+            let on = 1i32;
+            unsafe {
+                SetLayeredWindowAttributes(w, 0, 0, LWA_ALPHA);
+                DwmSetWindowAttribute(w, DWMWA_CLOAK as u32, (&on as *const i32).cast(), 4);
+                ShowWindowAsync(w, SW_HIDE);
+            }
+        }
+        super::set_parts(Vec::new());
+        self.wake();
+    }
 }
 
 impl Shared {
@@ -110,6 +152,15 @@ pub struct Host {
     threads: Vec<std::thread::JoinHandle<()>>,
 }
 
+/// Why a dock did not start, and its threads that may still run.
+#[derive(Debug)]
+pub struct Failed {
+    pub why: String,
+    pub left: Vec<std::thread::JoinHandle<()>>,
+}
+
+type Asks = Arc<dyn Fn(Ask) + Send + Sync>;
+
 enum Job {
     /// Something changed: look again.
     Look,
@@ -128,43 +179,53 @@ enum TrayJob {
 }
 
 impl Host {
-    /// Starts it, and waits until its windows are there. `ended` is called if it stops by itself.
-    pub fn start(orders: Orders, source: Arc<dyn TraySource>, ask: impl Fn(Ask) + Send + Sync + 'static, ended: impl FnOnce() + Send + 'static) -> Result<Host, String> {
-        let shared = Arc::new(Shared { orders: Mutex::new(Some(orders.clone())), ..Shared::default() });
+    /// Starts it, and waits until its windows are there. `ended` is called if it stops by itself,
+    /// and `news` when `usable` changes. Both must not wait.
+    pub fn start(orders: Orders, source: Arc<dyn TraySource>, ask: impl Fn(Ask) + Send + Sync + 'static, ended: impl FnOnce() + Send + 'static, news: impl Fn() + Send + 'static) -> Result<Host, Failed> {
+        let shared = Arc::new(Shared { orders: Mutex::new(Some(orders.clone())), beat: AtomicU64::new(now_ms()), work_beat: AtomicU64::new(now_ms()), ..Shared::default() });
         let (work, jobs) = mpsc::channel();
         let (tray, tray_jobs) = mpsc::channel();
         let (up, ready) = mpsc::channel::<Result<(), String>>();
-        let ask = Arc::new(ask);
+        let ask: Asks = Arc::new(ask);
         let named = |name: &str| std::thread::Builder::new().name(name.into());
-        let failed = |e: std::io::Error| e.to_string();
+        let mut host = Host { shared: shared.clone(), work: work.clone(), threads: Vec::new() };
 
-        let (s, a) = (shared.clone(), ask.clone());
-        let worker = named("dock-apps").spawn(move || worker(&s, orders, jobs, &*a)).map_err(failed)?;
-        let (s, w, a) = (shared.clone(), work.clone(), ask.clone());
-        let trays = named("dock-tray").spawn(move || tray_worker(&s, &*source, tray_jobs, &w, &*a)).map_err(failed)?;
         let (s, w) = (shared.clone(), work.clone());
+        let a = ask.clone();
         let drawing = named("dock").spawn(move || {
-            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&s, &w, &tray, &up)));
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&s, &w, &tray, &up, &news)));
             let _ = (w.send(Job::Stop), tray.send(TrayJob::Stop));
+            s.usable.store(false, Ordering::SeqCst);
+            super::set_parts(Vec::new());
             if !s.stop.swap(true, Ordering::SeqCst) {
                 match done {
                     Ok(Ok(())) => {}
-                    Ok(Err(e)) => ask(Ask::Problem(e)),
-                    Err(_) => ask(Ask::Problem("it stopped because of a mistake in it".into())),
+                    Ok(Err(e)) => a(Ask::Problem(e)),
+                    Err(_) => a(Ask::Problem("it stopped because of a mistake in it".into())),
                 }
                 ended();
             }
         });
-        let host = Host { shared, work, threads: vec![drawing.map_err(failed)?, worker, trays] };
-        match ready.recv_timeout(Duration::from_secs(10)) {
-            Ok(Ok(())) => Ok(host),
-            Ok(Err(e)) => {
-                host.shared.stop.store(true, Ordering::SeqCst);
-                Err(e)
+        let (s, a) = (shared.clone(), ask.clone());
+        let worker = named("dock-apps").spawn(move || worker(&s, orders, jobs, &a));
+        let (s, w) = (shared.clone(), work);
+        let trays = named("dock-tray").spawn(move || tray_worker(&s, &*source, tray_jobs, &w, &ask));
+        let mut wrong = None;
+        for t in [drawing, worker, trays] {
+            match t {
+                Ok(t) => host.threads.push(t),
+                Err(e) => wrong = Some(e.to_string()),
             }
-            Err(_) => {
-                host.shared.stop.store(true, Ordering::SeqCst);
-                Err("the dock's windows did not open".into())
+        }
+        let up = match wrong {
+            Some(e) => Err(e),
+            None => ready.recv_timeout(Duration::from_secs(10)).unwrap_or_else(|_| Err("its windows did not open".into())),
+        };
+        match up {
+            Ok(()) => Ok(host),
+            Err(why) => {
+                host.shared.disarm();
+                Err(Failed { why, left: host.stop() })
             }
         }
     }
@@ -175,28 +236,31 @@ impl Host {
         self.shared.wake();
     }
 
-    /// Whether the drawing thread still goes round.
-    pub fn alive(&self) -> bool {
-        const LONGEST: u64 = 5000;
-        let s = &self.shared;
-        !s.stop.load(Ordering::SeqCst) && (s.menu.load(Ordering::SeqCst) || now_ms().saturating_sub(s.beat.load(Ordering::SeqCst)) < LONGEST)
+    /// For a look at it without holding on to the host.
+    pub fn pulse(&self) -> Arc<dyn Pulse> {
+        self.shared.clone()
     }
 
-    /// Takes the dock away. Does not wait long: Ace Rig may be on its way out.
-    pub fn stop(self) {
+    /// Takes the dock away. Does not wait long: Ace Rig may be on its way out. Gives the threads
+    /// that have not ended yet.
+    pub fn stop(self) -> Vec<std::thread::JoinHandle<()>> {
         self.shared.stop.store(true, Ordering::SeqCst);
         let _ = self.work.send(Job::Stop);
         self.shared.wake();
         let begun = Instant::now();
-        while begun.elapsed() < Duration::from_millis(800) && !self.threads[0].is_finished() {
+        while begun.elapsed() < Duration::from_millis(800) && self.threads.first().is_some_and(|t| !t.is_finished()) {
             std::thread::sleep(Duration::from_millis(5));
         }
+        if self.threads.first().is_some_and(|t| !t.is_finished()) {
+            // It hangs, and its windows would go on taking clicks.
+            self.shared.disarm();
+        }
+        self.threads.into_iter().filter(|t| !t.is_finished()).collect()
     }
 }
-
 // ---------- the worker ----------
 
-fn worker(shared: &Shared, orders: Orders, jobs: mpsc::Receiver<Job>, ask: &(dyn Fn(Ask) + Send + Sync)) {
+fn worker(shared: &Shared, orders: Orders, jobs: mpsc::Receiver<Job>, ask: &Asks) {
     #[cfg(test)]
     tests::enter();
     unsafe {
@@ -206,7 +270,11 @@ fn worker(shared: &Shared, orders: Orders, jobs: mpsc::Receiver<Job>, ask: &(dyn
     let (mut shell, mut order) = (Shell::default(), Vec::new());
     let mut sent: HashMap<String, (String, u32)> = HashMap::new();
     let mut names: HashMap<String, String> = HashMap::new();
+    let beat = || shared.work_beat.store(now_ms(), Ordering::SeqCst);
     while !shared.stop.load(Ordering::SeqCst) {
+        beat();
+        #[cfg(test)]
+        tests::each_look();
         let windows = shell.windows();
         let front = shell::front();
         let screens = shell::screens();
@@ -231,6 +299,8 @@ fn worker(shared: &Shared, orders: Orders, jobs: mpsc::Receiver<Job>, ask: &(dyn
             if let Some(p) = shell::picture(&a.id, &a.path, own, side) {
                 pictures.push((key, p));
             }
+            // Each may take a while the first time, and there may be many.
+            beat();
         }
         if sent.get(pieces::START_PICTURE).map(|k| k.1) != Some(side) {
             sent.insert(pieces::START_PICTURE.into(), (String::new(), side));
@@ -257,6 +327,7 @@ fn worker(shared: &Shared, orders: Orders, jobs: mpsc::Receiver<Job>, ask: &(dyn
         let mut job = jobs.recv_timeout(Duration::from_millis(if follows { 250 } else { 1000 }));
         // Everything that waits, and then one look.
         loop {
+            beat();
             match job {
                 Ok(Job::Stop) | Err(RecvTimeoutError::Disconnected) => return,
                 Ok(Job::Orders(o)) => dock = o.dock,
@@ -266,11 +337,7 @@ fn worker(shared: &Shared, orders: Orders, jobs: mpsc::Receiver<Job>, ask: &(dyn
                         ask(Ask::Problem(e));
                     }
                 }
-                Ok(Job::Panel(p)) => {
-                    if let Err(e) = dock_tray::open_system(p) {
-                        ask(Ask::Problem(e));
-                    }
-                }
+                Ok(Job::Panel(p)) => aside(ask, move || dock_tray::open_system(p)),
                 Ok(Job::Look) => {}
                 Err(RecvTimeoutError::Timeout) => break,
             }
@@ -279,15 +346,40 @@ fn worker(shared: &Shared, orders: Orders, jobs: mpsc::Receiver<Job>, ask: &(dyn
     }
 }
 
-fn carry_out(act: Act, app: &App, dock: &Dock, windows: &[Window], ask: &(dyn Fn(Ask) + Send + Sync)) {
+/// Does what may wait for others on a thread of its own: a program on a drive that is away, or a
+/// question of Windows' own, would hold up the worker.
+fn aside(ask: &Asks, what: impl FnOnce() -> Result<(), String> + Send + 'static) {
+    let (ask, again) = (ask.clone(), ask.clone());
+    let made = std::thread::Builder::new().name("dock-launch".into()).spawn(move || {
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+        }
+        if let Err(e) = what() {
+            ask(Ask::Problem(e));
+        }
+        unsafe { windows::Win32::System::Com::CoUninitialize() };
+    });
+    if let Err(e) = made {
+        again(Ask::Problem(e.to_string()));
+    }
+}
+
+fn launch(pin: &Pin) -> Result<(), String> {
+    // A test never starts a program.
+    #[cfg(test)]
+    return tests::launched(pin);
+    #[cfg(not(test))]
+    shell::start(pin)
+}
+
+fn carry_out(act: Act, app: &App, dock: &Dock, windows: &[Window], ask: &Asks) {
     let pin = || dock.pins.iter().find(|p| apps::same(&p.id, &app.id)).cloned().unwrap_or_else(|| Pin { id: app.id.clone(), name: app.name.clone(), path: app.path.clone(), ..Pin::default() });
     // A window may have closed since, and its number may be another's by now.
     let still = |w: &isize| windows.iter().any(|x| x.id == *w && apps::same(&x.app, &app.id));
     match act {
         Act::Start => {
-            if let Err(e) = shell::start(&pin()) {
-                ask(Ask::Problem(e));
-            }
+            let pin = pin();
+            aside(ask, move || launch(&pin));
         }
         Act::Switch(w) if still(&w) => shell::switch(w),
         Act::Minimise(w) if still(&w) => shell::minimise(w),
@@ -300,7 +392,7 @@ fn carry_out(act: Act, app: &App, dock: &Dock, windows: &[Window], ask: &(dyn Fn
 
 // ---------- the tray ----------
 
-fn tray_worker(shared: &Shared, source: &dyn TraySource, jobs: mpsc::Receiver<TrayJob>, work: &Sender<Job>, ask: &(dyn Fn(Ask) + Send + Sync)) {
+fn tray_worker(shared: &Shared, source: &dyn TraySource, jobs: mpsc::Receiver<TrayJob>, work: &Sender<Job>, ask: &Asks) {
     #[cfg(test)]
     tests::enter();
     let changes = source.watch();
@@ -492,16 +584,22 @@ fn window(class: &str, title: &str, ex: u32) -> Result<HWND, String> {
     Ok(w)
 }
 
-/// A window that ends with its owner.
-struct Own(HWND);
+/// A window that ends with its owner, and is in the list for as long as it is there.
+struct Own(HWND, Windows);
 
 impl Drop for Own {
     fn drop(&mut self) {
         unsafe { DestroyWindow(self.0) };
+        locked(&self.1).retain(|w| *w != self.0 as isize);
     }
 }
 
 impl Own {
+    fn new(list: &Windows, w: HWND) -> Own {
+        locked(list).push(w as isize);
+        Own(w, list.clone())
+    }
+
     fn hide(&self) {
         unsafe {
             if IsWindowVisible(self.0) != 0 {
@@ -583,9 +681,14 @@ struct Desk<'a> {
     accent: [u8; 3],
     work: &'a Sender<Job>,
     tray: &'a Sender<TrayJob>,
+    shared: &'a Shared,
+    news: &'a dyn Fn(),
+    /// When the full-screen windows were last looked for, and the screen the one in front fills.
+    looked_full: u64,
+    filled: Option<Rect>,
 }
 
-fn run(shared: &Shared, work: &Sender<Job>, tray: &Sender<TrayJob>, up: &Sender<Result<(), String>>) -> Result<(), String> {
+fn run(shared: &Shared, work: &Sender<Job>, tray: &Sender<TrayJob>, up: &Sender<Result<(), String>>, news: &dyn Fn()) -> Result<(), String> {
     #[cfg(test)]
     tests::enter();
     // start reports this one, so the thread does not.
@@ -596,9 +699,13 @@ fn run(shared: &Shared, work: &Sender<Job>, tray: &Sender<TrayJob>, up: &Sender<
     };
     shared.thread.store(unsafe { GetCurrentThreadId() }, Ordering::SeqCst);
     shared.beat.store(now_ms(), Ordering::SeqCst);
+    // Nothing is typed here. With text input on, taking the keyboard for a menu can take 2 seconds,
+    // and it can only be put off before the first window.
+    unsafe { windows_sys::Win32::UI::Input::Ime::ImmDisableIME(0) };
     register();
     let painter = Painter::new().map_err(|e| failed(format!("Windows' compositor is not there: {e}")))?;
     let preview = window(PREVIEW_CLASS, "", 0).map_err(failed)?;
+    locked(&shared.windows).push(preview as isize);
     PREVIEW.with(|p| *p.borrow_mut() = Some(Preview::new(preview)));
     unsafe {
         SHELL_MESSAGE.set(RegisterWindowMessageW(wide("SHELLHOOK").as_ptr()));
@@ -628,6 +735,10 @@ fn run(shared: &Shared, work: &Sender<Job>, tray: &Sender<TrayJob>, up: &Sender<
         accent: [0, 0x78, 0xd4],
         work,
         tray,
+        shared,
+        news,
+        looked_full: 0,
+        filled: None,
     };
     let built = desk.build();
     if built.is_err() {
@@ -694,6 +805,7 @@ impl Desk<'_> {
     fn go(&mut self, shared: &Shared) -> Result<(), String> {
         let mut looked = 0;
         let mut frames = Frames::new();
+        let mut asked = 0;
         loop {
             shared.beat.store(now_ms(), Ordering::SeqCst);
             unsafe {
@@ -722,12 +834,18 @@ impl Desk<'_> {
             for (w, e) in EVENTS.with(|q| std::mem::take(&mut *q.borrow_mut())) {
                 self.event(w, e, shared)?;
             }
-            let busy = match self.frame(now) {
-                Ok(busy) => busy,
+            // Drawing only what changes, a dock at rest would never notice that its device is gone,
+            // and stay as an empty place.
+            let gone = now >= asked + 1000 && {
+                asked = now;
+                self.painter.lost()
+            };
+            let drawn = if gone { None } else { self.frame(now).ok() };
+            let busy = match drawn {
+                Some(busy) => busy,
                 // The graphics driver restarted: once more with a new device.
-                Err(_) => {
+                None => {
                     self.painter.renew().map_err(|e| format!("the graphics driver is gone: {e}"))?;
-                    self.strips.iter_mut().for_each(|s| s.nodes.clear());
                     self.build()?;
                     self.frame(now).map_err(|e| format!("drawing failed: {e}"))?
                 }
@@ -790,6 +908,7 @@ impl Desk<'_> {
         self.accent = crate::windows_tools::accent();
         let failed = |e: windows::core::Error| e.to_string();
         if !self.orders.dock.on {
+            self.report();
             return Ok(());
         }
         for (n, (screen, main, scale)) in self.screens.iter().enumerate() {
@@ -815,7 +934,7 @@ impl Desk<'_> {
                 let look_up = |w: &str| (w == "accent").then_some(accent);
                 let back = plate(&model.skin, *scale, &look_up);
                 let title = if model.name.is_empty() { "Dock" } else { &model.name };
-                let paint = Own(window(PAINT_CLASS, title, WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT)?);
+                let paint = Own::new(&self.shared.windows, window(PAINT_CLASS, title, WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT)?);
                 let on = 1i32;
                 unsafe {
                     SetLayeredWindowAttributes(paint.0, 0, 255, LWA_ALPHA);
@@ -824,7 +943,7 @@ impl Desk<'_> {
                 let canvas = Canvas::new(&self.painter, paint.0 as isize).map_err(failed)?;
                 let mut groups = Vec::new();
                 for g in &model.groups {
-                    let touch = Own(window(TOUCH_CLASS, if g.name.is_empty() { title } else { &g.name }, WS_EX_LAYERED)?);
+                    let touch = Own::new(&self.shared.windows, window(TOUCH_CLASS, if g.name.is_empty() { title } else { &g.name }, WS_EX_LAYERED)?);
                     // Not seen, but there for the pointer.
                     unsafe { SetLayeredWindowAttributes(touch.0, 0, 1, LWA_ALPHA) };
                     let id = format!("{n}/{}", g.id);
@@ -905,14 +1024,48 @@ impl Desk<'_> {
             s.rect = outer(scene::window(&s.strip, s.halo));
             s.nodes.clear();
         }
+        self.report();
     }
 
+    /// Says whether there is anything to click. The strips are only on screens that are there. A
+    /// group that is hidden counts: it comes at a touch of its edge.
+    fn report(&self) {
+        let clicks = |g: &Group, l: &Laid| g.cells.iter().enumerate().any(|(n, c)| c.1 != Target::None && l.items.get(n).copied().flatten().is_some());
+        let now = self.strips.iter().any(|s| s.groups.iter().zip(&s.layout.groups).any(|(g, l)| clicks(g, l)));
+        if self.shared.usable.swap(now, Ordering::SeqCst) != now {
+            (self.news)();
+        }
+    }
+
+    /// Which windows fill a screen, by the rules of the hidden taskbar. A window can do so where it
+    /// stands, which nothing tells, so this looks for itself.
+    fn look_full(&mut self, now: u64) {
+        const EACH_MS: u64 = 100;
+        if now < self.looked_full + EACH_MS {
+            return;
+        }
+        self.looked_full = now;
+        let mut all: Vec<isize> = self.windows.iter().filter(|w| !w.minimised && !w.elsewhere).map(|w| w.id).collect();
+        let front = shell::front();
+        // It may be one without a button, as many games are.
+        all.push(front);
+        let filling = taskbar::filling(&all);
+        self.filled = filling.iter().find(|f| f.0 == front).map(|f| f.1);
+        for (o, id) in self.over.iter_mut().zip(&all) {
+            match filling.iter().find(|f| f.0 == *id) {
+                Some(f) => (o.rect, o.full) = (f.1, true),
+                None => o.full = false,
+            }
+        }
+    }
     /// One look at the pointer and one frame. True when another has to follow at once.
     fn frame(&mut self, now: u64) -> windows::core::Result<bool> {
         let at = pointer();
         let times = self.orders.times;
         let mut busy = false;
         let mut spot = None;
+        let mut parts = Vec::new();
+        self.look_full(now);
         // A look round the corner and not more: the mark on the icon stays.
         let news = self.attention.iter().any(|a| now < a.1 + PEEK_MS);
         let visits: Vec<Rect> = if taskbar::visiting() { taskbar::bars_now().into_iter().filter_map(|b| b.rect).collect() } else { Vec::new() };
@@ -920,7 +1073,7 @@ impl Desk<'_> {
         for (sn, s) in self.strips.iter_mut().enumerate() {
             let (along, across) = s.strip.point(at);
             let here = inside(at, s.strip.screen);
-            let full = full_screen(&self.over, s.strip.screen);
+            let full = self.filled == Some(s.strip.screen) || full_screen(&self.over, s.strip.screen);
             let whole = s.model.whole_edge && here && across <= EDGE;
             let mut nodes = Vec::new();
             for (gn, g) in s.groups.iter_mut().enumerate() {
@@ -940,6 +1093,10 @@ impl Desk<'_> {
                 let o = g.part.step(now, g.show, around, times, self.animate);
                 busy |= o.moving;
                 g.far = if rest.is_empty() { 0.0 } else { o.far };
+                if g.far > 0.0 || (o.moving && !rest.is_empty()) {
+                    // Its own place from the first step to the last, so a notification moves once.
+                    parts.push(BarNow { window: g.touch.0 as isize, monitor: s.strip.screen, edge: s.strip.edge, rect: Some(place) });
+                }
                 if let Some(h) = hit {
                     spot = Some(Spot { strip: sn, group: gn, hit: h });
                     g.at = along;
@@ -996,6 +1153,7 @@ impl Desk<'_> {
                 busy = true;
             }
         }
+        super::set_parts(parts);
         self.point(now, at, spot, on_preview);
         Ok(busy)
     }
@@ -1078,6 +1236,11 @@ impl Desk<'_> {
         let preview = PREVIEW.with(|p| p.borrow().as_ref().is_some_and(|p| p.window() == window));
         match e {
             Event::Screens => {
+                // At once: a screen may have gone, and all that could be clicked with it.
+                let screens = shell::screens();
+                if !screens.is_empty() {
+                    self.screens = screens;
+                }
                 let _ = self.work.send(Job::Look);
                 return self.build();
             }
@@ -1154,10 +1317,14 @@ impl Desk<'_> {
                 self.close_preview();
                 let owner = self.strips[spot.strip].groups[spot.group].touch.0;
                 shared.menu.store(true, Ordering::SeqCst);
-                let chosen = show_menu(owner, &lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), at);
+                let (chosen, front) = show_menu(owner, &lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), at);
                 shared.beat.store(now_ms(), Ordering::SeqCst);
                 shared.menu.store(false, Ordering::SeqCst);
-                if let Some(l) = chosen.and_then(|n| lines.get(n)) {
+                let chosen = chosen.and_then(|n| lines.get(n));
+                if !chosen.is_some_and(|l| takes_keyboard(&l.act)) {
+                    unsafe { SetForegroundWindow(front as HWND) };
+                }
+                if let Some(l) = chosen {
                     let _ = self.work.send(Job::Do(l.act.clone(), app));
                 }
             }
@@ -1188,13 +1355,19 @@ impl Desk<'_> {
     }
 }
 
-/// Windows' own menu. It has to have the keyboard, so the app in front gets it back when nothing
-/// was chosen.
-fn show_menu(owner: HWND, lines: &[&str], at: (i32, i32)) -> Option<usize> {
+/// Whether another window gets the keyboard by this. After anything else the app that had it
+/// before the menu gets it back.
+fn takes_keyboard(act: &Act) -> bool {
+    matches!(act, Act::Start | Act::Switch(_))
+}
+
+/// Windows' own menu, and the window that was in front before it: a menu has to have the keyboard.
+fn show_menu(owner: HWND, lines: &[&str], at: (i32, i32)) -> (Option<usize>, isize) {
     unsafe {
+        let front = GetForegroundWindow();
         let menu = CreatePopupMenu();
         if menu.is_null() {
-            return None;
+            return (None, front as isize);
         }
         for (n, text) in lines.iter().enumerate() {
             if text.is_empty() {
@@ -1203,17 +1376,12 @@ fn show_menu(owner: HWND, lines: &[&str], at: (i32, i32)) -> Option<usize> {
                 AppendMenuW(menu, MF_STRING, n + 1, wide(text).as_ptr());
             }
         }
-        let front = GetForegroundWindow();
         SetForegroundWindow(owner);
         let chosen = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, at.0, at.1, owner, null());
         // Windows asks for this, or the next menu may close by itself.
         PostMessageW(owner, WM_NULL, 0, 0);
         DestroyMenu(menu);
-        if chosen <= 0 {
-            SetForegroundWindow(front);
-            return None;
-        }
-        Some(chosen as usize - 1)
+        ((chosen > 0).then(|| chosen as usize - 1), front as isize)
     }
 }
 
@@ -1234,6 +1402,28 @@ pub(super) mod tests {
     static ROUNDS: AtomicUsize = AtomicUsize::new(0);
     static STALL_MS: AtomicU64 = AtomicU64::new(0);
     static BREAK: AtomicBool = AtomicBool::new(false);
+    /// How long the worker's next look and the next start of an app take.
+    static WORK_STALL_MS: AtomicU64 = AtomicU64::new(0);
+    static LAUNCH_MS: AtomicU64 = AtomicU64::new(0);
+    static LAUNCHED: Mutex<Vec<Pin>> = Mutex::new(Vec::new());
+    static GONE: AtomicBool = AtomicBool::new(false);
+    static NEWS: AtomicUsize = AtomicUsize::new(0);
+
+    pub(super) fn each_look() {
+        std::thread::sleep(Duration::from_millis(WORK_STALL_MS.swap(0, Ordering::SeqCst)));
+    }
+
+    pub(super) fn launched(pin: &Pin) -> Result<(), String> {
+        std::thread::sleep(Duration::from_millis(LAUNCH_MS.swap(0, Ordering::SeqCst)));
+        locked(&LAUNCHED).push(pin.clone());
+        Ok(())
+    }
+
+    /// The graphics device was taken away, once.
+    pub(in crate::dock) fn device_gone() -> bool {
+        GONE.swap(false, Ordering::SeqCst)
+    }
+
     /// One dock at a time: they share the pointer above.
     static ALONE: Mutex<()> = Mutex::new(());
 
@@ -1311,8 +1501,14 @@ pub(super) mod tests {
             locked(&TRAYED).clear();
             let ended = Arc::new(AtomicBool::new(false));
             let e = ended.clone();
-            let host = Host::start(Orders { dock, times: TIMES }, Arc::new(FakeTray), |_| {}, move || e.store(true, Ordering::SeqCst)).unwrap();
+            let host = Host::start(Orders { dock, times: TIMES }, Arc::new(FakeTray), |_| {}, move || e.store(true, Ordering::SeqCst), || drop(NEWS.fetch_add(1, Ordering::SeqCst))).unwrap();
             Run { host: Some(host), ended, screen }
+        }
+        fn beats(&self) -> bool {
+            self.host.as_ref().unwrap().pulse().beats(now_ms())
+        }
+        fn usable(&self) -> bool {
+            self.host.as_ref().unwrap().pulse().usable()
         }
         fn stop(mut self) {
             self.host.take().unwrap().stop();
@@ -1523,26 +1719,179 @@ pub(super) mod tests {
         });
     }
 
-    /// What brings Windows' taskbar back: `alive` says no, or `ended` is called.
+    /// What brings Windows' taskbar back: `beats` says no, or `ended` is called.
     #[test]
     fn a_hang_and_a_fault_are_both_noticed() {
         with_dock("dock-ends", |all| {
             let run = Run::start(all, side(Show::Always, Show::Always));
             soon("it stands", || shown(PAINT_CLASS).len() == 1);
-            assert!(run.host.as_ref().unwrap().alive());
+            assert!(run.beats());
             STALL_MS.store(6500, Ordering::SeqCst);
             let begun = Instant::now();
-            soon("the hang is noticed", || !run.host.as_ref().unwrap().alive());
+            soon("the hang is noticed", || !run.beats());
             assert!(begun.elapsed() >= Duration::from_millis(4500), "a short wait is no hang");
             assert!(!run.ended.load(Ordering::SeqCst));
-            soon("it goes on", || run.host.as_ref().unwrap().alive());
+            soon("it goes on", || run.beats());
             BREAK.store(true, Ordering::SeqCst);
             soon("the end is told", || run.ended.load(Ordering::SeqCst));
             soon("no window stays", || shown(PAINT_CLASS).is_empty() && shown(TOUCH_CLASS).is_empty());
+            assert!(!run.usable());
             run.stop();
         });
     }
 
+    #[test]
+    fn a_dock_that_hangs_lets_the_pointer_through() {
+        with_dock("dock-harmless", |all| {
+            let below = app(all, "Below", (-32000, -32000, -31000, -31000));
+            let run = Run::start(all, side(Show::Always, Show::Always));
+            soon("it stands", || shown(TOUCH_CLASS).len() == 2);
+            let s = run.screen;
+            unsafe { SetWindowPos(below, null_mut(), s.0, s.1, s.2 - s.0, s.3 - s.1, SWP_NOZORDER | SWP_NOACTIVATE) };
+            let at: Vec<_> = shown(TOUCH_CLASS).iter().map(|t| middle(t.1)).collect();
+            STALL_MS.store(4000, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(at.iter().all(|p| class_at(*p) == TOUCH_CLASS));
+            let pulse = run.host.as_ref().unwrap().pulse();
+            let begun = Instant::now();
+            pulse.disarm();
+            assert!(begun.elapsed() < Duration::from_millis(500), "does not wait for it");
+            soon("clicks reach what is below", || at.iter().all(|p| class_at(*p) == APP));
+            assert!(begun.elapsed() < Duration::from_millis(2000), "while it still hangs");
+            // It is known to be there still, so that no other is started beside it.
+            let Run { host, ended, .. } = run;
+            let left = host.unwrap().stop();
+            assert!(!left.is_empty());
+            soon("it ends once it can", || left.iter().all(|t| t.is_finished()));
+            assert!(!ended.load(Ordering::SeqCst), "it was let go, so its end is no news");
+            soon("no window stays", || shown(PAINT_CLASS).is_empty() && shown(TOUCH_CLASS).is_empty());
+        });
+    }
+
+    #[test]
+    fn a_dock_with_nothing_to_click_says_so() {
+        with_dock("dock-bare", |all| {
+            let one_screen = shell::screens().len() == 1;
+            let with = |change: &dyn Fn(&mut StripModel)| {
+                let mut d = side(Show::Hide, Show::Hide);
+                change(&mut d.strips[0]);
+                Orders { dock: d, times: TIMES }
+            };
+            // Hidden groups count: they come at a touch.
+            let run = Run::start(all, side(Show::Hide, Show::Hide));
+            soon("there is something", || run.usable());
+            let host = run.host.as_ref().unwrap();
+            let bare: [(&str, &dyn Fn(&mut StripModel)); 4] = [
+                ("no group", &|s| s.groups.clear()),
+                ("empty groups", &|s| s.groups.iter_mut().for_each(|g| g.pieces.clear())),
+                ("unknown pieces", &|s| s.groups.iter_mut().for_each(|g| g.pieces = vec![Piece::of("later")])),
+                ("nothing that takes a click", &|s| s.groups.iter_mut().for_each(|g| g.pieces = vec![Piece::of("spacer")])),
+            ];
+            for (what, change) in bare {
+                let before = NEWS.load(Ordering::SeqCst);
+                host.give(with(change));
+                soon(what, || !run.usable());
+                assert!(NEWS.load(Ordering::SeqCst) > before, "{what} is told");
+                host.give(with(&|_| ()));
+                soon("there is something again", || run.usable());
+            }
+            if one_screen {
+                host.give(with(&|s| s.screens = super::super::model::Screens::Others));
+                soon("no such screen", || !run.usable());
+            }
+            run.stop();
+        });
+    }
+
+    #[test]
+    fn a_slow_start_of_an_app_holds_nothing_up_and_a_stuck_worker_is_a_hang() {
+        with_dock("dock-worker", |all| {
+            let _a = app(all, "First", (50, 50, 650, 450));
+            let run = Run::start(all, side(Show::Always, Show::Always));
+            let shared = run.host.as_ref().unwrap().shared.clone();
+            soon("it knows the app", || !locked(&shared.found).facts.apps.is_empty());
+            let known = locked(&shared.found).facts.apps[0].clone();
+            LAUNCH_MS.store(3500, Ordering::SeqCst);
+            locked(&LAUNCHED).clear();
+            let _ = run.host.as_ref().unwrap().work.send(Job::Do(Act::Start, known.clone()));
+            for _ in 0..30 {
+                std::thread::sleep(Duration::from_millis(100));
+                assert!(now_ms().saturating_sub(shared.work_beat.load(Ordering::SeqCst)) < 2500, "the worker goes on");
+            }
+            soon("the app is started", || locked(&LAUNCHED).iter().any(|p| p.id == known.id));
+
+            WORK_STALL_MS.store(17_000, Ordering::SeqCst);
+            let begun = Instant::now();
+            while run.beats() {
+                assert!(begun.elapsed() < Duration::from_secs(20), "nobody noticed");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert!(begun.elapsed() > Duration::from_secs(13), "a slow look is no hang");
+            soon("it goes on", || run.beats());
+            run.stop();
+        });
+    }
+
+    #[test]
+    fn a_lost_graphics_device_is_replaced_at_rest() {
+        with_dock("dock-device", |all| {
+            let run = Run::start(all, side(Show::Always, Show::Always));
+            soon("it stands", || shown(PAINT_CLASS).len() == 1);
+            std::thread::sleep(Duration::from_millis(500));
+            let before = shown(PAINT_CLASS)[0].0;
+            GONE.store(true, Ordering::SeqCst);
+            // Its strips are made anew, with nobody touching it.
+            soon("it is drawn again", || shown(PAINT_CLASS).first().is_some_and(|w| w.0 != before));
+            assert!(run.beats() && !run.ended.load(Ordering::SeqCst));
+            run.stop();
+        });
+    }
+
+    #[test]
+    fn a_window_that_goes_full_screen_where_it_stands_has_the_screen_at_once() {
+        with_dock("dock-in-place", |all| {
+            let run = Run::start(all, side(Show::Always, Show::Always));
+            let s = run.screen;
+            let film = app(all, "Film", (s.0 + 50, s.1 + 50, s.0 + 850, s.1 + 650));
+            let shared = run.host.as_ref().unwrap().shared.clone();
+            soon("it knows the window", || locked(&shared.found).windows.iter().any(|w| w.id == film as isize));
+            soon("it stands", || shown(TOUCH_CLASS).len() == 2);
+            std::thread::sleep(Duration::from_millis(300));
+            // Right after a look of the worker, which has its next one a second later.
+            let beat = shared.work_beat.load(Ordering::SeqCst);
+            soon("the worker has just looked", || shared.work_beat.load(Ordering::SeqCst) != beat);
+            unsafe {
+                SetWindowLongPtrW(film, GWL_STYLE, (WS_POPUP | WS_VISIBLE) as isize);
+                SetWindowPos(film, null_mut(), s.0, s.1, s.2 - s.0, s.3 - s.1, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+            }
+            let begun = Instant::now();
+            soon("the dock is gone", || shown(PAINT_CLASS).is_empty() && shown(TOUCH_CLASS).is_empty());
+            assert!(begun.elapsed() < Duration::from_millis(600), "{:?}", begun.elapsed());
+            run.stop();
+        });
+    }
+
+    #[test]
+    fn says_where_it_is_while_it_is_in_view() {
+        with_dock("dock-parts", |all| {
+            let run = Run::start(all, side(Show::Hide, Show::Always));
+            let s = run.screen;
+            soon("the tray stands", || crate::dock::parts().len() == 1);
+            let p = crate::dock::parts()[0];
+            assert_eq!((p.edge, p.monitor), (Edge::Right, s));
+            assert!(p.rect.is_some_and(|r| r.2 <= s.2 && r.1 > (s.1 + s.3) / 2), "{p:?}");
+            point_at((s.2 - 1, (s.1 + s.3) / 2));
+            soon("and the apps", || crate::dock::parts().len() == 2);
+            run.stop();
+            assert!(crate::dock::parts().is_empty());
+        });
+    }
+
+    #[test]
+    fn only_a_window_that_comes_up_takes_the_keyboard() {
+        assert!(takes_keyboard(&Act::Start) && takes_keyboard(&Act::Switch(1)));
+        assert!(![Act::Pin, Act::Unpin, Act::Close(vec![1]), Act::Minimise(1), Act::Nothing].iter().any(takes_keyboard));
+    }
     /// The picture Windows has of a window: blue, green, red, alpha.
     fn picture_of(w: HWND, r: Rect) -> Option<Vec<u8>> {
         use windows_sys::Win32::Graphics::Gdi::*;
@@ -1623,7 +1972,7 @@ pub(super) mod tests {
     #[test]
     #[ignore]
     fn measures_what_the_parts_take() {
-        with_dock("dock-parts", |all| {
+        with_dock("dock-memory", |all| {
             DESKTOP.store(all.desktop, Ordering::SeqCst);
             std::thread::spawn(|| {
                 enter();

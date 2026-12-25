@@ -175,7 +175,6 @@ impl Shell {
                 continue;
             }
             let rect = frame_of(w);
-            let framed = style & WS_CAPTION == WS_CAPTION || style & WS_THICKFRAME != 0;
             found.push(Window {
                 id: w as isize,
                 app,
@@ -183,12 +182,14 @@ impl Shell {
                 title,
                 rect,
                 minimised: style & WS_MINIMIZE != 0,
-                // With the taskbar away a maximised window covers the screen as well.
-                full: !(framed && style & WS_MAXIMIZE != 0) && style & WS_MINIMIZE == 0,
+                full: false,
                 elsewhere: cloaked != 0,
             });
         }
         self.known.retain(|k, _| keys.contains(k));
+        // The hidden taskbar's own rules: with it away a maximised window covers the screen as well.
+        let filling = crate::taskbar::filling(&found.iter().filter(|w| !w.minimised).map(|w| w.id).collect::<Vec<_>>());
+        found.iter_mut().for_each(|w| w.full = filling.iter().any(|f| f.0 == w.id));
         found
     }
 }
@@ -271,20 +272,77 @@ pub fn name(id: &str) -> Option<String> {
     }
 }
 
-/// Starts an app, or another window of it.
+/// What to try to start an app with, in this order: what to open, and with what arguments.
+fn ways(pin: &Pin) -> Vec<(String, String)> {
+    let by_path = (!pin.path.is_empty()).then(|| (pin.path.clone(), pin.args.clone()));
+    if !is_app_id(&pin.id) {
+        return by_path.into_iter().collect();
+    }
+    // By its id an app is started without arguments, so one that was pinned with some goes by its
+    // program. An id a program made up for its windows is not in Windows' list of apps.
+    let by_id = (format!(r"shell:AppsFolder\{}", pin.id), String::new());
+    if pin.args.trim().is_empty() {
+        std::iter::once(by_id).chain(by_path).collect()
+    } else {
+        by_path.into_iter().chain([by_id]).collect()
+    }
+}
+
+/// Starts an app, or another window of it. May wait, so not on the worker thread.
 pub fn start(pin: &Pin) -> Result<(), String> {
-    let (file, args) = if is_app_id(&pin.id) { (format!(r"shell:AppsFolder\{}", pin.id), "") } else { (pin.path.clone(), pin.args.as_str()) };
-    if file.is_empty() {
+    let ways = ways(pin);
+    if ways.is_empty() {
         return Err("Ace Rig does not know how to start this app.".into());
     }
-    if open(&file, args) {
+    let name = if pin.name.is_empty() { "The app" } else { &pin.name };
+    if elevated() {
+        // Nothing the user clicks on a dock may run as administrator only because Ace Rig does.
+        // Explorer does not, and starts it. It says itself if that fails.
+        let way = if ways[0].0.starts_with("shell:") || std::path::Path::new(&ways[0].0).is_file() { &ways[0] } else { ways.last().unwrap_or(&ways[0]) };
+        return open_through_explorer(&way.0, &way.1).map_err(|e| format!("{name} was not started: Ace Rig runs as administrator, and Windows Explorer did not start the app without those rights ({e})."));
+    }
+    if ways.iter().any(|(file, args)| open(file, args)) {
         return Ok(());
     }
-    // An id a program made up for its windows is not in Windows' list of apps.
-    if is_app_id(&pin.id) && !pin.path.is_empty() && open(&pin.path, &pin.args) {
-        return Ok(());
+    Err(format!("{name} did not start."))
+}
+
+/// Whether Ace Rig runs with more rights than the user's other programs. Not so where Windows
+/// does not tell the two apart, as with User Account Control off.
+fn elevated() -> bool {
+    use windows_sys::Win32::Security::{GetTokenInformation, TokenElevationType, TokenElevationTypeFull, TOKEN_QUERY};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    let (mut token, mut kind, mut n) = (std::ptr::null_mut(), 0i32, 0u32);
+    unsafe {
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            // Not known. The careful way works for everyone.
+            return true;
+        }
+        let known = GetTokenInformation(token, TokenElevationType, (&mut kind as *mut i32).cast(), 4, &mut n) != 0;
+        CloseHandle(token);
+        !known || kind == TokenElevationTypeFull
     }
-    Err(format!("{} did not start.", if pin.name.is_empty() { "The app" } else { &pin.name }))
+}
+
+/// Asks the desktop's own window in Explorer to open something. That is Microsoft's documented way
+/// to start a program without one's own rights as administrator.
+fn open_through_explorer(file: &str, args: &str) -> windows::core::Result<()> {
+    use windows::core::Interface;
+    use windows::Win32::System::Com::{CoAllowSetForegroundWindow, CoCreateInstance, IDispatch, IServiceProvider, CLSCTX_LOCAL_SERVER};
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::UI::Shell::{IShellBrowser, IShellDispatch2, IShellFolderViewDual, IShellWindows, SID_STopLevelBrowser, ShellWindows, CSIDL_DESKTOP, SVGIO_BACKGROUND, SWC_DESKTOP, SWFO_NEEDDISPATCH};
+    unsafe {
+        let all: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)?;
+        let mut window = 0;
+        let desktop = all.FindWindowSW(&VARIANT::from(CSIDL_DESKTOP as i32), &VARIANT::default(), SWC_DESKTOP, &mut window, SWFO_NEEDDISPATCH)?;
+        let browser: IShellBrowser = desktop.cast::<IServiceProvider>()?.QueryService(&SID_STopLevelBrowser)?;
+        let view: IDispatch = browser.QueryActiveShellView()?.GetItemObject(SVGIO_BACKGROUND)?;
+        let shell: IShellDispatch2 = view.cast::<IShellFolderViewDual>()?.Application()?.cast()?;
+        // So that the app may come to the front. It starts without this too.
+        let _ = CoAllowSetForegroundWindow(&shell, None);
+        let folder = std::path::Path::new(file).parent().filter(|_| !file.starts_with("shell:")).map(|p| p.display().to_string()).unwrap_or_default();
+        shell.ShellExecute(&BSTR::from(file), &VARIANT::from(args), &VARIANT::from(folder.as_str()), &VARIANT::from("open"), &VARIANT::from(SW_SHOWNORMAL))
+    }
 }
 
 fn open(file: &str, args: &str) -> bool {
@@ -294,7 +352,6 @@ fn open(file: &str, args: &str) -> bool {
     // Anything over 32 means it worked.
     (unsafe { ShellExecuteW(std::ptr::null_mut(), wide("open").as_ptr(), wide(file).as_ptr(), given, none, SW_SHOWNORMAL) }) as isize > 32
 }
-
 /// Brings a window to the front. Allowed because the user has just clicked on a window of ours.
 pub fn switch(w: isize) {
     let w = w as HWND;
@@ -326,15 +383,36 @@ pub fn close(all: &[isize]) {
 pub fn open_start() -> Result<(), String> {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, VK_LWIN};
     let key = |flags: u32| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_LWIN, wScan: 0, dwFlags: KEYEVENTF_EXTENDEDKEY | flags, time: 0, dwExtraInfo: 0 } } };
-    let keys = [key(0), key(KEYEVENTF_KEYUP)];
-    let sent = unsafe { SendInput(keys.len() as u32, keys.as_ptr(), std::mem::size_of::<INPUT>() as i32) };
-    if sent == keys.len() as u32 {
+    let tapped = tap(&mut |up: &[bool]| {
+        let keys: Vec<INPUT> = up.iter().map(|up| key(if *up { KEYEVENTF_KEYUP } else { 0 })).collect();
+        unsafe { SendInput(keys.len() as u32, keys.as_ptr(), std::mem::size_of::<INPUT>() as i32) }
+    });
+    if tapped {
         Ok(())
     } else {
         Err("Windows did not let Ace Rig open Start.".into())
     }
 }
 
+/// Presses a key and lets go of it. `send` takes what to do in order, true for letting go, and says
+/// how much of that Windows took. If it took only the press, letting go is sent again: the Windows
+/// key held down would turn every key after it into a shortcut.
+fn tap(send: &mut dyn FnMut(&[bool]) -> u32) -> bool {
+    const TRIES: u32 = 5;
+    match send(&[false, true]) {
+        2 => true,
+        0 => false,
+        _ => {
+            for _ in 0..TRIES {
+                if send(&[true]) == 1 {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            true
+        }
+    }
+}
 /// Frames a second of the fastest screen.
 pub fn refresh_rate() -> u32 {
     use windows_sys::Win32::Graphics::Gdi::{EnumDisplaySettingsW, DEVMODEW, ENUM_CURRENT_SETTINGS, MONITORINFOEXW};
@@ -414,5 +492,31 @@ mod tests {
         assert_eq!(c.len(), 2);
         assert!(c.iter().all(|l| l.chars().any(char::is_numeric)), "{c:?}");
         assert_eq!(clock(false).len(), 1);
+    }
+
+    #[test]
+    fn a_pressed_key_is_always_let_go() {
+        let run = |takes: &[u32]| {
+            let (mut asked, mut takes) = (Vec::new(), takes.iter().copied());
+            let done = tap(&mut |k| {
+                asked.push(k.to_vec());
+                takes.next().unwrap()
+            });
+            (done, asked)
+        };
+        assert_eq!(run(&[2]), (true, vec![vec![false, true]]));
+        assert_eq!(run(&[0]), (false, vec![vec![false, true]]));
+        assert_eq!(run(&[1, 0, 1]), (true, vec![vec![false, true], vec![true], vec![true]]));
+    }
+
+    #[test]
+    fn a_pinned_app_keeps_its_arguments() {
+        let pin = |id: &str, path: &str, args: &str| Pin { id: id.into(), path: path.into(), args: args.into(), ..Pin::default() };
+        let way = |f: &str, a: &str| (f.to_string(), a.to_string());
+        assert_eq!(ways(&pin(r"c:\a.exe", r"C:\a.exe", "--x 1")), [way(r"C:\a.exe", "--x 1")]);
+        assert_eq!(ways(&pin("Some.App", r"C:\a.exe", "--x 1")), [way(r"C:\a.exe", "--x 1"), way(r"shell:AppsFolder\Some.App", "")]);
+        assert_eq!(ways(&pin("Some.App", r"C:\a.exe", "")), [way(r"shell:AppsFolder\Some.App", ""), way(r"C:\a.exe", "")]);
+        assert_eq!(ways(&pin("Some.App", "", ""))[0].0, r"shell:AppsFolder\Some.App");
+        assert!(ways(&pin(r"c:\gone.exe", "", "")).is_empty());
     }
 }

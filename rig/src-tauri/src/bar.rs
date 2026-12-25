@@ -5,7 +5,7 @@ use crate::hook::{self, Align, HookConfig, HookEvent, HookStatus, Look, Shape};
 use crate::taskbar::{self, BarInfo, Edge, HideOptions, Rect};
 use crate::{data_dir, dock, game, panel, show_popup, store_settings, AppState};
 use serde::{Deserialize, Deserializer, Serialize};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{mpsc, Mutex, TryLockError};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition};
@@ -435,6 +435,22 @@ pub fn hides(bar: &Bar) -> bool {
     (bar.hide || (bar.tucked && dock::stands())) && !hook::used()
 }
 
+/// The guard, which would bring the taskbar back after a crash, did not start.
+static UNGUARDED: AtomicBool = AtomicBool::new(false);
+const NO_GUARD: &str = "Windows' taskbar stays, because the helper that would bring it back if Ace Rig crashed did not start.";
+
+/// Whether to hide the taskbar, and whether as the dock wants it. For the dock it only goes with
+/// the guard there: nothing else brings it back then. The user's own hiding never asked for that,
+/// as a touch of the edge brings the taskbar out.
+fn allowed(wants: bool, own: bool, dock: bool, guarded: bool) -> (bool, bool) {
+    (wants && (own || guarded), dock && guarded)
+}
+
+/// Why the taskbar stays although the dock is on, if it is this.
+pub fn dock_unguarded() -> Option<&'static str> {
+    (dock::stands() && UNGUARDED.load(Ordering::SeqCst)).then_some(NO_GUARD)
+}
+
 /// Hides or shows the taskbar as the saved choice says. One at a time, and never on the way
 /// out: the choice is read inside the lock, so the last one made wins.
 fn apply_hide(app: &AppHandle) {
@@ -445,15 +461,19 @@ fn apply_hide(app: &AppHandle) {
     }
     let bar = saved(app);
     taskbar::set_hide_options(bar.hide_options());
-    taskbar::set_tuck(tuck(bar.tucked && dock::stands(), app.state::<AppState>().settings.lock().unwrap().dock.taskbar_with_start));
-    let hide = hides(&bar);
-    if hide == taskbar::hidden() {
-        return;
-    }
-    if hide {
-        if let Err(e) = taskbar::start_guard() {
+    let wants = hides(&bar);
+    // Does nothing while the guard is alive.
+    let guard = if wants { taskbar::start_guard() } else { Ok(()) };
+    let guarded = guard.is_ok();
+    if UNGUARDED.swap(!guarded, Ordering::SeqCst) == guarded {
+        if let Err(e) = guard {
             log(&format!("the taskbar guard did not start: {e}"));
         }
+    }
+    let (hide, stands) = allowed(wants, bar.hide, bar.tucked && dock::stands(), guarded);
+    taskbar::set_tuck(tuck(stands, app.state::<AppState>().settings.lock().unwrap().dock.taskbar_with_start));
+    if hide == taskbar::hidden() {
+        return;
     }
     // The taskbar stays on screen while the tray menu is open.
     let app = app.clone();
@@ -565,7 +585,10 @@ pub fn check_edge(app: &AppHandle) {
     }
     let (bar, stays) = (saved(app), waits());
     let back = STAYED.swap(stays, Ordering::SeqCst) && !stays && bar.hook;
-    if back || hides(&bar) != taskbar::hidden() {
+    // Without its guard the taskbar cannot go for the dock. That is tried again now and then.
+    static TRIED: AtomicU32 = AtomicU32::new(0);
+    let no_use = UNGUARDED.load(Ordering::SeqCst) && !bar.hide && TRIED.fetch_add(1, Ordering::SeqCst) % 30 != 0;
+    if back || (hides(&bar) != taskbar::hidden() && !no_use) {
         // Explorer has restarted, or has just had a size of ours after all.
         let app = app.clone();
         std::thread::spawn(move || {
@@ -681,15 +704,15 @@ fn tuck(stands: bool, with_start: bool) -> taskbar::Tuck {
 /// The dock came or went: the taskbar goes away or comes back, as the user has it without one.
 pub fn dock_changed(app: &AppHandle) -> Result<(), String> {
     let bar = saved(app);
-    let result = if bar.away() && bar.hook && !waits() {
-        // Its own size has to go before it is hidden, as when hiding is turned on.
-        apply_hook(app, false, None)
-    } else {
-        Ok(())
-    };
-    apply_hide(app);
-    if !bar.away() && bar.hook && !waits() {
-        let _ = apply_hook(app, false, None);
+    let going = hides(&bar);
+    if !going {
+        // Into view before anything else: the part inside Explorer may take seconds to answer.
+        apply_hide(app);
+    }
+    // On its way out its own size has to go before it is hidden, as when hiding is turned on.
+    let result = if bar.hook && !waits() { apply_hook(app, false, None) } else { Ok(()) };
+    if going {
+        apply_hide(app);
     }
     announce(app);
     result
@@ -1039,6 +1062,10 @@ mod tests {
         assert_eq!((tuck(false, false), tuck(false, true)), (taskbar::Tuck::No, taskbar::Tuck::No));
         // With no dock standing, one that is only wanted does not take the taskbar away.
         assert!(!dock::stands() && !hides(&b));
+        // Never for the dock without the guard, and the user's own hiding as before.
+        assert_eq!((allowed(true, false, true, true), allowed(true, false, true, false)), ((true, true), (false, false)));
+        assert_eq!((allowed(true, true, true, false), allowed(true, true, false, false)), ((true, false), (true, false)));
+        assert_eq!(allowed(false, true, false, true), (false, false));
         let read: Bar = serde_json::from_value(serde_json::to_value(&b).unwrap()).unwrap();
         assert_eq!(read, Bar { slide_ms: 300, ..own });
     }

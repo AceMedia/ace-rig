@@ -6,6 +6,7 @@
 
 pub mod apps;
 pub mod layout;
+pub mod live;
 pub mod model;
 pub mod pieces;
 pub mod pixels;
@@ -22,6 +23,7 @@ pub mod paint;
 #[cfg(windows)]
 pub mod shell;
 
+use crate::taskbar::BarNow;
 use crate::{bar, game, store_settings, AppState};
 use model::{Dock, Pin, KINDS, PRESETS, WORDS};
 use serde::Serialize;
@@ -29,14 +31,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager};
 
-/// The dock is there, so Windows' taskbar may be away.
+/// The dock is there and has something to click, so Windows' taskbar may be away.
 static STANDS: AtomicBool = AtomicBool::new(false);
 static QUITTING: AtomicBool = AtomicBool::new(false);
 /// Why it last did not start or ended by itself.
 static ERROR: Mutex<Option<String>> = Mutex::new(None);
-/// How often it ended by itself. After a few times it stays off until it is turned on again.
-static FELL: Mutex<u32> = Mutex::new(0);
-const MOST_FALLS: u32 = 3;
 
 pub fn stands() -> bool {
     STANDS.load(Ordering::SeqCst)
@@ -69,157 +68,38 @@ fn update(app: &AppHandle, f: impl FnOnce(&mut Dock) -> Result<(), String>) -> R
 // ---------- running it ----------
 
 #[cfg(windows)]
-mod running {
-    use super::*;
-    use crate::dock_tray::{Options, TrayReader, TraySource};
-    use host::{Ask, Host, Orders};
-    use std::sync::Arc;
-
-    static HOST: Mutex<Option<Host>> = Mutex::new(None);
-
-    /// Where the tray icons come from. Another source takes its place here.
-    fn source() -> Arc<dyn TraySource> {
-        Arc::new(TrayReader::start(Options::default()))
-    }
-
-    /// Makes what runs match what is saved.
-    pub fn apply(app: &AppHandle) {
-        let mut host = locked(&HOST);
-        let dock = saved(app);
-        let on = dock.on && !QUITTING.load(Ordering::SeqCst) && *locked(&FELL) < MOST_FALLS;
-        let orders = Orders { dock, times: bar::times(app) };
-        match (host.is_some(), on) {
-            (true, true) => {
-                if let Some(h) = &*host {
-                    h.give(orders);
-                }
-            }
-            (false, true) => {
-                let (asks, ends) = (app.clone(), app.clone());
-                let started = Host::start(orders, source(), move |a| answer(&asks, a), move || fell(&ends));
-                match started {
-                    Ok(h) => {
-                        *host = Some(h);
-                        *locked(&ERROR) = None;
-                        STANDS.store(true, Ordering::SeqCst);
-                    }
-                    Err(e) => {
-                        log(&format!("it did not start: {e}"));
-                        *locked(&ERROR) = Some(format!("The dock did not start: {e}."));
-                    }
-                }
-            }
-            (true, false) => {
-                // The taskbar first, so there is always one of the two.
-                STANDS.store(false, Ordering::SeqCst);
-                room::want(Vec::new());
-                drop(bar::dock_changed(app));
-                if let Some(h) = host.take() {
-                    h.stop();
-                }
-            }
-            (false, false) => {}
-        }
-        drop(host);
-        if QUITTING.load(Ordering::SeqCst) {
-            return;
-        }
-        if let Err(e) = bar::dock_changed(app) {
-            log(&format!("the taskbar did not follow: {e}"));
-        }
-    }
-
-    /// It ended by itself. The taskbar comes back first, then it is tried again a few times.
-    fn fell(app: &AppHandle) {
-        STANDS.store(false, Ordering::SeqCst);
-        room::want(Vec::new());
-        let app = app.clone();
-        // Not on the dock's own thread, which has to end.
-        std::thread::spawn(move || {
-            let _ = bar::dock_changed(&app);
-            if let Some(h) = locked(&HOST).take() {
-                h.stop();
-            }
-            *locked(&FELL) += 1;
-            std::thread::sleep(std::time::Duration::from_secs(2));
-            apply(&app);
-            announce(&app);
-        });
-    }
-
-    /// Called now and then: a dock that hangs must not keep the taskbar away.
-    pub fn check(app: &AppHandle) {
-        let hangs = locked(&HOST).as_ref().is_some_and(|h| !h.alive());
-        if hangs && stands() {
-            log("it does not answer any more");
-            *locked(&ERROR) = Some("The dock stopped answering.".into());
-            fell(app);
-        }
-    }
-
-    pub fn stop() {
-        STANDS.store(false, Ordering::SeqCst);
-        // Without waiting for a change that is under way: `bar::stop` still has to come.
-        let host = HOST.try_lock().ok().and_then(|mut h| h.take());
-        if let Some(h) = host {
-            h.stop();
-        }
-    }
-
-    fn answer(app: &AppHandle, a: Ask) {
-        let done = match a {
-            Ask::Problem(e) => {
-                log(&e);
-                *locked(&ERROR) = Some(e);
-                return announce(app);
-            }
-            Ask::Pin(p) => pin(app, p),
-            Ask::Unpin(id) => update(app, |d| {
-                d.pins.retain(|p| !apps::same(&p.id, &id));
-                Ok(())
-            }),
-        };
-        if let Err(e) = done {
-            *locked(&ERROR) = Some(e);
-        }
-        // The worker thread asks, and `apply` talks to it.
-        let app = app.clone();
-        std::thread::spawn(move || {
-            apply(&app);
-            announce(&app);
-        });
-    }
-
-    fn pin(app: &AppHandle, p: Pin) -> Result<Dock, String> {
-        update(app, |d| {
-            if !d.pins.iter().any(|x| apps::same(&x.id, &p.id)) {
-                d.pins.push(p);
-            }
-            Ok(())
-        })
-    }
-}
+mod running;
 
 #[cfg(not(windows))]
 mod running {
     use super::*;
 
     pub fn apply(_app: &AppHandle) {}
-    pub fn check(_app: &AppHandle) {}
+    pub fn switch_off(_app: &AppHandle, _why: Option<String>) {}
+    pub fn unblock() {}
+    pub fn turned_off() {}
+    pub fn kept() {}
+    pub fn trial() -> Option<u64> {
+        None
+    }
+    pub fn wanted() -> bool {
+        false
+    }
+    pub fn bare() -> bool {
+        false
+    }
+    pub fn key_taken() -> bool {
+        false
+    }
+    pub fn start(_app: &AppHandle) {}
     pub fn stop() {}
 }
 
-pub use running::check;
+/// The shortcut that always turns the dock off. The keeper in `running` has it.
+pub const ESCAPE: &str = "Ctrl+Alt+Shift+D";
 
 pub fn start(app: &AppHandle) {
-    if !saved(app).on {
-        return;
-    }
-    let app = app.clone();
-    std::thread::spawn(move || {
-        running::apply(&app);
-        announce(&app);
-    });
+    running::start(app);
 }
 
 /// On the way out, before `bar::stop` brings the taskbar back.
@@ -228,9 +108,26 @@ pub fn stop() {
     running::stop();
 }
 
+/// Where the dock is in view, for what has to keep clear of it. Like taskbars: a group on its way
+/// in counts as there already.
+static PARTS: Mutex<Vec<BarNow>> = Mutex::new(Vec::new());
+
+pub fn parts() -> Vec<BarNow> {
+    locked(&PARTS).clone()
+}
+
+fn set_parts(now: Vec<BarNow>) {
+    let mut parts = locked(&PARTS);
+    if *parts != now {
+        *parts = now;
+        drop(parts);
+        crate::notify::wake();
+    }
+}
+
 /// The taskbar's times changed, which are the dock's too.
 pub fn times_changed(app: &AppHandle) {
-    if stands() {
+    if running::wanted() {
         let app = app.clone();
         std::thread::spawn(move || running::apply(&app));
     }
@@ -261,17 +158,30 @@ pub struct DockState {
     error: Option<String>,
     /// Why Windows' taskbar is still in view although the dock is on.
     waiting: Option<&'static str>,
+    /// The same, but for a reason that signing in again does not change.
+    stays: Option<&'static str>,
+    /// Seconds left to say that the dock is to be kept. After that it goes by itself.
+    trial: Option<u64>,
+    /// The emergency shortcut, and whether another program has it.
+    escape: &'static str,
+    escape_taken: bool,
     kinds: Vec<Kind>,
     presets: Vec<Preset>,
     words: Vec<(&'static str, &'static str)>,
 }
 
+const BARE: &str = "There is nothing to click on the dock on the screens you have now, so Windows' taskbar stays. Add a piece such as Apps or Start, or choose another screen.";
+
 fn state(app: &AppHandle) -> DockState {
     let dock = saved(app);
     DockState {
         stands: stands(),
-        error: locked(&ERROR).clone().filter(|_| dock.on),
+        error: locked(&ERROR).clone(),
         waiting: bar::dock_waits(app),
+        stays: bar::dock_unguarded().or(running::bare().then_some(BARE)),
+        trial: running::trial(),
+        escape: ESCAPE,
+        escape_taken: running::key_taken(),
         kinds: KINDS.iter().map(|k| Kind { id: k.0, name: k.1, ready: k.2 }).collect(),
         presets: PRESETS.iter().map(|p| Preset { id: p.0, name: p.1, about: p.2, strips: model::preset(p.0).unwrap_or_default() }).collect(),
         words: WORDS.to_vec(),
@@ -294,13 +204,7 @@ fn from_main(window: &tauri::WebviewWindow) -> Result<(), String> {
 
 async fn change(app: AppHandle, f: impl FnOnce(&mut Dock) -> Result<(), String> + Send + 'static) -> Result<DockState, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let was = saved(&app).on;
-        let now = update(&app, f)?;
-        if now.on && !was {
-            // Turned on by hand: a clean start.
-            *locked(&FELL) = 0;
-            *locked(&ERROR) = None;
-        }
+        update(&app, f)?;
         running::apply(&app);
         announce(&app);
         Ok(state(&app))
@@ -320,9 +224,37 @@ pub async fn dock_on(app: AppHandle, window: tauri::WebviewWindow, on: bool) -> 
     from_main(&window)?;
     change(app, move |d| {
         d.on = on;
+        if on {
+            running::unblock();
+        } else {
+            running::turned_off();
+        }
         Ok(())
     })
     .await
+}
+
+/// The answer to "Keep this dock?", which is asked for 20 seconds until it was once yes.
+#[tauri::command]
+pub async fn dock_keep(app: AppHandle, window: tauri::WebviewWindow, keep: bool) -> Result<DockState, String> {
+    from_main(&window)?;
+    if keep {
+        return change(app, |d| {
+            if !d.on {
+                return Err("The dock was already turned off again.".into());
+            }
+            d.kept = true;
+            running::kept();
+            Ok(())
+        })
+        .await;
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        running::switch_off(&app, None);
+        Ok(state(&app))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Saves the strips as the page has them. Pins and the switch have their own ways, so a page
