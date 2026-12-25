@@ -133,7 +133,7 @@ const NAV = [
   { title: 'Home', items: [['overview', 'Overview'], ['specs', 'This PC']] },
   { title: 'Performance', items: [['graphics', 'Graphics'], ['power', 'Power'], ['gaming', 'Gaming']] },
   { title: 'Windows', items: [['taskbar', 'Taskbar'], ['tools', 'Window tools'], ['switches', 'Quick switches'], ['desktop', 'Explorer and desktop'], ['startup', 'Startup apps']] },
-  { title: 'Style', items: [['looks', 'Looks'], ['windows', 'Windows']] },
+  { title: 'Style', items: [['looks', 'Looks'], ['windows', 'Windows'], ['colours', 'Colours']] },
   { title: 'Linux', wsl: true, items: [['distros', 'Distros'], ['limits', 'Limits'], ['wslconfig', 'WSL settings']] },
   { title: 'Automation', items: [['rules', 'Profiles and rules']] },
   { title: 'Ace Rig', items: [['options', 'Options'], ['about', 'About']] },
@@ -158,6 +158,7 @@ function buildNav() {
 const pages = {
   ...systemPages,
   ...stylePages,
+  colours: coloursPage,
 
   overview() {
     const pending = el('div', { class: 'banner hidden', id: 'ov-pending' },
@@ -424,9 +425,9 @@ const pages = {
     };
     const share = hasWsl(snap) ? ', with WSL\'s share picked out' : '';
     const known = ['', '#eeeef0', '#ff4fd8', '#f39510', '#3a86ff', '#4ade80', '#ffc23d'];
-    const picker = el('input', { type: 'color', value: /^#[0-9a-f]{6}$/i.test(s.tray_tint) ? s.tray_tint : '#ff4fd8', 'aria-label': 'Custom mark colour' });
-    picker.onchange = () => { s.tray_tint = picker.value; save(); pages.options(); };
-    const custom = el('label', { class: 'tile', 'aria-checked': String(!known.includes(s.tray_tint)) }, picker, el('span', {}, 'Custom'));
+    const mine = !known.includes(s.tray_tint);
+    const custom = el('button', { type: 'button', class: 'tile', role: 'radio', 'aria-checked': String(mine), 'data-k': 'tray-tint' }, el('span', { class: 'colour', style: `background:${mine ? s.tray_tint : 'conic-gradient(#f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00)'}` }), el('span', {}, 'Custom'));
+    custom.onclick = () => ColourPicker.open({ label: 'Mark colour', value: mine ? s.tray_tint : '#ff4fd8', back: s.tray_tint, live: false, anchor: custom, k: 'tray-tint', onchange: (v) => { s.tray_tint = v; save(); pages.options(); } });
     page.replaceChildren(
       el('header', {}, el('div', {}, el('h1', {}, 'Options'), el('p', {}, 'How Ace Rig itself looks and behaves.'))),
       el('h2', { class: 'group' }, 'Appearance'),
@@ -808,6 +809,8 @@ async function go(name) {
   // A test hook: shows a scene without saving it as the setting.
   listen('backdrop', (e) => Backdrop.set(e.payload));
   listen('distro-job', (e) => { showDistroJob(e.payload); if (e.payload && e.payload.status !== 'running') toast(e.payload.message, e.payload.status === 'failed'); });
+  // Windows' accent may have been changed elsewhere.
+  addEventListener('focus', () => { if (settings.accent === 'windows') followAccent(); });
   addEventListener('resize', render);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) Gpu.resume(); });
 })();

@@ -154,20 +154,17 @@ const KINDS = {
     return input;
   },
 
-  // The value is one of the choices or "#rrggbb".
-  colour({ c, k, off, value, send, later }) {
-    const isOwn = (v) => /^#[0-9a-f]{6}$/i.test(v ?? '');
-    const own = el('input', { type: 'color', 'aria-label': c.label + ', your own colour', 'data-k': k + '/own', disabled: off });
-    own.value = isOwn(value) ? value : isOwn(c.default) ? c.default : '#ff4fd8';
-    own.hidden = !isOwn(value);
-    const input = el('select', { 'data-ace': true, 'aria-label': c.label, 'data-k': k, disabled: off }, c.choices.map((o) => el('option', { value: o.value }, o.label)), el('option', { value: 'own' }, 'Your own colour'));
-    input.value = isOwn(value) ? 'own' : value ?? '';
-    input.onchange = () => send(input.value === 'own' ? own.value : input.value);
-    own.oninput = () => drafts.set(k, own.value);
-    own.onchange = () => later(own.value);
-    return el('div', { class: 'colour-pick' }, own, input);
+  // The value is one of the choices or a colour from the picker (picker.js).
+  colour({ c, k, off, value, send, ctx }) {
+    const box = ColourPicker.field({
+      label: c.label, k, off, value, words: c.choices, alpha: !!c.alpha, gradient: !!c.gradient, clear: c.clear, live: !ctx.slow,
+      start: Colours.isOwn(c.default) ? c.default : null,
+      // Pages listen for `input` to keep their preview up to date.
+      oninput: (v) => { drafts.set(k, v); box.dispatchEvent(new Event('input', { bubbles: true })); },
+      onchange: (v) => send(v),
+    });
+    return box;
   },
-
   hotkey({ c, k, off, value, send }) {
     const caps = (text) => (text ? text.split('+').map((p) => el('kbd', {}, p)) : [el('span', { class: 'muted' }, 'None')]);
     const field = el('button', { type: 'button', class: 'recorder', 'data-k': k, disabled: off, 'aria-label': `${c.label}. ${value ? 'Now ' + value : 'No keys set'}. Press to choose new keys.` }, caps(value));
