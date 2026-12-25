@@ -1377,7 +1377,7 @@ impl Desk<'_> {
         // A look round the corner and not more: the mark on the icon stays.
         let news = self.attention.iter().any(|a| now < a.1 + PEEK_MS);
         let visits: Vec<Rect> = if taskbar::visiting() { taskbar::bars_now().into_iter().filter_map(|b| b.rect).collect() } else { Vec::new() };
-        let on_preview = PREVIEW.with(|p| p.borrow().as_ref().and_then(|p| p.rect).is_some_and(|r| inside(at, r)));
+        let on_preview = self.label.is_none() && PREVIEW.with(|p| p.borrow().as_ref().and_then(|p| p.rect).is_some_and(|r| inside(at, r)));
         for (sn, s) in self.strips.iter_mut().enumerate() {
             let (along, across) = s.strip.point(at);
             let here = inside(at, s.strip.screen);

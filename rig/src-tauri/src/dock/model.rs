@@ -237,7 +237,7 @@ impl Piece {
         Piece { kind: kind.into(), ..Piece::default() }
     }
 
-    fn with(mut self, key: &str, v: impl Into<Value>) -> Piece {
+    pub(super) fn with(mut self, key: &str, v: impl Into<Value>) -> Piece {
         self.options.insert(key.into(), v.into());
         self
     }

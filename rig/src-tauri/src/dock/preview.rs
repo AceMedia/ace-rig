@@ -113,9 +113,27 @@ mod os {
             self.shows.clear();
         }
 
+        /// A name lets the pointer through to what it lies over. The pictures are there to be
+        /// clicked.
+        fn passes(&self, on: bool) {
+            const BOTH: isize = (WS_EX_LAYERED | WS_EX_TRANSPARENT) as isize;
+            let w = self.window as HWND;
+            unsafe {
+                let was = GetWindowLongPtrW(w, GWL_EXSTYLE);
+                let now = if on { was | BOTH } else { was & !BOTH };
+                if now != was {
+                    SetWindowLongPtrW(w, GWL_EXSTYLE, now);
+                    if on {
+                        SetLayeredWindowAttributes(w, 0, 255, LWA_ALPHA);
+                    }
+                }
+            }
+        }
+
         /// Shows live pictures of these windows. `place` turns a size into a corner on the screen.
         pub fn show(&mut self, windows: &[(isize, String)], column: bool, room: (i32, i32), scale: f32, place: &dyn Fn((f32, f32)) -> (i32, i32)) {
             self.drop_thumbs();
+            self.passes(false);
             self.scale = scale;
             let mut sizes = Vec::new();
             for (w, _) in windows {
@@ -150,6 +168,7 @@ mod os {
         /// Only a name.
         pub fn label(&mut self, text: &str, scale: f32, place: &dyn Fn((f32, f32)) -> (i32, i32)) {
             self.drop_thumbs();
+            self.passes(true);
             self.scale = scale;
             self.texts = vec![text.to_string()];
             let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
