@@ -21,9 +21,28 @@ const PanelColours = (() => {
   const first = (colours, backs) => colours.find((c) => backs.every((b) => contrast(c, b) >= READABLE));
   const range = (from, to, step) => Array.from({ length: Math.floor(Math.abs(to - from) / step + 0.001) + 1 }, (_, i) => from + Math.sign(to - from) * step * i);
 
+  // How much of the accent a held-down key takes, in percent: as much as its label can be read on.
+  const keyMix = (accent, base, ink) => { for (let p = 46; p > 6; p -= 4) if (contrast(ink, over(accent, base, p / 100)) >= READABLE) return p + '%'; return '6%'; };
+  // From a colour towards the ink, in the whole numbers it will be shown in.
+  const towards = (ink, from) => range(0, 1, 0.05).map((k) => over(ink, from, k).map(Math.round));
+  // The accent for marks: moved away from the background until it can be seen (3 to 1).
+  const seen = (accent, base, ink) => towards(ink, accent).find((c) => contrast(c, base) >= 3) || ink;
+
+  // The app's own backgrounds and text, as in app.css.
+  const APP = { dark: { base: '#1a1b1e', raised: ['#222327', '#2a2b30'], ink: '#eeeef0' }, light: { base: '#f1f1f3', raised: ['#e6e6ea', '#dadae0'], ink: '#232429' } };
+  /** The colours that follow a chosen accent, for the light or the dark theme. None without one. */
+  function app(colour, light) {
+    if (!/^#[0-9a-f]{6}$/i.test(colour ?? '')) return {};
+    const t = APP[light ? 'light' : 'dark'], base = rgb(t.base), ink = rgb(t.ink), backs = [base, ...t.raised.map(rgb)];
+    const accent = seen(rgb(colour), base, ink);
+    const text = first(towards(ink, accent), backs) || ink;
+    return { '--accent': hex(accent), '--accent-text': hex(text), '--on-accent': hex(contrast(accent, WHITE) >= READABLE ? WHITE : BLACK), '--key-mix': keyMix(accent, base, ink) };
+  }
+
   /** { theme, solid, vars } for a look, or no vars when the panel keeps the app's own theme. */
   function panel(look) {
     const shape = { '--panel-radius': (look?.radius ?? 8) + 'px' };
+    const chosen = /^#[0-9a-f]{6}$/i.test(look?.own ?? '') ? rgb(look.own) : null;
     if (!look?.matched || !/^#[0-9a-f]{6}$/i.test(look.colour)) return { theme: null, solid: 1, vars: shape };
     const base = rgb(look.colour), h = look.accent ? hue(base) : null;
     // Without the blur, what is behind shows sharply and disturbs the text.
@@ -36,10 +55,10 @@ const PanelColours = (() => {
       const light = ink !== WHITE, anti = light ? WHITE : BLACK;
       const muted = first(range(0.72, 1, 0.04).map((k) => over(ink, base, k)), backs);
       const tone = (l) => (h == null ? hsl(0, 0, l) : hsl(h, 0.85, l));
-      const own = look.accent ? range(light ? 0.3 : 0.82, light ? 0 : 1, 0.03).map(tone) : [light ? PINK.light : PINK.dark, ink];
+      const own = chosen ? towards(ink, chosen) : look.accent ? range(light ? 0.3 : 0.82, light ? 0 : 1, 0.03).map(tone) : [light ? PINK.light : PINK.dark, ink];
       const text = first([...own, ink], backs);
       if (!muted || !text) continue;
-      const accent = look.accent ? tone(light ? 0.34 : 0.74) : light ? [216, 31, 176] : [255, 79, 216];
+      const accent = chosen ? seen(chosen, base, ink) : look.accent ? tone(light ? 0.34 : 0.74) : light ? [216, 31, 176] : [255, 79, 216];
       const line = (part) => `rgb(${ink.join(' ')} / ${part}%)`;
       return {
         theme: light ? 'light' : 'dark', solid,
@@ -51,12 +70,12 @@ const PanelColours = (() => {
           // Raised and sunken parts move away from the ink, so text on them only gets clearer.
           '--bg-2': hex(over(anti, base, 0.08)), '--bg-3': hex(over(anti, base, 0.18)), '--below': hex(over(anti, base, 0.34)),
           '--ink': hex(ink), '--muted': hex(muted), '--accent': hex(accent), '--accent-text': hex(text),
-          '--on-accent': hex(contrast(accent, WHITE) >= READABLE ? WHITE : BLACK), '--hairline': line(20),
+          '--on-accent': hex(contrast(accent, WHITE) >= READABLE ? WHITE : BLACK), '--hairline': line(20), '--key-mix': keyMix(accent, base, ink),
         },
       };
     }
     return { theme: null, solid: 1, vars: shape };
   }
-  return { panel, contrast, rgb, over, READABLE };
+  return { panel, app, contrast, rgb, over, READABLE };
 })();
 if (typeof module === 'object') module.exports = PanelColours;

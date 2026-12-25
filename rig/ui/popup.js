@@ -260,6 +260,8 @@ async function matchTaskbar() {
   const sig = JSON.stringify([look, settings?.theme]);
   if (sig === dressed) return;
   const root = document.documentElement, { theme, vars } = PanelColours.panel(look);
+  // In the app's own theme it takes the app's own accent.
+  if (!theme) Object.assign(vars, PanelColours.app(look?.own, isLight(settings?.theme)));
   for (const p of matchTaskbar.set || []) root.style.removeProperty(p);
   matchTaskbar.set = Object.keys(vars);
   for (const [p, v] of Object.entries(vars)) root.style.setProperty(p, v);
