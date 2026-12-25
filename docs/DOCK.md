@@ -1,6 +1,6 @@
 # Ace Rig's own dock and top bar
 
-State: the plan, the core, the windows and the page are written. **Nothing in Rust has been compiled or run yet.** Only the page has been seen working, in a browser with a stand-in core. What still has to be proved is listed at the end.
+State: the core compiles and its tests pass, with the real windows on private desktops and stand-ins for the taskbar, the tray and the apps. **It has never run on a real desktop or inside Ace Rig.** What is proved and what is not is listed at the end.
 
 Off by default. While it is off, Windows' taskbar and Ace Rig's hiding of it work as before.
 
@@ -41,7 +41,18 @@ Native windows from Rust, drawn with Windows' own compositor (Windows.UI.Composi
 | Accessibility | has to be written (stage 3) | comes with the page |
 | Effort | more | less |
 
-The native figures for memory, delay and frame rate are expected, not measured.
+Measured on this PC (Radeon RX 7800 XT, 2560 x 1440 at 165 Hz), one strip with two groups, one minute each, in an unoptimised test build on a private desktop:
+
+| | One processor core | Memory in use, beyond the process without it |
+|---|---|---|
+| Hidden | 0.3 % | 40 MB |
+| Standing, nobody near | 0.7 % | 46 MB |
+| Pointer going quickly up and down it | 18 % | 45 MB |
+| After it was turned off | | 26 MB stays |
+
+- Private memory of the whole test process: 34 to 41 MB, against 2 MB before. Most of it is the graphics driver's; with Windows' software drawing it was 10 to 14 MB.
+- The drawing thread went round 143 times a second under a fast pointer. That counts its own rounds, not frames seen on the screen. Slower movement draws less often and costs less.
+- Not measured: a release build, the cost to Windows' compositor (dwm), and the delay from pointer to picture.
 
 ### Windows and threads
 
@@ -57,7 +68,7 @@ Pure and tested without a screen: `model`, `layout`, `show`, `room`, `visit`, `a
 
 It is tucked away by the code that already hides it, with the same guard process. The order is fixed: it goes only when the dock is there, and comes back when the dock ends for any reason. If the drawing thread does not go round for 5 seconds, the taskbar comes back too. After three such ends the dock stays off until it is turned on again.
 
-While tucked away it does not come out at a touch of its edge. It comes for Win+T and Win+B, for a visit to the tray, and with Start if the user wants that. Its size and look from inside Explorer are set aside, as with hiding. If this Explorer has already had a size from Ace Rig, the taskbar cannot be hidden until the next sign-in, and the page says so.
+While tucked away it does not come out at a touch of its edge. It comes for Win+T and Win+B, for a visit to the tray, and with Start if the user wants that. Its size and look from inside Explorer are set aside, as with hiding. If this Explorer has already had a size from Ace Rig, the taskbar cannot be hidden until the next sign-in, and the page says so. The dock works all the same until then. It does not move out of the taskbar's way: on the same edge a group lies over the taskbar while it shows, and the rest of the taskbar can be used. With groups that always show, that part of the taskbar stays covered.
 
 **Room for windows.** An app bar is not used. Explorer would count its own tucked-away taskbar in and give it its strip back. The taskbar code already keeps the work area, so the dock's room is added there. What is taken is written to `dock-room.json` first, so the guard can give it back after a crash.
 
@@ -73,7 +84,7 @@ The source is anything that implements `dock_tray::TraySource`, chosen in one pl
 ## Stages
 
 1. **Core** (this work): model, layout, hiding, windows, apps, clock, Start, tray icons with the handover, previews, the page.
-2. **Prove it**: compile, run the tests, stand-in windows, then the live check below.
+2. **Prove it**: done on private desktops. The live check below remains.
 3. **Reach**: keyboard use and screen readers, dropping files on apps, a shortcut that shows all, moving pieces by dragging, app labels.
 4. **Pieces**: search, overview, system controls, stats, now playing, weather, folders, Recycle Bin, desktops.
 5. **Looks**: noise, light edge, pictures, cassette look, colours from the wallpaper, light and dark by time.
@@ -112,7 +123,7 @@ With a pointer the tests move themselves, as a private desktop has none:
 6. That the preview pictures show the windows. Their place and their clicks are tested, not what is in them.
 7. Several screens, and screens with different scaling.
 
-One failure is unexplained: `quitting_midway_leaves_a_taskbar_in_its_place` failed once, when three test programs ran side by side, because the part inside Explorer was refused as "another build". The library had not changed. It passed in the eight other runs, one of them the whole program alone.
+One failure is unexplained: `quitting_midway_leaves_a_taskbar_in_its_place` failed once, when three test programs ran side by side, because the part inside Explorer was refused as "another build". The library had not changed. It passed in the nine other runs, one of them the whole program alone.
 ### Shortest live check
 
 Only with the owner's yes, as it is his desktop. Turn the dock on; press Win, Win+1, Win+T, Alt+Tab, Win+A and Win+N; right-click a tray icon; start a full-screen video; end Ace Rig in Task Manager. The taskbar has to be back within a few seconds.
