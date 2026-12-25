@@ -1,9 +1,10 @@
 //! What is on the dock at one moment, as a plain list of things to draw. `paint` draws it and
 //! tests read it, so what a strip shows can be checked without a screen.
 
+use super::ink::Ink;
 use super::layout::{self, around, slid, Laid, RectF, Span};
 use super::model::Skin;
-use crate::colour::Fill;
+use crate::colour::{Colour, Fill};
 use crate::taskbar::Edge;
 
 /// What a piece puts on the dock. A piece is a row of these.
@@ -23,6 +24,8 @@ pub enum Face {
     Picture(String),
     /// Lines of text, one below the other. `paint` measures how long they are.
     Text(Vec<String>),
+    /// One sign of Windows' own symbol font. It lies and grows as a picture does.
+    Sign(char),
     Space(u32),
     Divider,
 }
@@ -33,8 +36,12 @@ pub struct Marks {
     pub open: usize,
     pub active: bool,
     pub attention: bool,
-    /// How solid the picture is: 1.0, or less for something that is not available now.
+    /// Paler, for something that is not available or not running now.
     pub faint: bool,
+    /// A number on a corner of the icon. 0 is none.
+    pub badge: u32,
+    /// How far something has got, in percent.
+    pub progress: Option<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -42,7 +49,9 @@ pub enum What {
     /// The back of a strip, group or piece, with its border, shadow and glow.
     Plate(Box<Plate>),
     Picture(String),
-    Text { lines: Vec<String>, size: f32, ink: [u8; 3] },
+    /// `shade` puts a soft patch behind it.
+    Text { lines: Vec<String>, size: f32, ink: [u8; 3], shade: bool },
+    Sign { sign: char, ink: [u8; 3], shade: bool },
     Dot([u8; 3]),
 }
 
@@ -64,6 +73,14 @@ pub struct Plate {
     pub noise: u32,
     /// The size of one step of the cassette's corners. Its frame takes the place of the border.
     pub cassette: Option<u32>,
+}
+
+impl Plate {
+    /// Only a colour and round corners, for the small things on top.
+    pub fn plain(back: Fill, radius: f32) -> Plate {
+        let none = || Fill::Plain(Colour([0; 4]));
+        Plate { back, glass: false, radius, border: 0.0, border_colour: none(), shadow: 0.0, shadow_colour: none(), glow: 0.0, glow_colour: none(), picture: None, noise: 0, cassette: None }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -104,7 +121,7 @@ pub fn plate(skin: &Skin, scale: f32, look_up: &dyn Fn(&str) -> Option<[u8; 3]>)
 /// along the strip.
 pub fn item(cell: &Cell, icon: f32, scale: f32, text: &dyn Fn(&[String]) -> f32) -> layout::Item {
     match &cell.face {
-        Face::Picture(_) => layout::Item { len: icon, icon: true, spills: true },
+        Face::Picture(_) | Face::Sign(_) => layout::Item { len: icon, icon: true, spills: true },
         Face::Text(lines) => layout::Item { len: text(lines), icon: false, spills: false },
         Face::Space(px) => layout::Item { len: *px as f32 * scale, icon: false, spills: false },
         Face::Divider => layout::Item { len: (1.0 * scale).max(1.0), icon: false, spills: false },
@@ -125,9 +142,27 @@ pub struct Group<'a> {
     pub far: f32,
     pub scale: f32,
     pub text_size: f32,
-    pub ink: [u8; 3],
+    /// For what is not text of a cell.
+    pub ink: Ink,
+    /// One for each cell, by what lies under it.
+    pub inks: &'a [Ink],
     pub accent: [u8; 3],
+    /// How far each cell has jumped inwards. Empty when none does.
+    pub lifts: &'a [f32],
+    /// The cell the keyboard is on.
+    pub chosen: Option<usize>,
 }
+
+/// Where the background of a piece lies, along and across: round all of its cells.
+pub fn around_piece(strip: &layout::Strip, scale: f32, spans: impl Iterator<Item = Span>) -> Option<(Span, Span)> {
+    let inset = 3.0 * scale;
+    let all = spans.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))?;
+    Some(((all.0 - inset, all.1 + inset), (strip.plate().0 + inset, strip.plate().1 - inset)))
+}
+
+/// How high an icon jumps, in parts of its size. Its window has room for that, which is also
+/// enough for the number on its corner.
+pub const JUMP: f32 = 0.35;
 
 /// How far a strip has to slide until nothing of it is seen, shadow included.
 pub fn travel(strip: &layout::Strip, halo: f32) -> f32 {
@@ -145,34 +180,73 @@ impl Group<'_> {
         if let Some(p) = self.plate {
             add("back".into(), place(self.laid.span, s.plate()), 1.0, What::Plate(Box::new(p.clone())));
         }
-        let inset = 3.0 * self.scale;
         for (n, p) in self.pieces.iter().enumerate() {
             let Some(p) = p else { continue };
             let spans = self.cells.iter().zip(&self.laid.items).filter(|((_, piece), _)| *piece == n).filter_map(|(_, s)| *s);
-            let Some(all) = spans.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))) else { continue };
-            let across = (s.plate().0 + inset, s.plate().1 - inset);
-            add(format!("piece-{n}"), place((all.0 - inset, all.1 + inset), across), 1.0, What::Plate(Box::new(p.clone())));
+            let Some((along, across)) = around_piece(s, self.scale, spans) else { continue };
+            add(format!("piece-{n}"), place(along, across), 1.0, What::Plate(Box::new(p.clone())));
         }
-        for ((cell, piece), span) in self.cells.iter().zip(&self.laid.items) {
+        for (n, ((cell, piece), span)) in self.cells.iter().zip(&self.laid.items).enumerate() {
             let Some(span) = *span else { continue };
             let id = format!("{piece}-{}", cell.key);
             let size = span.1 - span.0;
+            let ink = self.inks.get(n).copied().unwrap_or(self.ink);
+            let lift = self.lifts.get(n).copied().unwrap_or(0.0);
+            let icon = s.across(s.icon.min(size), size);
+            let icon = (icon.0 + lift, icon.1 + lift);
+            let solid = if cell.marks.faint { 0.45 } else { 1.0 };
+            let mut across = icon;
             match &cell.face {
-                Face::Picture(p) => {
-                    let opacity = if cell.marks.faint { 0.45 } else { 1.0 };
-                    add(id.clone(), place(span, s.across(s.icon.min(size), size)), opacity, What::Picture(p.clone()));
+                Face::Picture(p) => add(id.clone(), place(span, icon), solid, What::Picture(p.clone())),
+                Face::Sign(sign) => add(id.clone(), place(span, icon), solid, What::Sign { sign: *sign, ink: ink.colour, shade: ink.shade }),
+                Face::Text(lines) => {
+                    across = s.plate();
+                    add(id.clone(), place(span, across), solid, What::Text { lines: lines.clone(), size: self.text_size, ink: ink.colour, shade: ink.shade });
                 }
-                Face::Text(lines) => add(id.clone(), place(span, s.plate()), 1.0, What::Text { lines: lines.clone(), size: self.text_size, ink: self.ink }),
                 Face::Space(_) => {}
                 Face::Divider => {
                     let short = s.thickness * 0.25;
-                    add(id.clone(), place(span, (s.plate().0 + short, s.plate().1 - short)), 0.35, What::Dot(self.ink));
+                    add(id.clone(), place(span, (s.plate().0 + short, s.plate().1 - short)), 0.35, What::Dot(self.ink.colour));
                 }
             }
             self.dots(&id, cell.marks, span, &place, &mut add);
+            if matches!(cell.face, Face::Picture(_)) {
+                self.signs(&id, cell.marks, span, icon, &place, &mut add);
+            }
+            if self.chosen == Some(n) {
+                let out = 3.0 * self.scale;
+                let ring = Plate { border: (2.0 * self.scale).round().max(2.0), border_colour: Fill::Plain(Colour::rgb(self.ink.colour)), ..Plate::plain(Fill::Plain(Colour([0; 4])), 8.0 * self.scale) };
+                add("chosen".into(), place((span.0 - out, span.1 + out), (across.0 - out, across.1 + out)), 1.0, What::Plate(Box::new(ring)));
+            }
         }
         if let Some(span) = self.laid.more {
-            add("more".into(), place(span, s.plate()), 1.0, What::Text { lines: vec!["...".into()], size: self.text_size, ink: self.ink });
+            add("more".into(), place(span, s.plate()), 1.0, What::Text { lines: vec!["...".into()], size: self.text_size, ink: self.ink.colour, shade: self.ink.shade });
+        }
+    }
+
+    /// The number on the corner of an icon that is further from the screen edge, and how far
+    /// something has got, as a line along its other side.
+    fn signs(&self, id: &str, m: Marks, span: Span, icon: Span, place: &dyn Fn(Span, Span) -> RectF, add: &mut dyn FnMut(String, RectF, f32, What)) {
+        let size = icon.1 - icon.0;
+        if m.badge > 0 {
+            let text = if m.badge > 99 { "99+".to_string() } else { m.badge.to_string() };
+            let high = (size * 0.38).max(12.0 * self.scale);
+            let wide = high * [1.0, 1.35, 1.8][text.len().min(3) - 1];
+            let side = matches!(self.strip.edge, Edge::Left | Edge::Right);
+            let (long, deep) = if side { (high, wide) } else { (wide, high) };
+            let from = if side { span.0 - long * 0.2 } else { span.1 - long * 0.8 };
+            let r = place((from, from + long), (icon.1 - deep * 0.8, icon.1 + deep * 0.2));
+            let back = Fill::Plain(Colour::rgb(self.accent));
+            let ink = back.ink().0;
+            add(format!("{id}/badge"), r, 1.0, What::Plate(Box::new(Plate::plain(back, high / 2.0))));
+            add(format!("{id}/number"), r, 1.0, What::Text { lines: vec![text], size: high * 0.66, ink, shade: false });
+        }
+        if let Some(done) = m.progress {
+            let thick = (4.0 * self.scale).round().max(2.0);
+            let (from, whole) = (span.0 + size * 0.08, size * 0.84);
+            let across = (icon.0 + thick * 0.5, icon.0 + thick * 1.5);
+            add(format!("{id}/way"), place((from, from + whole), across), 0.8, What::Dot([0x30; 3]));
+            add(format!("{id}/done"), place((from, from + whole * done.min(100) as f32 / 100.0), across), 1.0, What::Dot(self.accent));
         }
     }
 
@@ -185,7 +259,7 @@ impl Group<'_> {
         let dot = (4.0 * self.scale).round().max(2.0);
         let room = (self.strip.thickness - self.strip.icon) / 2.0;
         let from = self.strip.margin + ((room - dot) / 2.0).max(0.0);
-        let colour = if m.active || m.attention { self.accent } else { self.ink };
+        let colour = if m.active || m.attention { self.accent } else { self.ink.colour };
         let mid = (span.0 + span.1) / 2.0;
         if m.active {
             add(format!("{id}/line"), place((mid - dot * 2.0, mid + dot * 2.0), (from, from + dot)), 1.0, What::Dot(colour));
@@ -257,7 +331,7 @@ mod tests {
         let back = plate(skin, 1.0, &|_| None);
         let list: Vec<(&Cell, usize)> = cells.iter().map(|c| (c, 0)).collect();
         let mut out = Vec::new();
-        Group { id: "g", strip: &s, laid: &laid.groups[0], cells: &list, plate: back.as_ref(), pieces: &[], far, scale: 1.0, text_size: 12.0, ink: [255; 3], accent: [1, 2, 3] }.nodes(24.0, &mut out);
+        Group { id: "g", strip: &s, laid: &laid.groups[0], cells: &list, plate: back.as_ref(), pieces: &[], far, scale: 1.0, text_size: 12.0, ink: super::super::ink::PLAIN, inks: &[], accent: [1, 2, 3], lifts: &[], chosen: None }.nodes(24.0, &mut out);
         out
     }
 
@@ -301,8 +375,47 @@ mod tests {
     }
 
     #[test]
+    fn a_number_and_a_line_lie_on_the_icon_inside_the_window() {
+        for edge in [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom] {
+            for badge in [3, 42, 1000] {
+                let mut c = cell("a", 0);
+                (c.marks.badge, c.marks.progress) = (badge, Some(50));
+                let all = nodes(edge, &[c], &Skin::none(), 1.0);
+                let rect = |id: &str| all.iter().find(|n| n.id == id).unwrap().rect;
+                let (icon, b) = (rect("g/0-a"), rect("g/0-a/badge"));
+                assert!(b.0 < icon.2 && b.2 > icon.0 && b.1 < icon.3 && b.3 > icon.1, "{edge:?} {badge}");
+                let w = window(&strip(edge, &[cell("a", 0)]), 48.0 * JUMP);
+                assert!(b.0 >= w.0 && b.1 >= w.1 && b.2 <= w.2 && b.3 <= w.3, "{edge:?} {badge}: {b:?} in {w:?}");
+                let text = all.iter().find(|n| n.id == "g/0-a/number").unwrap();
+                assert!(matches!(&text.what, What::Text { lines, .. } if lines[0] == if badge > 99 { "99+".into() } else { badge.to_string() }));
+                let (way, done) = (rect("g/0-a/way"), rect("g/0-a/done"));
+                let area = |r: RectF| (r.2 - r.0) * (r.3 - r.1);
+                assert!((area(done) / area(way) - 0.5).abs() < 0.01);
+            }
+        }
+    }
+
+    #[test]
+    fn a_jump_goes_away_from_the_edge_and_only_moves_the_icon() {
+        let (c, s) = (cell("a", 1), strip(Edge::Bottom, &[cell("a", 1)]));
+        let laid = s.lay();
+        let draw = |lift: f32| {
+            let mut out = Vec::new();
+            Group { id: "g", strip: &s, laid: &laid.groups[0], cells: &[(&c, 0)], plate: None, pieces: &[], far: 1.0, scale: 1.0, text_size: 12.0, ink: super::super::ink::PLAIN, inks: &[], accent: [1, 2, 3], lifts: &[lift], chosen: Some(0) }.nodes(24.0, &mut out);
+            out
+        };
+        let (rest, up) = (draw(0.0), draw(10.0));
+        let find = |all: &[Node], id: &str| all.iter().find(|n| n.id == id).unwrap().rect;
+        assert_eq!(find(&up, "g/0-a").1, find(&rest, "g/0-a").1 - 10.0);
+        assert_eq!(find(&up, "g/0-a/dot-0"), find(&rest, "g/0-a/dot-0"));
+        let (ring, icon) = (find(&rest, "g/chosen"), find(&rest, "g/0-a"));
+        assert!(ring.0 < icon.0 && ring.1 < icon.1 && ring.2 > icon.2 && ring.3 > icon.3);
+    }
+
+    #[test]
     fn every_id_is_used_once() {
         let mut cells: Vec<Cell> = (0..5).map(|n| cell(&format!("app{n}"), 3)).collect();
+        (cells[1].marks.badge, cells[1].marks.progress) = (7, Some(10));
         cells.push(Cell { face: Face::Divider, ..cell("line", 0) });
         cells.push(Cell { face: Face::Text(vec!["12:00".into()]), ..cell("clock", 0) });
         let all = nodes(Edge::Top, &cells, &back("#000000"), 1.0);
