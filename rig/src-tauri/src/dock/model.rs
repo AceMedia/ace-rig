@@ -55,7 +55,7 @@ pub struct Dock {
 
 impl Default for Dock {
     fn default() -> Self {
-        Dock { on: false, version: VERSION, layout: "macos".into(), strips: preset("macos").unwrap_or_default(), pins: Vec::new(), taskbar_with_start: false }
+        Dock { on: false, version: VERSION, layout: "split".into(), strips: preset("split").unwrap_or_default(), pins: Vec::new(), taskbar_with_start: false }
     }
 }
 
@@ -501,8 +501,8 @@ impl Dock {
 // ---------- ready-made layouts ----------
 
 pub const PRESETS: [(&str, &str, &str); 4] = [
-    ("macos", "macOS", "A dock in the middle of the bottom edge, and a slim bar along the top."),
     ("split", "Side split", "Apps in the middle of the right edge, tray and clock at its bottom. Each comes out where you touch."),
+    ("macos", "macOS", "A dock in the middle of the bottom edge, and a slim bar along the top."),
     ("kde", "Linux panel", "One panel along the bottom, with everything on it, like KDE."),
     ("gnome", "Linux top bar", "A dark bar along the top with the clock in the middle, and a dock that hides, like GNOME."),
 ];

@@ -88,7 +88,9 @@ mod os {
             // Round corners, as Windows gives its own small windows.
             let round = 2i32;
             unsafe { DwmSetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE as u32, (&round as *const i32).cast(), 4) };
-            Preview { window: window as isize, scale: 1.0, ..Preview::default() }
+            let mut p = Preview::default();
+            (p.window, p.scale) = (window as isize, 1.0);
+            p
         }
 
         pub fn window(&self) -> isize {

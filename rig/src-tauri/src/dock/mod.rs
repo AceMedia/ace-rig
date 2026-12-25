@@ -238,14 +238,14 @@ pub fn times_changed(app: &AppHandle) {
 
 // ---------- commands ----------
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 struct Kind {
     id: &'static str,
     name: &'static str,
     ready: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 struct Preset {
     id: &'static str,
     name: &'static str,
@@ -253,7 +253,7 @@ struct Preset {
     strips: Vec<model::Strip>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 pub struct DockState {
     dock: Dock,
     /// It is there now.
