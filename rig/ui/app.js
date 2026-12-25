@@ -273,7 +273,7 @@ const pages = {
         if (await confirmBox('Limit applied', r.message + '\nRestart WSL now for the rest? ' + runningList(), 'Restart now', true)) act(invoke('wsl_restart'), 'WSL restarting');
       } else toast(r.message);
     };
-    const liveOut = el('p', { class: 'muted', role: 'status' }, 'Processors and a soft memory cap change at once while WSL runs. Going above what WSL started with, and the hard memory limit, need a restart.');
+    const liveOut = el('p', { class: 'muted', role: 'status' }, 'While WSL runs, the processor limit takes hold at once, separately for terminal programs, user services and system services. A soft memory cap takes hold at once for services only: programs started from a terminal keep their memory until WSL restarts. Going above what WSL started with, and the hard memory limit, need a restart.');
     page.replaceChildren(
       el('header', {}, el('div', {}, el('h1', {}, 'Limits'), el('p', {}, 'How much of this PC WSL may use.'))),
       el('div', { class: 'card' },
@@ -349,10 +349,17 @@ const pages = {
       i.onchange = () => { obj[prop] = Math.min(max, Math.max(1, Math.round(Number(i.value) || 1))); redraw(); };
       return el('div', { class: 'cell', style: 'flex:1' }, i);
     };
+    const pausing = (r) => canPause() && r.action === 'mode' && (s.modes?.find((m) => m.id === r.profile) || s.modes?.[0])?.wsl === 'pause';
     const pick = (obj, prop, label, opts, width) => {
       const i = el('select', { 'data-ace': true, 'aria-label': label }, opts.map(([v, t]) => el('option', { value: v }, t)));
       i.value = obj[prop];
-      i.onchange = () => { obj[prop] = i.value; redraw(); };
+      i.onchange = async () => {
+        const was = obj[prop], before = pausing(obj);
+        obj[prop] = i.value;
+        // Nobody is there to ask when a game starts, so the question comes now.
+        if (pausing(obj) && !before && !(await confirmBox('Pause WSL without asking?', `Each time ${obj.process || 'this program'} starts, this rule pauses WSL without asking you. ` + PAUSE_COSTS, 'Allow it', true))) obj[prop] = was;
+        redraw();
+      };
       return el('div', { class: 'cell', style: `flex:${width}` }, i);
     };
     const remove = (list, i, what) => key('Remove', () => { list.splice(i, 1); redraw(); }, 'btn-ghost');
@@ -361,7 +368,7 @@ const pages = {
     watch.checked = !!s.game_watch; watch.onchange = () => { s.game_watch = watch.checked; save(); };
     const head = (...names) => el('div', { class: 'row-edit head' }, names.map(([n, w]) => el('div', { class: 'cell pixel muted', style: `flex:${w}` }, n)), el('div', { class: 'cell end' }));
     page.replaceChildren(
-      el('header', {}, el('div', {}, el('h1', {}, 'Profiles and rules'), el('p', {}, hasWsl(snap) ? 'Named limits for WSL, and what happens to WSL when a program such as a game starts.' : 'Rules act on WSL, which is not installed on this PC, so nothing here has an effect yet.'))),
+      el('header', {}, el('div', {}, el('h1', {}, 'Profiles and rules'), el('p', {}, hasWsl(snap) ? 'Named limits for WSL, and what happens to WSL when a program such as a game starts.' : 'WSL is not installed on this PC, so only rules that turn on a gaming mode have an effect.'))),
       el('h2', { class: 'group' }, 'Profiles'),
       el('div', { class: 'card' },
         head(['Name', 3], ['Memory, GB', 1], ['Threads', 1]),
@@ -370,21 +377,22 @@ const pages = {
         el('p', { class: 'muted' }, 'A profile sets how much of this PC WSL may use. Profiles appear as keys on the Limits page and in the WSL part of the tray menu.')),
       el('h2', { class: 'group' }, 'Rules'),
       el('div', { class: 'card' },
-        el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, 'Watch for these programs'), el('div', { class: 'help' }, 'When one starts while WSL is running, do to WSL what its rule says. Whatever a rule changes is put back when the program closes.')), el('label', {}, watch)),
-        head(['Program', 3], ['What happens to WSL', 4], ['Profile', 2], ['On', 1]),
+        el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, 'Watch for these programs'), el('div', { class: 'help' }, 'When one starts, do what its rule says. Rules about WSL act only while WSL is running. Whatever a rule changes is put back when the program closes.')), el('label', {}, watch)),
+        head(['Program', 3], ['What happens', 4], ['Profile', 2], ['On', 1]),
         s.rules.map((r, i) => {
           const on = el('input', { type: 'checkbox', 'data-ace': 'switch', role: 'switch', 'aria-label': 'Rule enabled' });
           on.checked = !!r.enabled; on.onchange = () => { r.enabled = on.checked; save(); };
+          if (r.action === 'mode' && !s.modes?.some((m) => m.id === r.profile)) r.profile = s.modes?.[0]?.id || '';
           if (r.action === 'live' && !s.presets.some((p) => p.name === r.profile)) r.profile = s.presets[0]?.name || '';
           return el('div', { class: 'row-edit' },
             text(r, 'process', 'Program name, for example vodka', 3),
-            pick(r, 'action', 'What to do', [['ask', 'Ask what to do'], ['live', 'Apply a profile, no restart'], ['shutdown', 'Shut WSL down'], ['none', 'Leave WSL alone']], 4),
-            r.action === 'live' ? pick(r, 'profile', 'Profile', s.presets.map((p) => [p.name, p.name]), 2) : el('div', { class: 'cell muted', style: 'flex:2' }, ''),
+            pick(r, 'action', 'What to do', [['ask', 'Ask what to do'], ['live', 'Apply a profile, no restart'], ['shutdown', 'Shut WSL down'], ['mode', 'Turn on a gaming mode'], ['none', 'Leave WSL alone']], 4),
+            r.action === 'live' ? pick(r, 'profile', 'Profile', s.presets.map((p) => [p.name, p.name]), 2) : r.action === 'mode' ? pick(r, 'profile', 'Gaming mode', (s.modes || []).map((m) => [m.id, m.name]), 2) : el('div', { class: 'cell muted', style: 'flex:2' }, ''),
             el('div', { class: 'cell', style: 'flex:1' }, el('label', {}, on)),
             el('div', { class: 'cell end' }, remove(s.rules, i)));
         }),
         el('div', { class: 'actions', style: 'margin-top:10px' }, key('Add a rule', () => { s.rules.push({ process: '', action: 'ask', profile: s.presets[0]?.name || '', enabled: true }); redraw(); })),
-        el('p', { class: 'muted' }, 'A program is named as Task Manager shows it, with or without .exe. Applying a profile without a restart takes WSL processors offline and caps its memory; it cannot raise WSL above what it started with.')));
+        el('p', { class: 'muted' }, 'A program is named as Task Manager shows it, with or without .exe. Applying a profile without a restart limits processor time, and memory for services but not for programs started from a terminal. It cannot raise WSL above what it started with.' + (s.rules.some(pausing) ? ' A rule here turns on a mode that pauses WSL. It does so without asking.' : ''))));
   },
 
   options() {
@@ -438,8 +446,9 @@ const pages = {
       el('h2', { class: 'group' }, 'Behaviour'),
       el('div', { class: 'card' },
         sw('close_to_tray', 'Close button keeps Ace Rig in the tray', 'Off: the close button quits Ace Rig.'),
+        sw('click_sounds', 'Click sounds', 'A soft click when you press a key, a switch or a choice in any Ace Rig window. Only your own presses make it.'),
         sw('hover_open', 'Open the tray menu on hover', 'Resting the pointer on a tray icon opens the menu. Off: it opens on a click only.'),
-        sw('match_taskbar', 'Tray menu matches the taskbar', 'The tray menu takes the taskbar\'s colour. Off: it uses the Ace Rig theme.')),
+        sw('match_taskbar', 'Tray menu matches the taskbar', 'The tray menu takes the taskbar\'s colour, transparency, corners and outline. Off: it uses the Ace Rig theme.')),
       ...(hasWsl(snap) ? [
         el('h2', { class: 'group' }, 'Linux (WSL)'),
         el('div', { class: 'card' },

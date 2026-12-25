@@ -379,9 +379,7 @@ mod os {
         /// A full-screen game runs, on whichever screen.
         fn game(&self) -> bool;
         /// The screen that the app in front fills.
-        fn full_screen(&self) -> Option<Rect> {
-            None
-        }
+        fn full_screen(&self) -> Option<Rect>;
         fn front(&self) -> isize {
             unsafe { GetForegroundWindow() as isize }
         }
@@ -603,7 +601,8 @@ mod os {
                     return None;
                 }
             }
-            let bars = sight.bars();            for (w, r, up) in &showing {
+            let bars = sight.bars();
+            for (w, r, up) in &showing {
                 self.count += 1;
                 let p = self.popups.entry(*w).or_insert_with(|| Popup { up: false, left_alone: false, order: 0, seen: *r, own: None, asked: Vec::new(), at: 0, obeyed: false, counted: false, tries: 0, again_at: 0 });
                 if *up && !p.up {
@@ -939,20 +938,56 @@ mod os {
             }
         }
 
+        /// The screens as they were when the test began: the work area is the real one, which the
+        /// real taskbar can change in the middle of a test.
+        struct Still<S>(S, Vec<Screen>);
+
+        impl<S: Sight> Sight for Still<S> {
+            fn popups(&self) -> (Vec<isize>, Vec<u32>) {
+                self.0.popups()
+            }
+            fn bars(&self) -> Vec<BarNow> {
+                self.0.bars()
+            }
+            fn screens(&self) -> Vec<Screen> {
+                self.1.clone()
+            }
+            fn game(&self) -> bool {
+                self.0.game()
+            }
+            fn full_screen(&self) -> Option<Rect> {
+                self.0.full_screen()
+            }
+            fn front(&self) -> isize {
+                self.0.front()
+            }
+        }
+
+        /// Ends the follower with its test, also when that fails: it would upset the next one.
+        struct Ends(Arc<Mutex<Choice>>, Option<std::thread::JoinHandle<()>>);
+
+        impl Drop for Ends {
+            fn drop(&mut self) {
+                self.0.lock().unwrap_or_else(|e| e.into_inner()).on = false;
+                poke();
+                let ended = self.1.take().unwrap().join();
+                assert!(ended.is_ok() || std::thread::panicking(), "the follower failed");
+            }
+        }
+
         /// The real follower on a thread of its own, for as long as `test` runs.
         pub(crate) fn with_follower(all: &StandIns, sight: impl Sight + Send + 'static, c: Choice, test: impl FnOnce(&Arc<Mutex<Choice>>)) {
             let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
             let (desktop, now) = (all.desktop, Arc::new(Mutex::new(c)));
             let theirs = now.clone();
+            let sight = Still(sight, screens());
             let thread = std::thread::spawn(move || {
                 assert!(unsafe { SetThreadDesktop(desktop as _) } != 0);
                 follow(&sight, &|| *theirs.lock().unwrap());
             });
+            let _ends = Ends(now.clone(), Some(thread));
             soon("it runs", || THREAD.load(Ordering::SeqCst) != 0);
             test(&now);
-            now.lock().unwrap().on = false;
-            poke();
-            thread.join().unwrap();
         }
 
         pub(crate) fn soon(what: &str, ok: impl Fn() -> bool) {
@@ -1008,6 +1043,9 @@ mod os {
             }
             fn game(&self) -> bool {
                 false
+            }
+            fn full_screen(&self) -> Option<Rect> {
+                None
             }
             fn front(&self) -> isize {
                 0
@@ -1213,6 +1251,9 @@ mod os {
                 // Not before the pop-up has been counted as up.
                 self.1.store(UP.load(Ordering::SeqCst), Ordering::SeqCst);
                 false
+            }
+            fn full_screen(&self) -> Option<Rect> {
+                None
             }
         }
 

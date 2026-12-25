@@ -2625,10 +2625,55 @@ mod os {
             });
         }
 
+        /// Hiding is off and the taskbar always shows, so no watcher runs: the follower alone has
+        /// to keep notifications off it, wherever Windows puts them.
+        #[test]
+        fn a_taskbar_that_always_shows_is_never_covered() {
+            use crate::notify::{followers, Choice, Spot};
+            on_private_desktop("notify-shown", |all| {
+                assert!(!super::super::hidden(), "nothing hides the taskbar here");
+                let s = followers::main_screen().rect;
+                // The follower may be quicker than a second look, so this does not check the place.
+                let windows_puts = |w: HWND, r: Rect| unsafe { SetWindowPos(w, null_mut(), r.0, r.1, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSENDCHANGING) };
+                let docked = (s.2 - 48, s.1, s.2, s.3);
+                let bar = all.bar(BAR, docked);
+                // Over the bar, and beside it without a gap, as when Windows knows its strip.
+                let (over, beside) = ((s.2 - 396, s.3 - 200, s.2, s.3), (s.2 - 444, s.3 - 200, s.2 - 48, s.3));
+                let top = (s.2 - 396, s.1, s.2, s.1 + 200);
+                for (own, spot, at_top) in [(over, Spot::Auto, false), (beside, Spot::Auto, false), (top, Spot::Auto, true), (over, Spot::TopRight, true), (beside, Spot::TopRight, true)] {
+                    let what = format!("{own:?}, {spot:?}");
+                    let note = all.window(APP, WS_POPUP, own, SW_HIDE, true);
+                    let sight = followers::Shadow { popups: vec![note as isize], bars: Box::new(|| super::bars_now(&ReadOnly)), game: Arc::default(), full: None };
+                    followers::with_follower(all, sight, Choice { spot, ..Choice::default() }, |_| {
+                        let clear = || {
+                            let r = rect_of(note).unwrap();
+                            // Some padding, on this side and at the top or bottom.
+                            let (side, end) = (docked.0 - r.2, if at_top { r.1 - s.1 } else { s.3 - r.3 });
+                            overlap(r, docked) == 0 && side == end && (8..=48).contains(&side)
+                        };
+                        // Twice, since Windows uses one window for all of them.
+                        for _ in 0..2 {
+                            unsafe { ShowWindow(note, SW_SHOWNA) };
+                            soon(&what, clear);
+                            // It stays there, and again after Windows has put it back once.
+                            std::thread::sleep(Duration::from_millis(300));
+                            assert!(clear(), "{what}");
+                            windows_puts(note, own);
+                            soon(&what, clear);
+                            unsafe { ShowWindow(note, SW_HIDE) };
+                            std::thread::sleep(Duration::from_millis(50));
+                            windows_puts(note, own);
+                        }
+                    });
+                    assert_eq!((rect_of(bar), visible(bar)), (Some(docked), true), "the taskbar is left alone");
+                    all.close(note);
+                }
+            });
+        }
         #[test]
         fn finds_full_screen_windows_behind_others() {
             on_private_desktop("full", |all| {
-                let s = real_screen();
+                let s = crate::notify::followers::main_screen().rect;
                 let game = all.window(APP, WS_POPUP, s, SW_SHOWNOACTIVATE, true) as isize;
                 let small = all.window(APP, WS_POPUP, (s.0, s.1, s.2, s.3 - 48), SW_SHOWNOACTIVATE, true) as isize;
                 let hidden = all.window(APP, WS_POPUP, s, SW_HIDE, true) as isize;
