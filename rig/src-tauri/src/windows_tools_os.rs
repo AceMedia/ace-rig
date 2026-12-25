@@ -28,6 +28,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 /// A window handle as a number, which may cross threads.
 type Win = isize;
 const CLASS: &str = "AceRigOverlay";
+/// How the names of the dock's windows start.
+const DOCK: &str = "AceRigDock";
 const TOPMOST: Win = -1;
 const NOTOPMOST: Win = -2;
 /// Work is waiting in the channel.
@@ -110,7 +112,8 @@ fn shown(w: Win) -> bool {
 
 /// An app's own window, not the desktop, the taskbar, a menu or one of our overlays.
 fn is_app(w: Win) -> bool {
-    w != 0 && alive(w) && style(w).0 & WS_CHILD == 0 && !SHELL.contains(&class(w).as_str())
+    let ours = |c: &str| SHELL.contains(&c) || c.starts_with(DOCK);
+    w != 0 && alive(w) && style(w).0 & WS_CHILD == 0 && !ours(&class(w))
 }
 
 fn monitor(m: HMONITOR) -> Option<(Rect, Rect)> {
@@ -608,6 +611,15 @@ impl Overlay {
     /// Shows it at `r`, just under the window `after`. Never takes the focus. Does nothing when
     /// it is there already: a move can send the very event that asks for the next one.
     fn show(&self, after: Win, r: Rect) {
+        // Better no overlay than one in the wrong place in front of something.
+        if !self.put(after, r) {
+            self.hide();
+        }
+    }
+
+    /// The same in one step, but left as it is when Windows refuses, as when `after` has just
+    /// closed. Answers whether it is there.
+    fn put(&self, after: Win, r: Rect) -> bool {
         let above = unsafe { GetWindow(self.0 as HWND, GW_HWNDPREV) } as Win;
         let placed = match after {
             TOPMOST => above == 0,
@@ -615,13 +627,9 @@ impl Overlay {
             _ => above == after,
         };
         if placed && bounds(self.0) == Some(r) && unsafe { IsWindowVisible(self.0 as HWND) } != 0 {
-            return;
+            return true;
         }
-        let ok = unsafe { SetWindowPos(self.0 as HWND, after as HWND, r.0, r.1, r.2 - r.0, r.3 - r.1, SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW) };
-        // Better no overlay than one in the wrong place in front of something.
-        if ok == 0 {
-            self.hide();
-        }
+        unsafe { SetWindowPos(self.0 as HWND, after as HWND, r.0, r.1, r.2 - r.0, r.3 - r.1, SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW) != 0 }
     }
 
     fn hide(&self) {
@@ -730,7 +738,12 @@ struct Engine {
     muted_file: PathBuf,
     owed_timer: usize,
     border: Option<Border>,
-    dims: HashMap<isize, Overlay>,
+    dims: HashMap<isize, Shade>,
+    calm: Calm,
+    /// Steps fades and looks again soon: the timer, and how often it comes.
+    quick: (usize, u32),
+    /// A shade could not be put in its place yet.
+    again: bool,
     marks: HashMap<Win, Mark>,
     /// Working shortcuts by action.
     keys: BTreeMap<String, Keys>,
@@ -798,6 +811,9 @@ impl Engine {
             owed_timer: 0,
             border: None,
             dims: HashMap::new(),
+            calm: Calm::new(),
+            quick: (0, 0),
+            again: false,
             marks: HashMap::new(),
             keys: BTreeMap::new(),
             hooks: HashMap::new(),
@@ -1113,8 +1129,11 @@ impl Engine {
             self.last = front;
         }
         let quiet = is_game(front) || screen_taken();
-        let usable = !quiet && is_app(front) && shown(front) && style(front).1 & WS_EX_TOOLWINDOW == 0;
-        let (border, dim) = (self.config.has("border"), self.config.has("dim"));
+        let (border, dim, now) = (self.config.has("border"), self.config.has("dim"), Instant::now());
+        // From here on the window in use, which outlasts a menu and the moment between two.
+        let (really, seen) = (front, self.calm.see(front, quiet, self.config.dim_family, now));
+        let front = seen.front;
+        let usable = !quiet && front != 0;
         let colour = accent();
         // The frame first: the outline goes by the corners it has. A window that the look has
         // no outline for still gets the border tool's.
@@ -1140,42 +1159,94 @@ impl Engine {
         }
 
         if dim {
-            self.sync_dim(front, usable);
+            self.sync_dim(front, seen.shades, now);
         } else {
             self.dims.clear();
         }
         self.sync_marks(quiet, colour);
-        self.follow(front, outline || dim);
+        self.follow([front, really], outline || dim);
+        if !outline && !dim && !self.style.busy() {
+            self.calm.forget();
+        }
+        self.fade();
         *TROUBLE.lock().unwrap_or_else(|e| e.into_inner()) = self.style.trouble();
     }
 
-    fn sync_dim(&mut self, front: Win, usable: bool) {
+    fn sync_dim(&mut self, front: Win, shades: Shades, now: Instant) {
         let all = monitors();
         self.dims.retain(|m, _| all.iter().any(|a| a.0 == *m));
-        let games = if usable { games() } else { Vec::new() };
-        // Under the border, which is itself just under the window.
-        let under = self.border.as_ref().map(|b| &b.strips[3]).filter(|s| unsafe { IsWindowVisible(s.0 as HWND) } != 0).map_or(front, |s| s.0);
+        self.again = false;
+        let low = match shades {
+            Shades::Under(w) => w,
+            Shades::Stay => return,
+            Shades::Gone => return self.dims.values_mut().for_each(|d| d.aim(0.0, now)),
+            Shades::Cleared => return self.dims.values_mut().for_each(Shade::clear),
+        };
+        let games = games();
+        // Under its outline, which is itself just under the window.
+        let strip = self.border.as_ref().filter(|_| low == front).map(|b| b.strips[3].0).filter(|s| unsafe { IsWindowVisible(*s as HWND) } != 0);
+        let under = strip.or_else(|| self.style.under(low)).unwrap_or(low);
         // A window kept on top must not lift the shade above the taskbar and other such windows.
-        let mut after = if on_top(front) { NOTOPMOST } else { under };
+        let mut after = if on_top(low) { NOTOPMOST } else { under };
+        let (fade, full) = ((self.calm.animated)(), self.darkest());
         for (m, whole, _) in all {
-            if !usable || games.contains(&m) {
-                if let Some(d) = self.dims.get(&m) {
-                    d.hide();
+            if games.contains(&m) {
+                if let Some(d) = self.dims.get_mut(&m) {
+                    d.clear();
                 }
                 continue;
             }
             let Some(d) = (match self.dims.entry(m) {
                 std::collections::hash_map::Entry::Occupied(e) => Some(e.into_mut()),
-                std::collections::hash_map::Entry::Vacant(e) => Overlay::new().ok().map(|o| e.insert(o)),
+                std::collections::hash_map::Entry::Vacant(e) => Shade::new(now).ok().map(|s| e.insert(s)),
             }) else { continue };
-            let alpha = (self.config.dim_amount * 255 / 100) as u8;
-            #[cfg(test)]
-            let alpha = self.dim_alpha.unwrap_or(alpha);
-            if !matches!(fade_now(d.0), Ok(Some((_, a, LWA_ALPHA))) if a == alpha) {
-                unsafe { SetLayeredWindowAttributes(d.0 as HWND, 0, alpha, LWA_ALPHA) };
+            // As solid as it should be before it is seen.
+            d.aim(1.0, now);
+            d.step(now, fade, full);
+            // Moved in one step, never hidden and shown again.
+            if d.over.put(after, whole) {
+                after = d.over.0;
+            } else {
+                self.again = after != NOTOPMOST && !alive(after);
             }
-            d.show(after, whole);
-            after = d.0;
+        }
+    }
+
+    fn darkest(&self) -> u8 {
+        let alpha = (self.config.dim_amount * 255 / 100) as u8;
+        #[cfg(test)]
+        let alpha = self.dim_alpha.unwrap_or(alpha);
+        alpha
+    }
+
+    /// Goes on with the fades, and sets when to be back.
+    fn fade(&mut self) {
+        let (now, fade, full) = (Instant::now(), (self.calm.animated)(), self.darkest());
+        let mut going = false;
+        for d in self.dims.values_mut() {
+            going |= d.step(now, fade, full);
+        }
+        let look = self.calm.pending() || (self.again && !self.dims.is_empty());
+        let every = if going { calm::STEP } else if look { calm::LOOK } else { 0 };
+        if every != self.quick.1 {
+            unsafe {
+                if self.quick.0 != 0 {
+                    KillTimer(std::ptr::null_mut(), self.quick.0);
+                }
+                self.quick = (if every == 0 { 0 } else { SetTimer(std::ptr::null_mut(), 0, every, None) }, every);
+            }
+        }
+    }
+
+    fn is_quick(&self, id: usize) -> bool {
+        self.quick.0 != 0 && self.quick.0 == id
+    }
+
+    fn beat(&mut self, front: Win) {
+        if self.calm.pending() || self.again {
+            self.sync(front);
+        } else {
+            self.fade();
         }
     }
 
@@ -1210,10 +1281,10 @@ impl Engine {
     }
 
     /// Listens for the windows that matter now, and only while something needs it.
-    fn follow(&mut self, front: Win, front_too: bool) {
+    fn follow(&mut self, front: [Win; 2], front_too: bool) {
         let mut windows: Vec<Win> = self.marks.keys().copied().chain(self.style.outlined()).collect();
-        if front_too && is_app(front) {
-            windows.push(front);
+        if front_too {
+            windows.extend(front.into_iter().filter(|w| is_app(*w)));
         }
         let mut threads: Vec<u32> = windows.iter().map(|w| owner(*w).1).filter(|t| *t != 0).collect();
         FOLLOWED.with(|f| *f.borrow_mut() = windows);
@@ -1373,6 +1444,7 @@ fn engine(config: Config, muted_file: PathBuf, inbox: Receiver<Work>, ready: Sen
                 WM_SYNC if m.hwnd.is_null() => e.sync(front()),
                 WM_BUTTONS if m.hwnd.is_null() => e.style.beat(accent()),
                 WM_TIMER if m.hwnd.is_null() && e.style.covers.is_timer(m.wParam) => e.style.beat(accent()),
+                WM_TIMER if m.hwnd.is_null() && e.is_quick(m.wParam) => e.beat(front()),
                 WM_TIMER if m.hwnd.is_null() && m.wParam == e.owed_timer => e.pay(),
                 WM_TIMER if m.hwnd.is_null() => {
                     ALL.set(true);
@@ -1463,10 +1535,13 @@ pub fn stop() {
 
 #[path = "windows_tools_buttons.rs"]
 mod buttons;
+#[path = "windows_tools_calm.rs"]
+mod calm;
 #[path = "windows_tools_style.rs"]
 mod style;
 use crate::style::Dress;
 pub use buttons::buttons_left;
+use calm::{Calm, Shade, Shades};
 pub use style::{build, programs, ran_as_guard};
 use style::{Line, Styler};
 

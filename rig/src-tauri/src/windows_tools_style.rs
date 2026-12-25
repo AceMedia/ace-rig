@@ -263,6 +263,11 @@ impl Styler {
         self.want.active.on
     }
 
+    /// The lowest part of the outline a window that is not in front has, if it can be seen.
+    pub fn under(&self, w: Win) -> Option<Win> {
+        self.lines.get(&w).map(|b| b.strips[3].0).filter(|s| unsafe { IsWindowVisible(*s as HWND) } != 0)
+    }
+
     /// The windows whose moves matter.
     pub fn outlined(&self) -> impl Iterator<Item = Win> + '_ {
         self.lines.keys().copied().chain(self.covers.windows())
