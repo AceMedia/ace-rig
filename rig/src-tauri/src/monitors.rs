@@ -80,16 +80,21 @@ pub struct Pace {
 }
 const PACE: Pace = Pace { write: Duration::from_millis(250), settle: Duration::from_millis(350), stuck: Duration::from_secs(4) };
 
-/// Called when something is known: the screen, and whether the user set its brightness.
-type Told = Arc<dyn Fn(&str, bool) + Send + Sync>;
+/// A value to set, and when the user asked for it. None when a mode did.
+type Want = (u32, Option<Instant>);
+/// Called when something is known: the screen, and when the user asked for the brightness it has
+/// just been given.
+type Told = Arc<dyn Fn(&str, Option<Instant>) + Send + Sync>;
 
 // ---------- one screen ----------
 
 #[derive(Default)]
 struct State {
     levels: [Option<Level>; 2],
-    /// The newest value asked for, and whether the user asked.
-    want: [Option<(u32, bool)>; 2],
+    /// The newest value asked for.
+    want: [Option<Want>; 2],
+    /// The value that is on its way to the screen.
+    going: [Option<u32>; 2],
     /// To be read, or read again.
     read: bool,
     /// It has been read once.
@@ -102,6 +107,13 @@ struct State {
     resting: bool,
     note: String,
     closed: bool,
+}
+
+impl State {
+    /// What it was last asked to be, until that is there.
+    fn heading(&self, what: What) -> Option<u32> {
+        self.want[what as usize].map(|w| w.0).or(self.going[what as usize])
+    }
 }
 
 struct Lane {
@@ -118,13 +130,13 @@ fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 enum Job {
     Read,
-    Write(What, u32, bool),
+    Write(What, u32, Option<Instant>),
 }
 
 const TWICE: u32 = 2;
 
 impl Lane {
-    fn begin(f: Found, pace: Pace, told: Told, want: [Option<(u32, bool)>; 2]) -> Arc<Lane> {
+    fn begin(f: Found, pace: Pace, told: Told, want: [Option<Want>; 2]) -> Arc<Lane> {
         let lane = Arc::new(Lane { id: f.id, name: f.name, laptop: f.laptop, state: Mutex::new(State { read: true, want, ..State::default() }), bell: Condvar::new() });
         let (mine, screen) = (lane.clone(), f.screen);
         std::thread::spawn(move || mine.run(screen, pace, told));
@@ -146,6 +158,7 @@ impl Lane {
                 Some(_) if since < pace.write => (None, pace.write - since),
                 Some(w) => {
                     let (value, user) = s.want[w as usize].take().unwrap_or_default();
+                    s.going[w as usize] = Some(value);
                     (Some(Job::Write(w, value, user)), Duration::ZERO)
                 }
                 None if s.read && since < pace.settle => (None, pace.settle - since),
@@ -165,13 +178,14 @@ impl Lane {
 
     fn run(&self, mut screen: Box<dyn Screen>, pace: Pace, told: Told) {
         while let Some(job) = self.next(pace) {
-            let mut by_user = false;
+            let mut by_user = None;
             match job {
                 Job::Read => self.look(screen.as_mut()),
                 Job::Write(what, value, user) => {
                     let done = screen.write(what, value);
                     let mut s = locked(&self.state);
                     s.wrote = Some(Instant::now());
+                    s.going[what as usize] = None;
                     match done {
                         Ok(()) => {
                             s.fails = 0;
@@ -180,7 +194,7 @@ impl Lane {
                             if let Some(l) = s.levels[what as usize].as_mut() {
                                 l.now = value;
                             }
-                            by_user = user && what == What::Brightness;
+                            by_user = user.filter(|_| what == What::Brightness);
                         }
                         Err(why) => {
                             // Once more, unless something newer is waiting anyway.
@@ -257,13 +271,13 @@ impl Lane {
     }
 
     /// Asks for a value. Answers at once: the thread sees to it.
-    fn want(&self, what: What, user: bool, value: impl FnOnce(&Level, u32) -> u32) -> Result<(), String> {
+    fn want(&self, what: What, user: Option<Instant>, value: impl FnOnce(&Level, u32) -> u32) -> Result<(), String> {
         let mut s = locked(&self.state);
         if s.resting {
             return Err(s.note.clone());
         }
         let Some(l) = s.levels[what as usize] else { return Err(format!("{} does not offer this.", self.name)) };
-        let from = s.want[what as usize].map_or(l.now, |w| w.0);
+        let from = s.heading(what).unwrap_or(l.now);
         s.want[what as usize] = Some((value(&l, from).clamp(l.min, l.max), user));
         self.bell.notify_all();
         Ok(())
@@ -287,7 +301,7 @@ impl Lane {
         true
     }
 
-    fn close(&self) -> [Option<(u32, bool)>; 2] {
+    fn close(&self) -> [Option<Want>; 2] {
         let mut s = locked(&self.state);
         s.closed = true;
         self.bell.notify_all();
@@ -297,7 +311,7 @@ impl Lane {
     fn view(&self, pace: Pace) -> View {
         let stuck = self.stuck(pace);
         let s = locked(&self.state);
-        let show = |w: What| s.levels[w as usize].map(|l| Shown { percent: l.percent(s.want[w as usize].map_or(l.now, |x| x.0)), min: l.min, max: l.max });
+        let show = |w: What| s.levels[w as usize].map(|l| Shown { percent: l.percent(s.heading(w).unwrap_or(l.now)), min: l.min, max: l.max });
         View {
             id: self.id.clone(),
             name: self.name.clone(),
@@ -390,7 +404,7 @@ impl Desk {
             });
             drop(lanes);
             desk.looking.store(false, Ordering::SeqCst);
-            (desk.told)("", false);
+            (desk.told)("", None);
         });
     }
 
@@ -419,6 +433,7 @@ impl Desk {
 
     /// Sets one screen, or every screen that can when `id` is None.
     fn set(&self, id: Option<&str>, what: What, user: bool, value: impl Fn(&Level, u32) -> u32) -> Result<(), String> {
+        let user = user.then(Instant::now);
         let lanes = self.lanes();
         let mut why = "None of the screens lets Windows change this.".to_string();
         let mut done = false;
@@ -437,7 +452,7 @@ impl Desk {
 
     // For the gaming modes, in the screen's own numbers.
 
-    fn read_now(self: &Arc<Desk>, id: &str, limit: Duration) -> Result<Option<u32>, String> {
+    fn read_now(self: &Arc<Desk>, id: &str, limit: Duration) -> Result<u32, String> {
         let lanes = self.ready(limit);
         // A screen that is off or unplugged may be back later.
         let l = lanes.iter().find(|l| l.id == id).ok_or("that screen is not connected now")?;
@@ -457,7 +472,26 @@ impl Desk {
         if s.resting {
             return Err(s.note.clone());
         }
-        Ok(s.levels[What::Brightness as usize].map(|v| v.now))
+        // It offered this once, or nothing would ask. Then no answer means later, never "nothing there".
+        s.levels[What::Brightness as usize].map(|v| v.now).ok_or_else(|| format!("{} did not say how bright it is", l.name))
+    }
+
+    /// Whether the screens have changed since they were last looked for.
+    fn changed(&self) -> bool {
+        locked(&self.mark).as_ref() != Some(&self.wires.mark())
+    }
+
+    /// Asks everything anew if one of these screens was given up on, or never said how bright it is.
+    fn wake(self: &Arc<Desk>, ids: &[String], limit: Duration) {
+        let lanes = self.ready(limit);
+        let silent = |l: &Arc<Lane>| {
+            let s = locked(&l.state);
+            s.resting || s.levels[What::Brightness as usize].is_none()
+        };
+        if lanes.iter().any(|l| ids.contains(&l.id) && silent(l)) {
+            self.fresh(true);
+            self.ready(limit);
+        }
     }
 
     fn write_now(&self, id: &str, value: u32, limit: Duration) -> Result<(), String> {
@@ -484,10 +518,10 @@ const NOT_YET: &str = "Ace Rig has not looked at the screens yet.";
 pub fn start(app: &AppHandle) {
     let app = app.clone();
     let told: Told = Arc::new(move |id, by_user| {
-        if by_user {
+        if let Some(at) = by_user {
             // The notes may be in use by a mode that waits for this very screen.
             let (app, item) = (app.clone(), format!("{ITEM}{id}"));
-            std::thread::spawn(move || modes::by_hand(&app, &[&item]));
+            std::thread::spawn(move || modes::by_hand_at(&app, &[&item], at));
         }
         if let Some(d) = DESK.get() {
             let _ = app.emit("monitors", d.board());
@@ -518,6 +552,10 @@ pub async fn monitors_set(window: WebviewWindow, id: Option<String>, what: What,
     quick::from_our_controls(window.label())?;
     off_thread(move || {
         let d = DESK.get().ok_or(NOT_YET)?;
+        // Never through an old connection, which may lead to another screen by now.
+        if d.changed() {
+            d.ready(Duration::from_secs(3));
+        }
         d.set(id.as_deref(), what, true, |l, _| l.at(percent))?;
         Ok(d.board())
     })
@@ -552,7 +590,19 @@ pub fn mode_steps(percent: u32) -> Vec<(String, String)> {
 }
 
 pub fn mode_read(id: &str) -> Result<Option<String>, String> {
-    Ok(DESK.get().ok_or(NOT_YET)?.read_now(id, MODE_WAIT)?.map(|v| v.to_string()))
+    DESK.get().ok_or(NOT_YET)?.read_now(id, MODE_WAIT).map(|v| Some(v.to_string()))
+}
+
+/// For what a mode could not put back yet.
+pub fn changed() -> bool {
+    DESK.get().is_some_and(|d| d.changed())
+}
+
+/// Before that is tried again. May take a while.
+pub fn wake(ids: &[String]) {
+    if let Some(d) = DESK.get() {
+        d.wake(ids, Duration::from_secs(8));
+    }
 }
 
 pub fn mode_write(id: &str, value: &str) -> Result<(), String> {
@@ -641,6 +691,22 @@ mod os {
         out
     }
 
+    /// After a swap the handles and Windows' own names may be as before, but not the paths.
+    fn mark_of(parts: &[(isize, String)], names: &HashMap<String, Vec<Named>>, sleeps: u32) -> String {
+        let paths = |device: &String| names.get(device).into_iter().flatten().map(|n| n.path.as_str()).collect::<Vec<_>>();
+        format!("{:?} {sleeps}", parts.iter().map(|(m, d)| (m, d, paths(d))).collect::<Vec<_>>())
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn a_swap_of_cables_is_a_change() {
+        let parts = [(1, "D1".to_string()), (2, "D2".to_string())];
+        let on = |a: &str, b: &str| HashMap::from([("D1", a), ("D2", b)].map(|(d, p)| (d.to_string(), vec![Named { name: "Dell".into(), path: p.into(), laptop: false }])));
+        assert_eq!(mark_of(&parts, &on("x", "y"), 0), mark_of(&parts, &on("x", "y"), 0));
+        assert_ne!(mark_of(&parts, &on("x", "y"), 0), mark_of(&parts, &on("y", "x"), 0));
+        assert_ne!(mark_of(&parts, &on("x", "y"), 0), mark_of(&parts, &on("x", "y"), 1));
+    }
+
     impl Wires for Cables {
         fn mark(&self) -> String {
             let mut s = locked(&self.slept);
@@ -648,7 +714,7 @@ mod os {
             if now > s.0 + Duration::from_secs(3) {
                 *s = (now, s.1 + 1);
             }
-            format!("{:?} {}", parts(), s.1)
+            mark_of(&parts(), &names(), s.1)
         }
 
         fn list(&self) -> Vec<Found> {
@@ -912,7 +978,7 @@ mod tests {
         let shelf = Shelf(Arc::new(Mutex::new(screens.iter().map(|(n, f)| (n.to_string(), (*f).clone())).collect())));
         let heard = Arc::new(Mutex::new(Vec::new()));
         let h = heard.clone();
-        let d = Desk::new(Box::new(shelf.clone()), QUICK, Arc::new(move |id: &str, user| locked(&h).push((id.to_string(), user))));
+        let d = Desk::new(Box::new(shelf.clone()), QUICK, Arc::new(move |id: &str, at: Option<Instant>| locked(&h).push((id.to_string(), at.is_some()))));
         d.ready(LONG);
         (d, shelf, heard)
     }
@@ -968,10 +1034,10 @@ mod tests {
         }
         let l = Lane::begin(Found { id: "x".into(), name: "x".into(), laptop: false, screen: Box::new(Coarse(100)) }, QUICK, Arc::new(|_, _| {}), [None, None]);
         assert!(l.settled(LONG));
-        l.want(What::Brightness, true, |l, _| l.at(60)).unwrap();
+        l.want(What::Brightness, None, |l, _| l.at(60)).unwrap();
         assert!(l.settled(LONG));
         assert_eq!(l.view(QUICK).brightness.unwrap().percent, 50);
-        assert!(l.view(QUICK).contrast.is_none() && l.want(What::Contrast, true, |l, _| l.max).is_err());
+        assert!(l.view(QUICK).contrast.is_none() && l.want(What::Contrast, None, |l, _| l.max).is_err());
         l.close();
     }
 
@@ -1046,10 +1112,33 @@ mod tests {
         d.ready(LONG);
         assert_eq!(d.board().screens.iter().map(|s| s.id.clone()).collect::<Vec<_>>(), ["b"]);
         assert!(d.read_now("a", LONG).unwrap_err().contains("not connected"));
-        assert_eq!(d.read_now("b", LONG), Ok(Some(100)));
+        assert_eq!(d.read_now("b", LONG), Ok(100));
         // Its own buttons.
         locked(&b.levels)[0].as_mut().unwrap().now = 35;
-        assert_eq!(d.read_now("b", LONG), Ok(Some(35)));
+        assert_eq!(d.read_now("b", LONG), Ok(35));
+    }
+
+    #[test]
+    fn a_screen_that_keeps_its_brightness_to_itself_is_asked_again() {
+        // After a sleep the contrast answers and the brightness does not.
+        let f = Fake::new(None, level(0, 50, 100));
+        let (d, ..) = desk(&[("a", &f)]);
+        assert!(d.read_now("a", LONG).unwrap_err().contains("did not say"));
+        d.wake(&["b".into()], LONG);
+        locked(&f.levels)[0] = level(0, 20, 100);
+        assert!(d.read_now("a", LONG).is_err(), "another screen is no reason to ask this one");
+        d.wake(&["a".into()], LONG);
+        assert_eq!(d.read_now("a", LONG), Ok(20));
+        // One that has been given up on is asked again too, but one that is well is not.
+        *locked(&f.fail) = 1000;
+        assert!(d.read_now("a", LONG).is_err());
+        *locked(&f.fail) = 0;
+        assert!(d.board().screens[0].resting && d.read_now("a", LONG).is_err());
+        d.wake(&["a".into()], LONG);
+        assert_eq!(d.read_now("a", LONG), Ok(20));
+        let lane = d.lanes()[0].clone();
+        d.wake(&["a".into()], LONG);
+        assert!(Arc::ptr_eq(&lane, &d.lanes()[0]));
     }
 
     #[test]
