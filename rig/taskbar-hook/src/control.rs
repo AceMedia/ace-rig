@@ -28,7 +28,7 @@ pub const STAYS: &str = "The taskbar part from before is still in Windows Explor
 /// Why another build cannot follow the one that Explorer has had.
 pub const OTHER_BUILD: &str = "Ace Rig has changed since you signed in, and Windows Explorer has had the taskbar part of the version before. Size, alignment and shape work again the next time you sign in to Windows.";
 
-/// Lets a development build of Ace Rig use the real taskbar, when set to 1.
+/// Lets a build of Ace Rig that is not for the installer use the real taskbar, when set to 1.
 const DEVELOPER: &str = "ACE_RIG_DEV_EXPLORER";
 
 /// Tells one build of the library from another.
@@ -36,9 +36,10 @@ pub fn build_of(dll: &[u8]) -> u64 {
     dll.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3)).max(1)
 }
 
-/// Whether the program in this file may use the real taskbar.
-fn may(program: &Path, development: bool, switched: bool) -> bool {
-    program.file_name().is_some_and(|f| f.eq_ignore_ascii_case(PROGRAM)) && (!development || switched)
+/// Whether the program in this file may use the real taskbar. `installer`: built with the feature
+/// of that name.
+fn may(program: &Path, debug: bool, installer: bool, switched: bool) -> bool {
+    program.file_name().is_some_and(|f| f.eq_ignore_ascii_case(PROGRAM)) && (installer && !debug || switched)
 }
 
 /// Says that the user agreed to use the real taskbar. There is no other way to load into it.
@@ -47,11 +48,11 @@ pub struct LiveConsent(());
 
 impl LiveConsent {
     /// To be called only with the user's saved yes. Any program but Ace Rig itself, such as
-    /// every test, gets none, and a development build only with a switch of its own: it shares
-    /// the saved yes with the installed one.
+    /// every test, gets none, and one not built for the installer (feature `installer`) only with
+    /// a switch of its own: it shares the saved yes with the installed one.
     pub fn given() -> Option<Self> {
         let switched = std::env::var_os(DEVELOPER).is_some_and(|v| v == "1");
-        may(&std::env::current_exe().ok()?, cfg!(debug_assertions), switched).then_some(LiveConsent(()))
+        may(&std::env::current_exe().ok()?, cfg!(debug_assertions), cfg!(feature = "installer"), switched).then_some(LiveConsent(()))
     }
 }
 
@@ -698,12 +699,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_development_build_needs_a_switch_of_its_own() {
+    fn only_the_installers_build_needs_no_switch() {
         let rig = Path::new("C:\\x\\Ace-Rig.exe");
-        assert!(may(rig, false, false) && may(rig, true, true));
-        assert!(!may(rig, true, false), "the saved yes is for the installed one");
+        assert!(may(rig, false, true, false), "the installed one");
+        for (debug, installer) in [(true, false), (true, true), (false, false)] {
+            assert!(!may(rig, debug, installer, false), "the saved yes is for the installed one");
+            assert!(may(rig, debug, installer, true));
+        }
         for other in ["C:\\x\\ace_rig_lib-1.exe", "C:\\ace-rig.exe\\x.exe", "C:\\"] {
-            assert!(!may(Path::new(other), false, true), "{other}");
+            assert!(!may(Path::new(other), false, true, true), "{other}");
         }
     }
 

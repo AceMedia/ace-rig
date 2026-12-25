@@ -23,6 +23,10 @@ edition = "2021"
 license = "GPL-3.0-or-later"
 publish = false
 
+[features]
+# Set by the build for the installer only. Without it the real taskbar is out of reach.
+installer = []
+
 [dependencies]
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",

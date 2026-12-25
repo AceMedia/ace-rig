@@ -9,6 +9,11 @@ edition = "2021"
 name = "ace_rig_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+# For the build that goes into the installer: `npx tauri build --features installer`. Any other
+# build leaves the real taskbar alone, unless ACE_RIG_DEV_EXPLORER=1 is set where it runs.
+installer = ["taskbar-hook/installer"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

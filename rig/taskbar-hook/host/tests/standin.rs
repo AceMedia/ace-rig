@@ -643,6 +643,10 @@ fn no_strip_stays_on_any_edge_that_was_left() {
     eventually("none at the bottom", || geom::inset(stand_in_work(w).unwrap(), SCREEN, Edge::Bottom) == 0);
     dock_at(&mut h, at_edge("bottom", 48));
     eventually("there again", || stand_in_work(w) == Some(with_inset(SCREEN, SCREEN, Edge::Bottom, 100)));
+    // Hiding gives that space away a moment later. It is not taken back.
+    set_stand_in_work(w, SCREEN, false);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(stand_in_work(w), Some(SCREEN), "given away");
 }
 
 /// Explorer may take the strip for any size it ever had from us.

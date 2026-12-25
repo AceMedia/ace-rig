@@ -141,6 +141,10 @@ pub fn settle(c: &Core, leaving: bool) {
     if known {
         w.strip.store(true, SeqCst);
     }
+    // Once there is a strip again, another one of 0 is somebody's doing, such as hiding.
+    if now > 0 {
+        back.cleared.store(false, SeqCst);
+    }
     // On the way out, when nobody else is there to do it, the space that a hidden taskbar gave
     // away is taken back.
     let late = leaving && now == 0 && c.rescue.load(Acquire) && w.strip.load(SeqCst);
@@ -169,6 +173,7 @@ pub fn settle(c: &Core, leaving: bool) {
     // Explorer answers the announcement by taking its own strip back. Then it is corrected
     // quietly, so the two do not go round in circles.
     let announce = w.announced.swap(want, SeqCst) != want;
+    back.cleared.store(false, SeqCst);
     set(c, geom::with_inset(work, screen, edge, want), announce);
     w.set.store(want, SeqCst);
 }
