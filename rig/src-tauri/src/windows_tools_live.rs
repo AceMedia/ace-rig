@@ -579,9 +579,9 @@ fn the_eyedropper_opens_answers_and_goes() {
         for (what, message, key, answers) in ways {
             let picking = std::thread::spawn(move || crate::eyedropper::pick_after(join_desktop, Some(pretend)));
             // Our own window has to answer meanwhile, as that of any program does.
-            let until = Instant::now() + Duration::from_secs(3);
+            let asked = Instant::now();
             while !shown(find("AceRigMagnifier")) {
-                assert!(Instant::now() < until, "{what}: it did not open");
+                assert!(asked.elapsed() < Duration::from_secs(3), "{what}: it did not open");
                 pump(10, || {});
             }
             let (cover, glass) = (find("AceRigEyedropper"), find("AceRigMagnifier"));
@@ -593,7 +593,7 @@ fn the_eyedropper_opens_answers_and_goes() {
                 GetWindowDisplayAffinity(cover as HWND, &mut kept_out[0]);
                 GetWindowDisplayAffinity(glass as HWND, &mut kept_out[1]);
             }
-            println!("{what}: left out of pictures of the screen: {kept_out:?}");
+            println!("{what}: open after {:?}, left out of pictures of the screen: {kept_out:?}", asked.elapsed());
             assert!(crate::eyedropper::pick_after(join_desktop, Some(pretend)).is_err(), "one at a time");
             unsafe { PostMessageW(cover as HWND, message, key, 0) };
             if key == 0x41 {
