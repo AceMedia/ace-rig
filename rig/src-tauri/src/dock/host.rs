@@ -2018,11 +2018,25 @@ pub(super) mod tests {
     /// A PC that says how often it was asked, and what it was to do.
     struct FakePc;
     static LOOKS: AtomicUsize = AtomicUsize::new(0);
+    static MEASURING: AtomicBool = AtomicBool::new(false);
+    static PLAYER: std::sync::LazyLock<pc::Player> = std::sync::LazyLock::new(Default::default);
     static DONE: Mutex<Vec<Do>> = Mutex::new(Vec::new());
 
     impl Pc for FakePc {
         fn look(&self, needs: u32, k: &mut Known) {
-            LOOKS.fetch_add(1, Ordering::SeqCst);
+            let n = LOOKS.fetch_add(1, Ordering::SeqCst) as u32;
+            if MEASURING.load(Ordering::SeqCst) {
+                // The numbers are made up and never the same twice. The volume and what plays are
+                // asked of Windows, since asking has its price. Nothing is pressed.
+                k.volume = dock_tray::system_state().volume;
+                if needs & pc::need::STATS != 0 {
+                    k.stats = Some(pc::Stats { cpu: n * 7 % 100, memory: 40 + n % 3, gpu: Some(n * 13 % 100), disk: 60, down: n as u64 * 77_777, up: n as u64 * 3_333 });
+                }
+                if needs & pc::need::MEDIA != 0 {
+                    k.media = PLAYER.media().or(Some(pc::Media { title: "A song".into(), artist: "Somebody".into(), playing: true, back: true, next: true }));
+                }
+                return;
+            }
             assert_eq!(needs, pc::need::SYSTEM, "only what the pieces show");
             k.volume = Some(dock_tray::Volume { percent: 40 + LOOKS.load(Ordering::SeqCst) as u8 % 2, muted: false });
         }
@@ -2757,6 +2771,19 @@ pub(super) mod tests {
             run.host.as_ref().unwrap().give(Orders { dock: side(Show::Always, Show::Always), times: TIMES });
             std::thread::sleep(Duration::from_secs(2));
             over("standing, nobody near", &rest);
+            MEASURING.store(true, Ordering::SeqCst);
+            for (what, kind) in [("standing with the player", "media"), ("standing with stats of everything", "stats")] {
+                let mut dock = side(Show::Always, Show::Always);
+                let piece = ["gpu", "disk", "net"].iter().fold(Piece::of(kind), |p, key| p.with(key, true));
+                dock.strips[0].groups[1].pieces.push(piece);
+                run.host.as_ref().unwrap().give(Orders { dock, times: TIMES });
+                std::thread::sleep(Duration::from_secs(3));
+                over(what, &rest);
+            }
+            println!("COST a player was {}", if PLAYER.media().is_some() { "there" } else { "not there, a stand-in's title was shown" });
+            run.host.as_ref().unwrap().give(Orders { dock: side(Show::Always, Show::Always), times: TIMES });
+            std::thread::sleep(Duration::from_secs(2));
+            MEASURING.store(false, Ordering::SeqCst);
             let r = shown(TOUCH_CLASS).into_iter().min_by_key(|t| t.1 .1).unwrap().1;
             *locked(&SWEEP) = Some((r, Instant::now()));
             over("pointer going up and down it", &rest);

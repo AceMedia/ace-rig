@@ -159,6 +159,9 @@ fn guid(b: &[u8]) -> String {
 }
 
 #[cfg(windows)]
+#[cfg(test)]
+pub use os::Player;
+#[cfg(windows)]
 pub use os::Real;
 
 #[cfg(windows)]
@@ -175,14 +178,22 @@ mod os {
 
     pub struct Real {
         app: AppHandle,
-        sessions: std::sync::Mutex<Option<Sessions>>,
+        player: Player,
     }
 
     impl Real {
         pub fn new(app: &AppHandle) -> Real {
-            Real { app: app.clone(), sessions: std::sync::Mutex::new(None) }
+            Real { app: app.clone(), player: Player::default() }
         }
+    }
 
+    /// What plays, whichever app plays it.
+    #[derive(Default)]
+    pub struct Player {
+        sessions: std::sync::Mutex<Option<Sessions>>,
+    }
+
+    impl Player {
         /// Windows' own list of what plays, for every app that tells Windows about it.
         fn sessions(&self) -> windows::core::Result<Sessions> {
             let mut kept = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
@@ -194,7 +205,16 @@ mod os {
             Ok(s)
         }
 
-        fn media(&self) -> Option<Media> {
+        pub fn media(&self) -> Option<Media> {
+            let now = self.look();
+            if now.is_none() {
+                // The service behind it may have started anew.
+                *self.sessions.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            }
+            now
+        }
+
+        fn look(&self) -> Option<Media> {
             let s = self.sessions().ok()?.GetCurrentSession().ok()?;
             let about = s.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
             let now = s.GetPlaybackInfo().ok()?;
@@ -281,11 +301,7 @@ mod os {
                 k.stats = stats(&self.app);
             }
             if wants(need::MEDIA) {
-                k.media = self.media();
-                if k.media.is_none() {
-                    // The service behind it may have started anew.
-                    *self.sessions.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                }
+                k.media = self.player.media();
             }
             if wants(need::DESKTOPS) {
                 (k.desktops, k.desktop) = desktops();
@@ -302,7 +318,7 @@ mod os {
                 Do::Brighter(up) => monitors::step(up),
                 Do::Power(mode) => quick::power_mode(self.app.clone(), mode),
                 Do::Mode(id) => modes::choose(&self.app, &id, ""),
-                Do::Media(to) => match self.play(to) {
+                Do::Media(to) => match self.player.play(to) {
                     Ok(true) => Ok(()),
                     _ => Err("The app that plays did not take that.".into()),
                 },
