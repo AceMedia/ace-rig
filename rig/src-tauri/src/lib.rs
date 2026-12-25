@@ -8,8 +8,13 @@ mod gpu;
 mod hook;
 mod icons;
 mod live;
+mod modes;
+mod panel;
+mod pause;
 mod notify;
 mod perf;
+mod power;
+mod quick;
 mod reg;
 mod startup;
 mod switches;
@@ -55,9 +60,10 @@ impl Default for Preset {
 pub struct Rule {
     /// Process name as Windows shows it, with or without `.exe`.
     process: String,
-    /// "ask", "live" (apply a profile to the running WSL, no restart), "shutdown" or "none".
+    /// "ask", "live" (apply a profile to the running WSL, no restart), "shutdown", "mode"
+    /// (turn on a gaming mode) or "none".
     action: String,
-    /// The profile a "live" rule applies.
+    /// The profile a "live" rule applies, or the id of the mode a "mode" rule turns on.
     profile: String,
     enabled: bool,
 }
@@ -93,6 +99,8 @@ pub struct Settings {
     hover_open: bool,
     /// The tray menu takes the taskbar's colour.
     match_taskbar: bool,
+    /// The controls click when they are pressed.
+    click_sounds: bool,
     /// The animated background behind the window's pages: a scene name, or "none".
     backdrop: String,
     /// The live wallpaper behind the desktop icons.
@@ -100,6 +108,9 @@ pub struct Settings {
     /// The Windows taskbar: hiding, size, alignment and look.
     #[serde(deserialize_with = "bar::lenient")]
     taskbar: bar::Bar,
+    /// What each gaming mode does.
+    #[serde(deserialize_with = "modes::lenient")]
+    modes: Vec<modes::Mode>,
     /// Where Windows' notification pop-ups go.
     #[serde(deserialize_with = "notify::lenient")]
     notifications: notify::Choice,
@@ -124,9 +135,11 @@ impl Default for Settings {
             rules_imported: false,
             hover_open: true,
             match_taskbar: true,
+            click_sounds: true,
             backdrop: "none".into(),
             wallpaper: wallpaper::Wallpaper::default(),
             taskbar: bar::Bar::default(),
+            modes: modes::defaults(),
             notifications: notify::Choice::default(),
         }
     }
@@ -145,6 +158,8 @@ pub struct Snapshot {
     host_net_rx: f64,
     host_net_tx: f64,
     wsl_running: bool,
+    /// Pausing WSL is offered in this version.
+    wsl_can_pause: bool,
     wsl_cpu: f32,
     wsl_mem: u64,
     wsl_disk: u64,
@@ -303,8 +318,9 @@ fn get_power_plans() -> Result<Vec<win::PowerPlan>, String> {
 }
 
 #[tauri::command(async)]
-fn set_power_plan(guid: String) -> Result<Vec<win::PowerPlan>, String> {
+fn set_power_plan(app: AppHandle, guid: String) -> Result<Vec<win::PowerPlan>, String> {
     win::set_power_plan(&guid)?;
+    modes::by_hand(&app, &["plan"]);
     win::power_plans()
 }
 
@@ -326,6 +342,8 @@ fn save_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> 
         let mut now = state.settings.lock().unwrap();
         // These have their own commands. A window's copy of them may be out of date.
         s.taskbar = now.taskbar.clone();
+        // So do the gaming modes.
+        s.modes = now.modes.clone();
         s.notifications = now.notifications;
         store_settings(&s)?;
         let changed = now.wallpaper != s.wallpaper;
@@ -396,7 +414,7 @@ fn wallpaper_watch(app: AppHandle) {
                 continue;
             };
             let wp = app.state::<AppState>().settings.lock().unwrap().wallpaper.clone();
-            let pause = wp.should_pause(wallpaper::fullscreen_app(), wallpaper::on_battery());
+            let pause = wp.should_pause(wallpaper::fullscreen_app(), wallpaper::on_battery()) || modes::holds_wallpaper();
             if WALLPAPER_PAUSED.swap(pause, Ordering::SeqCst) != pause {
                 let _ = w.emit("wallpaper-pause", pause);
                 game::log(&data_dir(), if pause { "wallpaper: held still by a pause rule" } else { "wallpaper: moving again" });
@@ -574,6 +592,7 @@ async fn set_switch(app: AppHandle, id: String, on: bool) -> Result<switches::Bo
             return Ok(board(&app));
         }
         switches::set(&id, on)?;
+        modes::by_hand(&app, &[&id]);
         Ok(board(&app))
     })
     .await
@@ -670,7 +689,10 @@ fn shutdown_blocking(run_hooks: bool) -> Result<(), String> {
     if run_hooks {
         stop_keepalives(&legacy_hooks().0);
     }
-    wsl::run(&["--shutdown"]).map(|_| ())
+    modes::before_stop();
+    wsl::run(&["--shutdown"])?;
+    modes::stopped(None);
+    Ok(())
 }
 
 #[tauri::command]
@@ -704,14 +726,29 @@ fn set_limits(memory_gb: u32, processors: u32) -> Result<(), String> {
     ])
 }
 
-/// Runs a script as root in a distro (the default one when `distro` is None).
-fn wsl_root(distro: Option<&str>, script: &str) -> Result<String, String> {
-    let mut args: Vec<&str> = Vec::new();
-    if let Some(d) = distro {
-        args.extend(["-d", d]);
-    }
-    args.extend(["-u", "root", "-e", "sh", "-c", script]);
-    wsl::run(&args)
+/// Runs a script as root in a running distro. Asking a stopped one would start it, so there is
+/// no asking just any. A modes change and a resume wait for this, so it has a time limit; making
+/// WSL smaller has to move memory out first, which may take a while.
+fn wsl_root(distro: &str, script: &str, wait: Duration) -> Result<String, String> {
+    wsl::run_within(&["-d", distro, "-u", "root", "-e", "sh", "-c", script], wait)
+}
+
+const ASK_WSL: Duration = Duration::from_secs(15);
+const CHANGE_WSL: Duration = Duration::from_secs(60);
+
+/// The running distro to ask about the machine they share: the default one if it runs, else one
+/// that is the user's own, else any.
+fn one_to_ask(distros: &[wsl::Distro]) -> Option<String> {
+    let running = || distros.iter().filter(|d| d.state.eq_ignore_ascii_case("running") && d.version == "2");
+    running().find(|d| d.is_default).or_else(|| running().find(|d| !pause::not_ours(&d.name))).or_else(|| running().next()).map(|d| d.name.clone())
+}
+
+/// What the running machine has and what is in force. None when no distro is running or answers.
+fn live_state(st: &AppState) -> Option<live::LiveState> {
+    let seen = st.snap.lock().unwrap().distros.clone();
+    // The list is a few seconds old, and empty when wsl.exe did not answer.
+    let name = one_to_ask(&seen).filter(|n| wsl::list_distros().iter().any(|d| d.name == *n && d.state == "Running")).or_else(|| one_to_ask(&wsl::list_distros()))?;
+    wsl_root(&name, live::state_script(), ASK_WSL).ok().map(|t| live::parse_state(&t)).filter(|s| s.vm_cpus > 0)
 }
 
 #[derive(Serialize)]
@@ -727,12 +764,13 @@ fn get_live(state: State<AppState>) -> Option<live::LiveState> {
     if !state.snap.lock().unwrap().wsl_running {
         return None;
     }
-    wsl_root(None, live::state_script()).ok().map(|t| live::parse_state(&t)).filter(|s| s.vm_cpus > 0)
+    let _guard = live_lock();
+    live_state(&state)
 }
 
 /// Saves the limit for the next start and applies as much of it as the running machine allows.
 #[tauri::command(async)]
-fn set_limits_live(state: State<AppState>, memory_gb: u32, processors: u32) -> Result<LiveResult, String> {
+fn set_limits_live(app: AppHandle, state: State<AppState>, memory_gb: u32, processors: u32) -> Result<LiveResult, String> {
     set_limits(memory_gb, processors)?;
     let (running, distros) = {
         let s = state.snap.lock().unwrap();
@@ -742,12 +780,17 @@ fn set_limits_live(state: State<AppState>, memory_gb: u32, processors: u32) -> R
     if !running {
         return Ok(LiveResult { running, message: saved, state: None });
     }
-    let Some(vm) = wsl_root(None, live::state_script()).ok().map(|t| live::parse_state(&t)).filter(|s| s.vm_cpus > 0) else {
+    let guard = live_lock();
+    let Some(vm) = live_state(&state) else {
         return Ok(LiveResult { running, message: format!("{saved} It could not be applied to the running WSL."), state: None });
     };
     let (cpus, cap) = live::clamp(memory_gb, processors, &vm);
     let failed = !apply_live(&distros, cpus, cap);
-    let after = wsl_root(None, live::state_script()).ok().map(|t| live::parse_state(&t));
+    let after = live_state(&state);
+    drop(guard);
+    if !failed {
+        modes::by_hand(&app, &["wsl_limits"]);
+    }
     game::log(&data_dir(), &format!("live limits: asked {memory_gb} GB / {processors}, applied cpu cap {cpus:?}, memory cap {cap:?}, failed {failed}"));
     let message = if failed { format!("{saved} Part of it could not be applied to the running WSL.") } else { live::summary(memory_gb, processors, &vm, cpus, cap) };
     Ok(LiveResult { running, message, state: after })
@@ -772,12 +815,7 @@ fn show_game_popup(app: &AppHandle, note: GameNote) {
     *st.popup_mode.lock().unwrap() = "game".into();
     let Some(w) = app.get_webview_window("popup") else { return };
     let _ = w.emit("popup-mode", "game");
-    if let Ok(Some(m)) = w.primary_monitor() {
-        let size = w.outer_size().map(|s| (s.width as f64, s.height as f64)).unwrap_or((340.0, 430.0));
-        let x = m.position().x as f64 + (m.size().width as f64 - size.0) / 2.0;
-        let y = m.position().y as f64 + (m.size().height as f64 - size.1) / 2.0;
-        let _ = w.set_position(PhysicalPosition::new(x, y));
-    }
+    bar::centre_popup(app);
     let _ = w.show();
     let _ = w.set_focus();
     // Test hook: in a dry run, answer the question after a pause so the whole path can be checked unattended.
@@ -817,7 +855,11 @@ async fn game_choice(app: AppHandle, state: State<'_, AppState>, choice: String)
             return Ok(());
         }
         let (distros, low) = (running_distros(&state), note.low_gb);
-        let saved = tauri::async_runtime::spawn_blocking(move || temp_live(&distros, None, Some(low))).await.map_err(|e| e.to_string())?;
+        let handle = app.clone();
+        let saved = tauri::async_runtime::spawn_blocking(move || {
+            let _guard = live_lock();
+            temp_live(&handle.state::<AppState>(), &distros, None, Some(low))
+        }).await.map_err(|e| e.to_string())?;
         if saved.is_none() {
             return Err("The running WSL could not be changed.".into());
         }
@@ -865,18 +907,83 @@ fn running_distros(st: &AppState) -> Vec<String> {
     st.snap.lock().unwrap().distros.iter().filter(|d| d.state.eq_ignore_ascii_case("running")).map(|d| d.name.clone()).collect()
 }
 
-/// Caps are set inside each running distro (the default one if none is listed).
+type Caps = (Option<u32>, Option<u32>);
+
+/// Held by whatever runs a command inside WSL: a pause must not freeze one of ours half-way.
+fn live_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LIVE: Mutex<()> = Mutex::new(());
+    LIVE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn wsl_up(st: &AppState) -> bool {
+    wsl_known(st) == Some(true)
+}
+
+/// Whether WSL runs. None until it has been looked at once, which is not the same as stopped.
+fn wsl_known(st: &AppState) -> Option<bool> {
+    let s = st.snap.lock().unwrap();
+    // The first sample fills in the processors.
+    (s.cores > 0).then_some(s.wsl_running)
+}
+
+/// Waits for that first look, right after Ace Rig has started.
+fn wait_for_wsl_state(app: &AppHandle, wait: Duration) {
+    let end = Instant::now() + wait;
+    while app.try_state::<AppState>().is_none_or(|st| wsl_known(&st).is_none()) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// While the game watch has lowered the limits, kept is what it puts back, and only that is
+/// anyone else's to change.
+fn under_watch(in_force: &mut Caps, kept: &mut Option<Caps>, new: Caps) {
+    *kept.as_mut().unwrap_or(in_force) = new;
+}
+
+/// The limits of the running WSL as they are without the game watch.
+fn base_caps(st: &AppState) -> Result<Caps, String> {
+    let _guard = live_lock();
+    if let Some(kept) = st.game.lock().unwrap().live_saved {
+        return Ok(kept);
+    }
+    live_state(st).map(|s| (s.cpu_cap, s.cap_gb)).ok_or_else(|| "WSL did not answer.".into())
+}
+
+fn set_base_caps(st: &AppState, new: Caps) -> Result<(), String> {
+    let _guard = live_lock();
+    let mut in_force = (None, None);
+    {
+        let mut g = st.game.lock().unwrap();
+        let watched = g.live_saved.is_some();
+        under_watch(&mut in_force, &mut g.live_saved, new);
+        if watched {
+            return Ok(());
+        }
+    }
+    if apply_live(&running_distros(st), in_force.0, in_force.1) {
+        Ok(())
+    } else {
+        Err("part of it could not be applied to the running WSL.".into())
+    }
+}
+
+/// What a profile comes to on the running WSL.
+fn profile_caps(st: &AppState, name: &str) -> Option<Caps> {
+    let p = st.settings.lock().unwrap().presets.iter().find(|p| p.name == name).cloned()?;
+    let _guard = live_lock();
+    let vm = live_state(st)?;
+    Some(live::clamp(p.memory_gb, p.processors, &vm))
+}
+
+/// Caps are set inside each running distro. False when none is known to run: nothing was set.
 fn apply_live(distros: &[String], cpus: Option<u32>, cap: Option<u32>) -> bool {
     let script = live::apply_script(cpus, cap);
-    if distros.is_empty() {
-        return wsl_root(None, &script).is_ok();
-    }
-    distros.iter().fold(true, |ok, d| wsl_root(Some(d), &script).is_ok() && ok)
+    !distros.is_empty() && distros.iter().fold(true, |ok, d| wsl_root(d, &script, CHANGE_WSL).is_ok() && ok)
 }
 
 /// Lowers the running WSL for a while. Returns what was in force before, to put back later.
-fn temp_live(distros: &[String], cpus: Option<u32>, memory_gb: Option<u32>) -> Option<(Option<u32>, Option<u32>)> {
-    let vm = wsl_root(None, live::state_script()).ok().map(|t| live::parse_state(&t)).filter(|s| s.vm_cpus > 0)?;
+fn temp_live(st: &AppState, distros: &[String], cpus: Option<u32>, memory_gb: Option<u32>) -> Option<(Option<u32>, Option<u32>)> {
+    let vm = live_state(st)?;
     let (c, cap) = live::clamp(memory_gb.unwrap_or(vm.vm_mem_gb), cpus.unwrap_or(vm.vm_cpus), &vm);
     // A choice that names only one of the two leaves the other as it is.
     let c = if cpus.is_some() { c } else { vm.cpu_cap };
@@ -891,7 +998,13 @@ fn game_watch(app: &AppHandle, st: &AppState, now: Option<Rule>, cfg: &game::Gam
             let game = rule.process.clone();
             st.game.lock().unwrap().running = Some(game.clone());
             let dry = game::dry_run();
-            if enabled && wsl_running && rule.action == "live" {
+            if enabled && rule.action == "mode" {
+                game::log(&data_dir(), &format!("rule {game}: mode {:?}{}", rule.profile, if dry { " (dry run)" } else { "" }));
+                if !dry {
+                    let app = app.clone();
+                    std::thread::spawn(move || modes::game_started(&app, &game, &rule.profile));
+                }
+            } else if enabled && wsl_running && rule.action == "live" {
                 let preset = st.settings.lock().unwrap().presets.iter().find(|p| p.name == rule.profile).cloned();
                 game::log(&data_dir(), &format!("rule {game}: apply profile {:?} live{}", rule.profile, if dry { " (dry run)" } else { "" }));
                 if let Some(p) = preset {
@@ -900,8 +1013,9 @@ fn game_watch(app: &AppHandle, st: &AppState, now: Option<Rule>, cfg: &game::Gam
                     } else {
                         let (app, distros) = (app.clone(), running_distros(st));
                         std::thread::spawn(move || {
-                            let saved = temp_live(&distros, Some(p.processors), Some(p.memory_gb));
+                            let _guard = live_lock();
                             if let Some(st) = app.try_state::<AppState>() {
+                                let saved = temp_live(&st, &distros, Some(p.processors), Some(p.memory_gb));
                                 st.game.lock().unwrap().live_saved = saved;
                             }
                         });
@@ -914,7 +1028,7 @@ fn game_watch(app: &AppHandle, st: &AppState, now: Option<Rule>, cfg: &game::Gam
                     mark_busy(app, 12);
                     std::thread::spawn(move || { let _ = shutdown_blocking(hooks); });
                 }
-            } else if enabled && cfg.prompt && wsl_running && rule.action == "ask" {
+            } else if enabled && cfg.prompt && wsl_running && rule.action == "ask" && !modes::has_wsl(app) {
                 let limit = raw_limits().0.unwrap_or_else(|| "the default".into());
                 show_game_popup(app, GameNote { kind: "ask".into(), game, used_gb: wsl_mem as f64 / 1_073_741_824.0, limit, low_gb: cfg.low_gb, wsl_running });
             }
@@ -925,12 +1039,19 @@ fn game_watch(app: &AppHandle, st: &AppState, now: Option<Rule>, cfg: &game::Gam
                 g.running = None;
                 (g.saved.take(), g.live_saved.take())
             };
+            {
+                let (app, game) = (app.clone(), game.clone());
+                std::thread::spawn(move || modes::game_closed(&app, &game));
+            }
             if let Some((cpus, cap)) = live_saved {
                 let dry = game::dry_run();
                 game::log(&data_dir(), &format!("{game} closed, running WSL put back{}", if dry { " (dry run)" } else { "" }));
                 if !dry && wsl_running {
                     let distros = running_distros(st);
-                    std::thread::spawn(move || { apply_live(&distros, cpus, cap); });
+                    std::thread::spawn(move || {
+                        let _guard = live_lock();
+                        apply_live(&distros, cpus, cap);
+                    });
                 }
             }
             // An unanswered question no longer applies once the game has gone.
@@ -1001,7 +1122,10 @@ fn known_distro(name: &str) -> Result<(), String> {
 fn distro_terminate(app: AppHandle, name: String) -> Result<(), String> {
     known_distro(&name)?;
     mark_busy(&app, 4);
-    wsl::run(&["--terminate", &name]).map(|_| ())
+    modes::before_stop();
+    wsl::run(&["--terminate", &name])?;
+    modes::stopped(Some(&name));
+    Ok(())
 }
 
 #[tauri::command(async)]
@@ -1104,7 +1228,9 @@ fn make_parent(file: &str) -> Result<(), String> {
 /// down, runs `op`, and starts again the distros that were running.
 fn with_wsl_stopped(op: impl Fn() -> Result<String, String>) -> Result<String, String> {
     let running: Vec<String> = wsl::list_distros().into_iter().filter(|d| d.state == "Running").map(|d| d.name).collect();
+    modes::before_stop();
     wsl::run(&["--shutdown"])?;
+    modes::stopped(None);
     let mut result = op();
     // The disk can take a moment to be released after the shutdown returns.
     for _ in 0..5 {
@@ -1400,6 +1526,7 @@ fn sampler(app: AppHandle) {
                     wsl_mem += p.memory();
                 }
             }
+            modes::check(&app, running);
             let game_cfg = game::config();
             let rules = effective_rules(&settings);
             let names: Vec<String> = rules.iter().map(|r| r.process.clone()).collect();
@@ -1485,6 +1612,7 @@ fn sampler(app: AppHandle) {
                 host_net_rx: hrx as f64 / secs,
                 host_net_tx: htx as f64 / secs,
                 wsl_running: running,
+                wsl_can_pause: pause::OFFERED,
                 wsl_cpu,
                 wsl_mem,
                 wsl_disk: distros.iter().map(|d| d.disk_bytes).sum(),
@@ -1605,6 +1733,15 @@ pub fn run() {
             get_specs,
             get_power_plans,
             set_power_plan,
+            quick::quick_state,
+            quick::quick_power_mode,
+            quick::quick_power_plan,
+            quick::quick_mode,
+            quick::quick_mode_edit,
+            quick::quick_pause,
+            quick::quick_mute,
+            quick::quick_lock,
+            quick::panel_look,
             get_game_note,
             game_choice,
             update::update_check,
@@ -1680,6 +1817,8 @@ pub fn run() {
             // Puts back a power or fan change that was on trial when Ace Rig last ended.
             gpu::start();
             windows_tools::start(&handle);
+            // Puts back a gaming mode that was on when Ace Rig last ended.
+            modes::start(&handle);
             wallpaper_watch(handle.clone());
             // The saved wallpaper comes back a moment after start. `--wallpaper grid` or
             // `--wallpaper D:\clip.mp4` shows one without saving it, for testing.
@@ -1733,13 +1872,14 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("error while running Ace Rig")
-        .run(|_app, event| {
+        .run(|app, event| {
             // Never leave the taskbar changed or hidden behind us.
             if let tauri::RunEvent::Exit = event {
                 notify::stop();
                 bar::stop();
                 gpu::stop();
                 windows_tools::stop();
+                modes::stop(app);
             }
         });
 }
@@ -1747,6 +1887,24 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn asks_a_distro_that_runs_and_never_wakes_the_default_one() {
+        let d = |name: &str, state: &str, is_default: bool| wsl::Distro { name: name.into(), state: state.into(), version: "2".into(), is_default, ..Default::default() };
+        let ask = |all: &[wsl::Distro]| one_to_ask(all);
+        assert_eq!(ask(&[d("a", "Stopped", true), d("docker-desktop", "Running", false), d("b", "Running", false)]).as_deref(), Some("b"));
+        assert_eq!(ask(&[d("b", "Running", false), d("a", "Running", true)]).as_deref(), Some("a"));
+        assert_eq!(ask(&[d("docker-desktop", "Running", false)]).as_deref(), Some("docker-desktop"));
+        assert_eq!(ask(&[d("a", "Stopped", true)]), None);
+        assert!(!apply_live(&[], Some(4), None), "nothing was running, so nothing was set");
+    }
+
+    #[test]
+    fn commands_in_wsl_have_a_time_limit() {
+        let lib = include_str!("lib.rs");
+        let body = lib.split_once("fn wsl_root(").unwrap().1;
+        assert!(body[..body.find("\n}").unwrap()].contains("wsl::run_within("));
+    }
 
     #[test]
     fn tray_tips_put_the_pc_first() {
@@ -1767,7 +1925,7 @@ mod tests {
     #[test]
     fn settings_from_before_the_redesign_still_load() {
         let s: Settings = serde_json::from_str(r#"{"theme":"dark","glitch":false,"run_hooks":false,"confirm_shutdown":false,"rules":[{"process":"vodka","action":"live","profile":"Gaming","enabled":true}],"presets":[{"name":"Gaming","memory_gb":8,"processors":4}]}"#).unwrap();
-        assert!(!s.glitch && !s.run_hooks && !s.confirm_shutdown && s.hover_open);
+        assert!(!s.glitch && !s.run_hooks && !s.confirm_shutdown && s.hover_open && s.click_sounds);
         assert_eq!((s.rules[0].action.as_str(), s.presets[0].memory_gb), ("live", 8));
     }
 

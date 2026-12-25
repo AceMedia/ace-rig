@@ -260,17 +260,16 @@ body.glitching .wordmark .g-m { animation: gl-m .9s steps(1) infinite; }
 .pop-charts .chart-head b { font-size: 16px; font-variant-numeric: tabular-nums; }
 .pop-charts .chart-head small { margin-left: auto; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pop-charts canvas { height: 44px; }
-/* The tray menu takes the taskbar's colour so it reads as part of it. */
-body.popup { background: var(--taskbar, var(--bg)); }
-body.popup .frame { border-color: color-mix(in srgb, var(--ink) 14%, transparent); }
-body.popup.on-accent { --muted: color-mix(in srgb, var(--ink) 72%, transparent); --hairline: color-mix(in srgb, var(--ink) 22%, transparent); }
+/* The tray panel is dressed like the taskbar. look.js sets its colours, and its window is see-through. */
+html:has(> body.popup), body.popup { background: transparent; }
+body.popup .frame { background: var(--panel, var(--bg)); border-color: var(--panel-outline, color-mix(in srgb, var(--ink) 14%, transparent)); border-radius: var(--panel-radius, 8px); overflow: hidden; }
 /* Quick switches. */
 .switch-group + .switch-group { margin-top: 4px; }
 .settings-links { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 10px; }
 .settings-link { all: unset; display: inline-flex; align-items: baseline; gap: 8px; padding: 7px 11px; cursor: pointer; font-weight: 600; background: var(--bg-3); border: 1px solid var(--hairline); }
 .settings-link:hover, .settings-link:focus-visible { box-shadow: inset 0 -2px 0 var(--accent); }
 .settings-link small { color: var(--muted); font-weight: 400; font-size: 12px; }
-.pop-switches { padding: 0 10px; display: flex; flex-direction: column; gap: 2px; max-height: 318px; overflow-y: auto; }
+.pop-switches { padding: 0 10px; display: flex; flex-direction: column; gap: 2px; }
 .pop-switches .field label { font-size: 10.5px; }
 .pop-switches .field { display: flex; align-items: center; justify-content: space-between; }
 .pop-switches h2.group { margin: 6px 0 2px; font-size: 9px; }
@@ -562,8 +561,32 @@ button.state:focus-visible, .chip:focus-visible { background: color-mix(in srgb,
 .page:focus { outline: none; }
 
 /* ----- Tray menu ----- */
-.pop-charts canvas { height: 38px; }
+.pop-charts canvas { height: 66px; }
 .pop .menu button { padding-block: 7px; }
+/* ----- Tray panel: the first tab, and room to scroll on a short screen ----- */
+.pop-body { flex: 1 1 auto; min-height: 150px; overflow-y: auto; overflow-x: hidden; scrollbar-gutter: stable; }
+.pop > header, .pop > .pop-tabs, .pop > .menu { flex: none; }
+.pop > .pop-body + .menu { margin-top: auto; }
+.pop-quick { gap: 14px; }
+.quick-part { display: flex; flex-direction: column; gap: 6px; }
+.pop-limits .quick-part .ace-cassette { margin-top: 2px; }
+.quick-part .ace-cassette > .cassette-aperture > .btn { padding-inline: 4px; }
+.quick-part .btn:focus-visible .btn-text { text-decoration: underline; text-underline-offset: 3px; }
+.quick-part .btn[disabled] { opacity: .5; cursor: default; }
+.mode-line { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-weight: 600; font-size: 14px; }
+.mode-line .ace-control-well { flex: 0 1 220px; min-width: 0; font-size: 13px; }
+.mode-line select { width: 100%; text-overflow: ellipsis; }
+.mode-line .ace-toggle-well { font-size: 10.5px; }
+.mode-line:has(:focus-visible) > span:first-child { color: var(--accent-text); text-decoration: underline; text-underline-offset: 4px; }
+.mode-says { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.mode-says .settings-link { flex: none; padding: 3px 8px; font-size: 12.5px; }
+.mode-notes { margin: 0; padding: 0 0 0 16px; color: var(--ink); }
+.mode-open { display: flex; flex-direction: column; gap: 10px; border-left: 2px solid var(--accent); padding-left: 10px; }
+.mode-edit { display: flex; flex-direction: column; gap: 6px; }
+.ask { border-left: 2px solid var(--accent); padding-left: 10px; }
+.card .mode-edit { gap: 10px; }
+.card .mode-edit .ace-control-well { flex-basis: 320px; }
+body.popup .toast { left: 12px; right: 12px; bottom: 12px; max-width: none; transform: none; }
 /* ---------- where notifications appear ---------- */
 .notify-now { color: var(--accent-text); }
 .notify-pick { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; margin-top: 10px; }
