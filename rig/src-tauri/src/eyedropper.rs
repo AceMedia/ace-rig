@@ -203,7 +203,7 @@ mod os {
             WM_TIMER | WM_MOUSEMOVE => follow(),
             WM_KEYDOWN => {
                 let step = if GetKeyState(VK_SHIFT as i32) < 0 { 10 } else { 1 };
-                let mut by = |x: i32, y: i32| {
+                let by = |x: i32, y: i32| {
                     let p = pointer();
                     SetCursorPos(p.0 + x * step, p.1 + y * step);
                     follow();
@@ -230,11 +230,13 @@ mod os {
             let here = GetModuleHandleW(std::ptr::null());
             let (name, plain) = (wide("AceRigEyedropper"), wide("AceRigMagnifier"));
             let mut c: WNDCLASSW = std::mem::zeroed();
-            (c.lpfnWndProc, c.hInstance, c.lpszClassName) = (Some(cover), here, name.as_ptr());
+            c.lpfnWndProc = Some(cover);
+            (c.hInstance, c.lpszClassName) = (here, name.as_ptr());
             (c.hCursor, c.hbrBackground) = (LoadCursorW(std::ptr::null_mut(), IDC_CROSS), GetStockObject(BLACK_BRUSH));
             // Both fail when they are there already, which is fine.
             RegisterClassW(&c);
-            (c.lpfnWndProc, c.lpszClassName) = (Some(DefWindowProcW), plain.as_ptr());
+            c.lpfnWndProc = Some(DefWindowProcW);
+            c.lpszClassName = plain.as_ptr();
             RegisterClassW(&c);
             let m = |n| GetSystemMetrics(n);
             let title = wide("Pick a colour. Arrow keys move, Enter picks, Escape cancels.");

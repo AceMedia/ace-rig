@@ -46,7 +46,8 @@ const NOT_PLAIN: &str = "Its title bar is not one plain colour.";
 const NOT_SURE: &str = "Ace Rig could not tell for certain where its buttons are.";
 const SEE_THROUGH: &str = "The window is see-through.";
 
-/// What Windows calls the parts of an ordinary title bar, in every language.
+/// What the buttons are called where a program names them for UI Automation. Windows' own
+/// title bars do not.
 const ORDINARY: [&str; 3] = ["Minimize", "Maximize", "Close"];
 
 // ---------- finding the buttons and the colour behind them ----------
@@ -136,6 +137,7 @@ fn automation(w: Win, f: Rect, scale: f32, ids: [&'static str; 3]) -> Option<Fou
                 let buttons = uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &button)?;
                 let all = uia.ElementFromHandle(windows::Win32::Foundation::HWND(w as *mut _))?.FindAll(TreeScope_Descendants, &buttons)?;
                 let mut out = Found::default();
+                let mut nameless = Vec::new();
                 for n in 0..all.Length()? {
                     let b = all.GetElement(n)?;
                     let r = b.CurrentBoundingRectangle()?;
@@ -146,9 +148,23 @@ fn automation(w: Win, f: Rect, scale: f32, ids: [&'static str; 3]) -> Option<Fou
                     }
                     let name = b.CurrentAutomationId()?.to_string();
                     let name = if name == "Restore" { "Maximize".into() } else { name };
+                    if name.is_empty() {
+                        nameless.push((r, !b.CurrentIsEnabled()?.as_bool()));
+                    }
                     if let Some(i) = ids.iter().position(|id| *id == name) {
                         out.places[i] = Some(r);
                         out.disabled[i] = !b.CurrentIsEnabled()?.as_bool();
+                    }
+                }
+                // Windows' own title bars only have names in the user's language. All three, or the
+                // one that is always there, can be told by their order. Two cannot.
+                if out == Found::default() && ids == ORDINARY {
+                    nameless.sort_by_key(|b| b.0);
+                    let from = if nameless.len() == 3 { 0 } else { 2 };
+                    if matches!(nameless.len(), 1 | 3) {
+                        for (i, (r, off)) in nameless.into_iter().enumerate() {
+                            (out.places[from + i], out.disabled[from + i]) = (Some(r), off);
+                        }
                     }
                 }
                 Ok(out)
@@ -271,7 +287,7 @@ impl Asker {
         let engine = unsafe { GetCurrentThreadId() };
         std::thread::spawn(move || {
             #[cfg(test)]
-            live::join_desktop();
+            super::live::join_desktop();
             unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
             for j in inbox {
                 // One that is stuck is not asked anything that would wait for it.
@@ -402,6 +418,7 @@ impl Covers {
         self.all.keys().copied()
     }
 
+    #[cfg(test)]
     pub fn has(&self, w: Win) -> bool {
         self.all.contains_key(&w)
     }
@@ -636,6 +653,10 @@ impl Covers {
     }
 
     fn tell_left(&self) {
+        *LEFT.lock().unwrap_or_else(|e| e.into_inner()) = self.left();
+    }
+
+    fn left(&self) -> Vec<(String, String)> {
         let ours = std::process::id();
         let mut left: Vec<(String, String)> = Vec::new();
         for c in self.all.values().filter(|c| cfg!(test) || c.owner.0 != ours) {
@@ -646,7 +667,7 @@ impl Covers {
             }
         }
         left.sort();
-        *LEFT.lock().unwrap_or_else(|e| e.into_inner()) = left;
+        left
     }
 }
 
