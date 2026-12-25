@@ -12,6 +12,7 @@ mod hook;
 mod icons;
 mod live;
 mod modes;
+mod monitors;
 mod panel;
 mod pause;
 mod notify;
@@ -1768,6 +1769,8 @@ pub fn run() {
             quick::quick_mute,
             quick::quick_lock,
             quick::panel_look,
+            monitors::monitors_state,
+            monitors::monitors_set,
             get_game_note,
             game_choice,
             update::update_check,
@@ -1869,6 +1872,8 @@ pub fn run() {
             // On its own: with many windows open it need not hold up the start.
             std::thread::spawn(style::start);
             // Puts back a gaming mode that was on when Ace Rig last ended.
+            // Before the modes: one that is put back may have changed a screen.
+            monitors::start(&handle);
             modes::start(&handle);
             wallpaper_watch(handle.clone());
             // The saved wallpaper comes back a moment after start. `--wallpaper grid` or

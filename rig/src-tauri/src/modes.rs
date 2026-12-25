@@ -8,7 +8,7 @@
 //! The game watch may lower WSL's limits as well. Its change lies on top of ours: while it is
 //! there, a mode reads and changes what the watch will put back, not what is in force.
 
-use crate::{data_dir, game, pause, power, switches, AppState};
+use crate::{data_dir, game, monitors, pause, power, switches, AppState};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
@@ -26,6 +26,8 @@ pub struct Mode {
     pub game_mode: bool,
     pub keep_awake: bool,
     pub hold_wallpaper: bool,
+    /// Brightness of every screen that lets Windows set it, in percent. None leaves it alone.
+    pub brightness: Option<u32>,
     /// "profile" (the limits of `profile`, without a restart), "pause", or empty.
     pub wsl: String,
     pub profile: String,
@@ -57,6 +59,7 @@ fn clean_with(mut m: Mode, like: &Mode, can_pause: bool) -> Mode {
     if m.wsl != "profile" && !(m.wsl == "pause" && can_pause) {
         m.wsl.clear();
     }
+    m.brightness = m.brightness.map(|b| b.min(100));
     m
 }
 
@@ -101,6 +104,7 @@ pub fn item_name(item: &str) -> &str {
         "wallpaper" => "Live wallpaper",
         "wsl_limits" => "WSL limits",
         "wsl_pause" => "WSL pause",
+        _ if item.starts_with(monitors::ITEM) => "Screen brightness",
         _ => item,
     }
 }
@@ -303,6 +307,7 @@ impl Bench for Pc<'_> {
             "wsl_limits" => crate::base_caps(&st).map(|c| Some(caps_text(c))),
             "wsl_pause" if running() == Some(false) => Ok(None),
             "wsl_pause" => Ok(Some(on_off(locked(&PAUSE).on()))),
+            _ if item.starts_with(monitors::ITEM) => monitors::mode_read(&item[monitors::ITEM.len()..]),
             _ => Err("unknown item".into()),
         }
     }
@@ -321,6 +326,7 @@ impl Bench for Pc<'_> {
             "wsl_limits" => crate::set_base_caps(&st, parse_caps(value).ok_or("unreadable limits")?),
             "wsl_pause" if value == "on" => pause_now(self.0),
             "wsl_pause" => resume_now(self.0),
+            _ if item.starts_with(monitors::ITEM) => monitors::mode_write(&item[monitors::ITEM.len()..], value),
             _ => Err("unknown item".into()),
         }
     }
@@ -366,6 +372,18 @@ fn plan_of(m: &Mode, power: &power::PowerState, wsl_running: bool, caps: Option<
     (steps, notes)
 }
 
+/// Adds the brightness of the screens that are here now. Asked last, as screens are slow.
+fn with_screens(m: &Mode, (mut steps, mut notes): (Vec<(String, String)>, Vec<String>)) -> (Vec<(String, String)>, Vec<String>) {
+    if let Some(b) = m.brightness {
+        let screens = monitors::mode_steps(b);
+        if screens.is_empty() {
+            notes.push("Screen brightness was left alone: none of the screens lets Windows set it.".into());
+        }
+        steps.extend(screens);
+    }
+    (steps, notes)
+}
+
 fn find(app: &AppHandle, id: &str) -> Option<Mode> {
     app.state::<AppState>().settings.lock().unwrap().modes.iter().find(|m| m.id == id).cloned()
 }
@@ -391,7 +409,7 @@ fn change(app: &AppHandle, id: &str, by: &str, edited: bool) -> Result<(), Strin
     let result = match mode {
         // Turned off or changed for another in the meantime.
         Some(_) if edited && j.mode != id => return Ok(()),
-        Some(m) if edited => redo(&pc, &mut j, &|| plan_of(&m, &power::state(), false, None)),
+        Some(m) if edited => redo(&pc, &mut j, &|| with_screens(&m, plan_of(&m, &power::state(), false, None))),
         None => Ok(leave(&pc, &mut j)),
         Some(m) => {
             // What it takes is worked out after the old mode is gone, as the PC is by then.
@@ -399,7 +417,7 @@ fn change(app: &AppHandle, id: &str, by: &str, edited: bool) -> Result<(), Strin
             let st = app.state::<AppState>();
             let running = crate::wsl_up(&st);
             let caps = if m.wsl == "profile" && running { crate::profile_caps(&st, &m.profile) } else { None };
-            let (steps, skipped) = plan_of(&m, &power::state(), running, caps);
+            let (steps, skipped) = with_screens(&m, plan_of(&m, &power::state(), running, caps));
             notes.extend(skipped);
             enter(&pc, &mut j, id, by, &steps).map(|n| {
                 notes.extend(n);
@@ -927,6 +945,24 @@ mod tests {
         assert_eq!(j.entries.len(), 1);
         let (known, asks) = (include_str!("lib.rs"), include_str!("modes.rs"));
         assert!(known.contains("fn wsl_known(") && asks.contains("running().is_none() => Err("));
+    }
+
+    #[test]
+    fn each_screen_goes_back_to_its_own_brightness() {
+        let (f, mut j) = (Fake::new(), Journal::default());
+        f.set("screen:a", "100");
+        f.set("screen:b", "62");
+        enter(&f, &mut j, "quiet", "", &steps(&[("screen:a", "40"), ("screen:b", "52")])).unwrap();
+        // One is unplugged when the mode goes. It waits, and is put back when it is there again.
+        f.gone.borrow_mut().push("screen:b".into());
+        let notes = leave(&f, &mut j);
+        assert!(notes[0].starts_with("Screen brightness is not back yet"));
+        assert_eq!((f.get("screen:a").as_str(), j.entries.len()), ("100", 1));
+        f.gone.borrow_mut().clear();
+        leave(&f, &mut j);
+        assert_eq!((f.get("screen:b").as_str(), j.entries.len()), ("62", 0));
+        assert!(defaults().iter().all(|m| m.brightness.is_none()), "left alone unless chosen");
+        assert_eq!(clean(Mode { brightness: Some(400), ..Mode::default() }, &defaults()[0]).brightness, Some(100));
     }
 
     #[test]

@@ -989,6 +989,10 @@ impl Engine {
         if !self.config.has(tool) {
             return Err(format!("Turn on \"{}\" first.", tool_name(tool)));
         }
+        if tool == "screens" {
+            // About the screens, not the window in front.
+            return crate::monitors::step(action == "brighter");
+        }
         if !is_app(w) {
             return Err("There is no app window in front.".into());
         }
