@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ace Rig | A control centre for your Windows PC</title>
+<meta name="description" content="Ace Rig is an open source Windows app for watching and controlling your PC: live charts, graphics, power, window tools, Windows settings and startup apps. In early alpha.">
+<link rel="canonical" href="https://rig.acemedia.ninja/">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#1b1d1e" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#eff1f0" media="(prefers-color-scheme: light)">
+<meta property="og:type" content="website">
+<meta property="og:locale" content="en_GB">
+<meta property="og:site_name" content="Ace Rig">
+<meta property="og:title" content="Ace Rig | A control centre for your Windows PC">
+<meta property="og:description" content="Ace Rig is an open source Windows app for watching and controlling your PC: live charts, graphics, power, window tools, Windows settings and startup apps. In early alpha.">
+<meta property="og:url" content="https://rig.acemedia.ninja/">
+<meta property="og:image" content="https://rig.acemedia.ninja/img/social.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Ace Rig. One control centre for your PC.">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="img/rig-mark.svg?v=f66a085a44" type="image/svg+xml">
+<link rel="preload" href="https://media.acemedia.ninja/plugin-sites/core/8ebddb66f1ff809f6935d320/fonts/bricolage.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css?v=e7c5c17e73">
+<link rel="stylesheet" href="github-key.css?v=8190d4c557">
+<script>(function(d){try{var t=localStorage.getItem('rig-theme');if(t)d.dataset.theme=t}catch(e){}var calm=matchMedia('(prefers-reduced-motion: reduce)').matches;if(!calm&&window.WebGLRenderingContext)d.classList.add('cover-intro');if(!calm&&location.hash==='#hop')d.classList.add('hop-in')})(document.documentElement)</script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "@id": "https://rig.acemedia.ninja/#software",
+  "name": "Ace Rig",
+  "url": "https://rig.acemedia.ninja/",
+  "applicationCategory": "UtilitiesApplication",
+  "operatingSystem": "Windows 11",
+  "softwareVersion": "0.2.0-alpha.1",
+  "description": "Ace Rig is an open source Windows app for watching and controlling your PC: live charts, graphics, power, window tools, Windows settings and startup apps. In early alpha.",
+  "license": "https://www.gnu.org/licenses/gpl-3.0.html",
+  "sameAs": "https://github.com/AceMedia/ace-rig",
+  "author": {
+    "@type": "Organization",
+    "name": "AceMedia",
+    "url": "https://acemedia.ninja/"
+  }
+}
+</script>
+<style id="ace-kit-catalogue-style">
+.kit-product-nav{padding-top:clamp(24px,4vw,48px);margin-top:24px;border-top:1px solid var(--line);display:grid;grid-template-columns:3fr 1fr 1fr;gap:28px}
+.kit-product-nav h2{font-size:1rem;line-height:1.45;margin:0 0 14px}
+.kit-product-nav ul{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px 20px}
+.kit-product-nav .kit-related ul{grid-template-columns:minmax(0,1fr)}
+.kit-product-nav a{color:var(--muted);font-size:.95rem;line-height:1.45;overflow-wrap:anywhere}
+.kit-product-nav a:hover,.kit-product-nav a:focus-visible{color:var(--ink)}
+@media(max-width:690px){.kit-product-nav{grid-template-columns:1fr}.kit-product-nav ul{grid-template-columns:repeat(2,minmax(0,1fr))}.kit-product-nav .kit-related ul{grid-template-columns:repeat(2,minmax(0,1fr))}}
+</style>
+<link id="ace-key-style" rel="stylesheet" href="https://media.buttons.acemedia.ninja/releases/ed1568a832db43a975e8ccce/button.min.css" integrity="sha256-TIRtl/PSmh6nO2knBnpAvbGJWkm49A/GmgksXRwas98=" crossorigin="anonymous">
+<script defer src="https://media.buttons.acemedia.ninja/releases/ed1568a832db43a975e8ccce/interaction.min.js" integrity="sha256-+ETZybhJl0Oq1bxA7HJXIOs5eO5WzfBKAT2QJOh/DE8=" crossorigin="anonymous"></script>
+<script defer src="https://media.buttons.acemedia.ninja/releases/ed1568a832db43a975e8ccce/audio.min.js" integrity="sha256-P2sEWPTEukLGp7hMxcW4Ua3n4RgTB7AxOyVVbHBEYIE=" crossorigin="anonymous"></script>
+<script>if(window.IntersectionObserver&&!matchMedia('(prefers-reduced-motion: reduce)').matches){document.documentElement.classList.add('arc-key-entry-ready');setTimeout(()=>{if(!window.arcKeyEntryBooted)document.documentElement.classList.remove('arc-key-entry-ready')},4500)}</script>
+<link id="ace-key-entry-style" rel="stylesheet" href="https://media.buttons.acemedia.ninja/releases/ed1568a832db43a975e8ccce/entrance.min.css" integrity="sha256-1+92msmbLKhc135m+NS41hhOp398U0mW16oQpwtFQP4=" crossorigin="anonymous">
+<script async onerror="document.documentElement.classList.remove(&quot;arc-key-entry-ready&quot;)" src="https://media.buttons.acemedia.ninja/releases/ed1568a832db43a975e8ccce/entrance.min.js" integrity="sha256-MEhwOZEoAuPKbgs1BRqXXfoZZNvfS0X87R9qh79f1C8=" crossorigin="anonymous"></script>
+<link id="ace-button-geometry" rel="stylesheet" href="https://media.buttons.acemedia.ninja/releases/ed1568a832db43a975e8ccce/geometry.min.css" integrity="sha256-v31AksUZluqvyoFbsG5Z+6kwLg5QxgeXOIgo8F/sSuQ=" crossorigin="anonymous">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="nav">
+  <div class="brand"><a class="mark" href="#top" aria-label="Ace Rig, back to top"><svg class="rig-mark" viewBox="7 5 38 38" width="38" height="38" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M34 6h5v1h-5zM30 7h8v1h-8zM27 8h10v1h-10zM24 9h12v1h-12zM22 10h13v1h-13zM21 11h14v1h-14zM19 12h16v1h-16zM18 13h17v1h-17zM17 14h8v1h-8zM29 14h5v1h-5zM14 18h6v1h-6zM26 18h1v1h-1zM30 18h4v1h-4zM14 19h5v1h-5zM25 19h2v1h-2zM30 19h4v1h-4zM13 20h6v1h-6zM24 20h2v1h-2zM30 20h4v1h-4zM13 21h6v1h-6zM23 21h2v1h-2zM30 21h4v1h-4zM13 22h5v1h-5zM23 22h1v1h-1zM30 22h4v1h-4zM13 23h5v1h-5zM22 23h2v1h-2zM30 23h4v1h-4zM13 30h6v1h-6zM28 30h4v1h-4zM14 31h7v1h-7zM28 31h5v1h-5zM13 32h10v1h-10zM28 32h5v1h-5zM12 33h2v1h-2zM16 33h16v1h-16zM12 34h2v1h-2zM17 34h15v1h-15zM11 35h2v1h-2zM19 35h13v1h-13zM10 39h2v1h-2zM31 39h7v1h-7zM9 40h2v1h-2zM32 40h5v1h-5zM9 41h3v1h-3zM33 41h2v1h-2z"/><path fill="#f39510" d="M17 15h9v1h-9zM35 15h6v1h-6zM17 16h9v1h-9zM35 16h6v1h-6zM17 17h9v1h-9zM35 17h6v1h-6zM14 24h24v1h-24zM14 25h24v1h-24zM14 26h24v1h-24zM14 27h24v1h-24zM14 28h24v1h-24zM14 29h24v1h-24zM10 36h3v1h-3zM16 36h6v1h-6zM34 36h9v1h-9zM10 37h3v1h-3zM16 37h6v1h-6zM34 37h9v1h-9zM10 38h3v1h-3zM16 38h6v1h-6zM34 38h9v1h-9z"/><path fill="#336699" d="M14 15h1v1h-1zM26 15h6v1h-6zM13 16h2v1h-2zM26 16h1v1h-1zM28 16h4v1h-4zM13 17h2v1h-2zM28 17h4v1h-4zM19 30h3v1h-3zM34 30h6v1h-6zM21 31h1v1h-1zM34 31h6v1h-6zM34 32h6v1h-6zM10 33h1v1h-1zM34 33h6v1h-6zM10 34h1v1h-1zM34 34h6v1h-6zM16 35h2v1h-2zM34 35h6v1h-6zM28 36h4v1h-4zM28 37h4v1h-4zM28 38h4v1h-4z"/><path fill="#ff4fd8" d="M15 15h2v1h-2zM33 15h2v1h-2zM15 16h2v1h-2zM33 16h2v1h-2zM15 17h2v1h-2zM33 17h2v1h-2zM12 30h1v1h-1zM27 30h1v1h-1zM13 31h1v1h-1zM27 31h1v1h-1zM12 32h1v1h-1zM27 32h1v1h-1zM11 33h1v1h-1zM15 33h1v1h-1zM11 34h1v1h-1zM16 34h1v1h-1zM10 35h1v1h-1zM18 35h1v1h-1zM8 36h2v1h-2zM14 36h2v1h-2zM32 36h2v1h-2zM8 37h2v1h-2zM14 37h2v1h-2zM32 37h2v1h-2zM8 38h2v1h-2zM14 38h2v1h-2zM32 38h2v1h-2z"/></svg><span class="wordmark"></span></a><a class="hop" href="https://kit.acemedia.ninja/" aria-label="All Ace products" title="All Ace products"><span class="suite-ico" aria-hidden="true"></span><span class="hop-name px" aria-hidden="true">Ace Kit</span></a></div>
+  <nav aria-label="Sections">
+    <a href="#how">How it works</a>
+    <a href="#features">Features</a>
+    <a href="#progress">Progress</a>
+    <a href="#requirements">Requirements</a>
+    <a href="#faq">Questions</a>
+    <a href="#get">Get it</a>
+  </nav>
+  <div class="nav-end"><button data-arc-enter="queued" class="theme-toggle btn btn-small btn-ghost arc-theme-circle" type="button" aria-label="Switch theme"><i class="arc-recess-socket" aria-hidden="true"></i><i class="arc-recess-rim" aria-hidden="true"></i><i class="arc-circle-catch" aria-hidden="true"></i><i class="arc-circle-shade" aria-hidden="true"></i><i class="arc-cap-glow" aria-hidden="true"></i><i class="arc-cap-sheen" aria-hidden="true"></i><i class="btn-text" aria-hidden="true"><span aria-hidden="true"></span><canvas width="12" height="12" aria-hidden="true"></canvas></i></button><a data-arc-enter="queued" class="btn btn-small" href="https://github.com/AceMedia/ace-rig" target="_blank" rel="noopener"><span class="arc-recess-socket" aria-hidden="true"></span><span class="arc-recess-rim" aria-hidden="true"></span><span class="arc-cap-glow" aria-hidden="true"></span><span class="arc-cap-sheen" aria-hidden="true"></span><span class="btn-text">View source</span></a></div>
+</header>
+
+<main id="main" tabindex="-1">
+
+<section class="hero" id="top">
+  <div class="hero-art" aria-hidden="true"><svg viewBox="0 0 1200 700" preserveAspectRatio="xMidYMax slice" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linejoin="round" stroke-linecap="round">
+      <g class="scene" transform="translate(0 4)">
+      <path class="route" style="--r:0" d="M185 566 L292.5 619.8 L400 566" stroke-dasharray="4 5" stroke-width="1.3" opacity=".55"/><path class="route" style="--r:1" d="M400 566 L535.5 498.2 L671 566" stroke-dasharray="4 5" stroke-width="1.3" opacity=".55"/><path class="route" style="--r:2" d="M671 566 L833.5 647.2 L996 566" stroke-dasharray="4 5" stroke-width="1.3" opacity=".55"/>
+      <path class="route-on" style="--r:0" d="M185 566 L292.5 619.8 L400 566" stroke="var(--accent)" stroke-width="1.6" pathLength="1"/><path class="route-on" style="--r:1" d="M400 566 L535.5 498.2 L671 566" stroke="var(--accent)" stroke-width="1.6" pathLength="1"/><path class="route-on" style="--r:2" d="M671 566 L833.5 647.2 L996 566" stroke="var(--accent)" stroke-width="1.6" pathLength="1"/>
+      <g transform="translate(185 566) scale(0.84)"><path d="M-128 0 L0 64 L0 55 L-128 -9 Z" fill="var(--surface)" pathLength="1"/><path d="M128 0 L0 64 L0 55 L128 -9 Z" fill="var(--surface)" pathLength="1"/><path d="M0 -73 L128 -9 L0 55 L-128 -9 Z" fill="var(--surface)" pathLength="1"/><path d="M-92 -16 L0 30 L0 21 L-92 -25 Z" fill="var(--surface)" pathLength="1"/><path d="M92 -16 L0 30 L0 21 L92 -25 Z" fill="var(--surface)" pathLength="1"/><path d="M0 -71 L92 -25 L0 21 L-92 -25 Z" fill="var(--surface)" pathLength="1"/><path d="M-56 -32 L0 -4 L0 -16 L-56 -44 Z" fill="var(--surface)" pathLength="1"/><path d="M56 -32 L0 -4 L0 -16 L56 -44 Z" fill="var(--surface)" pathLength="1"/><path d="M0 -72 L56 -44 L0 -16 L-56 -44 Z" fill="var(--surface)" pathLength="1"/><path d="M0 -62 L36 -44 L0 -26 L-36 -44 Z" stroke="var(--accent)" pathLength="1"/><text x="0" y="82" text-anchor="middle" font-size="8.4">Processor</text></g>
+      <g transform="translate(400 566) scale(0.76)"><path d="M-15.5 -51.3 L102.5 7.8 L102.5 -38.3 L-15.5 -97.3 Z" fill="var(--surface)" pathLength="1"/><path d="M111.5 3.3 L102.5 7.8 L102.5 -38.3 L111.5 -42.8 Z" fill="var(--surface)" pathLength="1"/><path d="M-6.5 -101.8 L111.5 -42.8 L102.5 -38.3 L-15.5 -97.3 Z" fill="var(--surface)" pathLength="1"/><path d="M-47.5 -35.3 L70.5 23.8 L70.5 -22.3 L-47.5 -81.3 Z" fill="var(--surface)" pathLength="1"/><path d="M79.5 19.3 L70.5 23.8 L70.5 -22.3 L79.5 -26.8 Z" fill="var(--surface)" pathLength="1"/><path d="M-38.5 -85.8 L79.5 -26.8 L70.5 -22.3 L-47.5 -81.3 Z" fill="var(--surface)" pathLength="1"/><path d="M-79.5 -19.3 L38.5 39.8 L38.5 -6.3 L-79.5 -65.3 Z" fill="var(--surface)" pathLength="1"/><path d="M47.5 35.3 L38.5 39.8 L38.5 -6.3 L47.5 -10.8 Z" fill="var(--surface)" pathLength="1"/><path d="M-70.5 -69.8 L47.5 -10.8 L38.5 -6.3 L-79.5 -65.3 Z" fill="var(--surface)" pathLength="1"/><path d="M-111.5 -3.3 L6.5 55.8 L6.5 9.8 L-111.5 -49.3 Z" fill="var(--surface)" pathLength="1"/><path d="M15.5 51.3 L6.5 55.8 L6.5 9.8 L15.5 5.3 Z" fill="var(--surface)" pathLength="1"/><path d="M-102.5 -53.8 L15.5 5.3 L6.5 9.8 L-111.5 -49.3 Z" fill="var(--surface)" pathLength="1"/><path d="M-98.5 -26.8 L-6.5 19.3" stroke="var(--accent)" pathLength="1"/><text x="0" y="88" text-anchor="middle" font-size="9.4">Memory</text></g>
+      <g transform="translate(671 566) scale(0.95)"><path d="M-154 -29 L58 77 L58 63 L-154 -43 Z" fill="var(--surface)" pathLength="1"/><path d="M154 29 L58 77 L58 63 L154 15 Z" fill="var(--surface)" pathLength="1"/><path d="M-58 -91 L154 15 L58 63 L-154 -43 Z" fill="var(--surface)" pathLength="1"/><path d="M-154 -51 L58 55 L58 29 L-154 -77 Z" fill="var(--surface)" pathLength="1"/><path d="M154 7 L58 55 L58 29 L154 -19 Z" fill="var(--surface)" pathLength="1"/><path d="M-58 -125 L154 -19 L58 29 L-154 -77 Z" fill="var(--surface)" pathLength="1"/><path d="M-18 -57 L-33.6 -51.8 L-52 -50 L-70.4 -51.8 L-86 -57 L-96.4 -64.8 L-100.1 -74 L-96.4 -83.2 L-86 -91 L-70.4 -96.2 L-52 -98 L-33.6 -96.2 L-18 -91 L-7.6 -83.2 L-3.9 -74 L-7.6 -64.8 Z" stroke="var(--accent)" pathLength="1"/><path d="M86 -5 L70.4 0.2 L52 2 L33.6 0.2 L18 -5 L7.6 -12.8 L3.9 -22 L7.6 -31.2 L18 -39 L33.6 -44.2 L52 -46 L70.4 -44.2 L86 -39 L96.4 -31.2 L100.1 -22 L96.4 -12.8 Z" stroke="var(--accent)" pathLength="1"/><path d="M-43 -69.5 L-47.1 -68.1 L-52 -67.6 L-56.9 -68.1 L-61 -69.5 L-63.8 -71.6 L-64.7 -74 L-63.8 -76.4 L-61 -78.5 L-56.9 -79.9 L-52 -80.4 L-47.1 -79.9 L-43 -78.5 L-40.2 -76.4 L-39.3 -74 L-40.2 -71.6 Z" stroke="var(--accent)" pathLength="1"/><path d="M61 -17.5 L56.9 -16.1 L52 -15.6 L47.1 -16.1 L43 -17.5 L40.2 -19.6 L39.3 -22 L40.2 -24.4 L43 -26.5 L47.1 -27.9 L52 -28.4 L56.9 -27.9 L61 -26.5 L63.8 -24.4 L64.7 -22 L63.8 -19.6 Z" stroke="var(--accent)" pathLength="1"/><text x="0" y="98" text-anchor="middle" font-size="8.4">Graphics</text></g>
+      <g transform="translate(996 566) scale(1)"><path d="M-134 -21 L42 67 L42 -133 L-134 -221 Z" fill="var(--surface)" pathLength="1"/><path d="M134 21 L42 67 L42 -133 L134 -179 Z" fill="var(--surface)" pathLength="1"/><path d="M-42 -267 L134 -179 L42 -133 L-134 -221 Z" fill="var(--surface)" pathLength="1"/><path d="M-112 -54 L20 12 L20 -120 L-112 -186 Z" stroke="var(--accent)" pathLength="1"/><path d="M-112 -80 L-86 -67 L-74 -103 L-58 -71 L-40 -114 L-22 -63 L-6 -77 L20 -64" stroke="var(--accent)" pathLength="1"/><text x="0" y="90" text-anchor="middle" font-size="8">Your PC</text></g>
+      <rect class="hero-packet" x="-4" y="-4" width="8" height="8" fill="var(--accent)" stroke="none" style="offset-path:path('M185 566 L292.5 619.8 L400 566 L535.5 498.2 L671 566 L833.5 647.2 L996 566')"/>
+      </g>
+    </svg></div>
+  <div class="hero-copy">
+    <a class="beacon" href="#progress"><i class="beacon-dot" aria-hidden="true"></i><span class="px">Alpha</span><span class="beacon-title">0.2.0 alpha 1, still being built</span><i class="ico ico-right" aria-hidden="true"></i></a>
+    <h1>One control centre for your <em>PC</em>.</h1>
+    <p class="lede">Ace Rig is a Windows app for watching and controlling your computer, from a window or the tray. Charts, graphics, power, windows and settings, all in one place.</p>
+    <div class="actions">
+      <a data-arc-enter="queued" class="btn " href="#features"><span class="arc-recess-socket" aria-hidden="true"></span><span class="arc-recess-rim" aria-hidden="true"></span><span class="arc-cap-glow" aria-hidden="true"></span><span class="arc-cap-sheen" aria-hidden="true"></span><span class="btn-text">See what it does</span></a>
+      <a data-arc-enter="queued" class="btn btn-ghost btn-github" href="https://github.com/AceMedia/ace-rig" target="_blank" rel="noopener"><span class="arc-recess-socket" aria-hidden="true"></span><span class="arc-recess-rim" aria-hidden="true"></span><span class="arc-cap-glow" aria-hidden="true"></span><span class="arc-cap-sheen" aria-hidden="true"></span><span class="ace-key-icon" aria-hidden="true"><svg viewBox="0 0 16 16" shape-rendering="crispEdges" focusable="false"><path d="M6 0h4v1h-4zM4 1h8v1h-8zM3 2h10v1h-10zM2 3h2v1h-2zM5 3h6v1h-6zM12 3h2v1h-2zM1 4h3v1h-3zM6 4h4v1h-4zM12 4h3v1h-3zM1 5h3v1h-3zM12 5h3v1h-3zM0 6h4v1h-4zM12 6h4v1h-4zM0 7h3v1h-3zM13 7h3v1h-3zM0 8h3v1h-3zM13 8h3v1h-3zM0 9h4v1h-4zM12 9h4v1h-4zM1 10h1v1h-1zM3 10h3v1h-3zM10 10h5v1h-5zM1 11h2v1h-2zM4 11h1v1h-1zM11 11h4v1h-4zM2 12h2v1h-2zM7 12h2v1h-2zM11 12h3v1h-3zM3 13h4v1h-4zM11 13h2v1h-2zM4 14h3v1h-3zM11 14h1v1h-1zM6 15h1v1h-1z"/></svg></span><span class="btn-text">View on GitHub</span></a>
+    </div>
+  </div>
+</section>
+
+<section class="map wrap" id="map" aria-labelledby="map-title">
+  <h2 id="map-title">What it reaches.</h2>
+  <p class="intro">Windows spreads this over Task Manager, Settings, Control Panel and the program that came with your graphics card. Ace Rig brings the parts you use most together.</p>
+  <div class="map-art reveal" aria-hidden="true"></div>
+  <div class="map-legend">
+    <p class="reveal"><strong class="px">What it reads</strong>Processor, memory, graphics, disk and network, for the whole PC. The load and memory figures for graphics come from Windows itself.</p>
+    <p class="reveal"><strong class="px">Where you see it</strong>A window with a page for each subject, and a tray menu with live charts and switches. Two small chart icons can sit by the clock.</p>
+    <p class="reveal"><strong class="px">What it changes</strong>Windows settings, the windows on your desktop, the settings your graphics driver offers and, if you have it installed, Linux through WSL.</p>
+  </div>
+</section>
+
+<section class="how wrap" id="how">
+  <h2>It looks first, and remembers what was there.</h2>
+  <p class="intro">Settings on the Gaming and Explorer pages are read from Windows each time, so you see what is set now. Before Ace Rig changes one for the first time, it writes down the earlier value.</p>
+  <div class="ways">
+    <article class="cell way reveal">
+      <div class="viz" aria-hidden="true"><canvas class="vz lane" data-viz="read"></canvas><div class="vz-labels four px"><span>You</span><span>Ace Rig</span><span>Saved</span><span>Windows</span></div></div>
+      <p class="px way-tag">Read</p>
+      <h3>See what Windows has now.</h3>
+      <p>If you change something in Windows Settings, Ace Rig shows the new value too. What it cannot change is shown locked, with the reason.</p>
+    </article>
+    <article class="cell way reveal">
+      <div class="viz" aria-hidden="true"><canvas class="vz lane" data-viz="change"></canvas><div class="vz-labels four px"><span>You</span><span>Ace Rig</span><span>Saved</span><span>Windows</span></div></div>
+      <p class="px way-tag">Change</p>
+      <h3>The old value is saved first.</h3>
+      <p>If the earlier value cannot be written down, the change is not made. Afterwards Ace Rig checks that Windows kept it.</p>
+    </article>
+    <article class="cell way reveal">
+      <div class="viz" aria-hidden="true"><canvas class="vz lane" data-viz="undo"></canvas><div class="vz-labels four px"><span>You</span><span>Ace Rig</span><span>Saved</span><span>Windows</span></div></div>
+      <p class="px way-tag">Undo</p>
+      <h3>Put back exactly what was there.</h3>
+      <p>Undo restores the earlier value. If the setting did not exist before, it is taken away again.</p>
+    </article>
+  </div>
+</section>
+
+<section class="different wrap" id="different">
+  <h2>A few things it does its own way.</h2>
+  <div class="bento">
+    <article class="cell cell-a reveal">
+      <div class="viz" aria-hidden="true"><canvas class="vz" data-viz="charts"></canvas><div class="vz-labels three px"><span>Processor</span><span>Memory</span><span>Graphics</span></div></div>
+      <h3>The whole PC at a glance.</h3>
+      <p>One chart each for processor, memory, graphics, disk and network. Click a chart for the detail. The tray menu carries live charts as well, so you can look without opening the window.</p>
+    </article>
+    <article class="cell cell-b reveal">
+      <div class="viz" aria-hidden="true"><canvas class="vz" data-viz="trial"></canvas><div class="vz-labels  px"><span>On trial</span><span>15 seconds</span><span>Back as it was</span></div></div>
+      <h3>Risky changes undo themselves.</h3>
+      <p>A new power limit or fan curve for the graphics card is a trial. Do nothing, and the earlier values go back after 15 seconds. Ace Rig never sets clocks or voltages.</p>
+    </article>
+    <article class="cell cell-c reveal">
+      <div class="viz" aria-hidden="true"><canvas class="vz" data-viz="snap"></canvas><div class="vz-labels three px"><span>Thirds</span><span>Two thirds</span><span>Quarters</span></div></div>
+      <h3>Tidy windows from the keyboard.</h3>
+      <p>Put a window in a third, two thirds or a quarter of the screen, keep it on top, fade it or mute its app. Each tool is off until you turn it on.</p>
+    </article>
+    <article class="cell cell-d reveal">
+      <div class="viz" aria-hidden="true"><canvas class="vz" data-viz="share"></canvas><div class="vz-labels  px"><span>Whole PC</span><span></span><span>Linux, under its limit</span></div></div>
+      <h3>Linux, when you want it.</h3>
+      <p>If WSL is installed, its share is drawn into the charts and it gets pages of its own. If it is not, the Linux pages stay out of the way.</p>
+    </article>
+  </div>
+</section>
+
+<section class="features wrap" id="features" aria-labelledby="features-title">
+  <h2 id="features-title">What is in it.</h2>
+  <p class="intro">These are the pages in the build we are working on. <strong>Not all of it is in the public code yet:</strong> graphics card controls, startup apps, Windows settings and the window tools are still to be published.</p>
+  <dl class="feature-list">
+    <div class="reveal"><i class="ficon" aria-hidden="true"><svg viewBox="0 0 120 120" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round"><g transform="translate(60 92.1) scale(1.148)"><path class="f " d="M-41.5 -16.3 L32.5 20.8 L32.5 -35.3 L-41.5 -72.3 Z" pathLength="1"/><path class="f " d="M41.5 16.3 L32.5 20.8 L32.5 -35.3 L41.5 -39.8 Z" pathLength="1"/><path class="f " d="M-32.5 -76.8 L41.5 -39.8 L32.5 -35.3 L-41.5 -72.3 Z" pathLength="1"/><path class="h" d="M41.5 3.8 L39.5 17.3" pathLength="1"/><path class="h" d="M41.5 -8.6 L37.5 18.3" pathLength="1"/><path class="h" d="M41.5 -21.1 L35.5 19.3" pathLength="1"/><path class="h" d="M41.5 -33.6 L33.5 20.3" pathLength="1"/><path class="h" d="M40.5 -39.3 L32.5 14.6" pathLength="1"/><path class="h" d="M38.5 -38.3 L32.5 2.1" pathLength="1"/><path class="h" d="M36.5 -37.3 L32.5 -10.4" pathLength="1"/><path class="h" d="M34.5 -36.3 L32.5 -22.8" pathLength="1"/><path class="c " d="M-41.5 -16.3 L32.5 20.8 L41.5 16.3 L41.5 -39.8 L-32.5 -76.8 L-41.5 -72.3 Z" pathLength="1"/><path class="c" d="M-35.6 -18.9 L-26.7 -14.4 L-26.7 -28.4 L-35.6 -32.9 Z" pathLength="1"/><path class="c" d="M-22.3 -12.2 L-13.4 -7.8 L-13.4 -36.9 L-22.3 -41.3 Z" pathLength="1"/><path class="c" d="M-8.9 -5.6 L-0.1 -1.1 L-0.1 -22.4 L-8.9 -26.8 Z" pathLength="1"/><path class="c" d="M4.4 1.1 L13.3 5.5 L13.3 -32.5 L4.4 -37 Z" pathLength="1"/><path class="c" d="M17.7 7.8 L26.6 12.2 L26.6 -13 L17.7 -17.5 Z" pathLength="1"/><path class="a" d="M-37.1 -42 L-17.8 -45.8 L-4.5 -31.4 L10.3 -40.8 L28.1 -19.6" pathLength="1"/></g></svg></i><dt>Overview and tray</dt><dd>Live charts for processor, memory, graphics, disk and network. The tray menu has the same charts, quick switches and, with WSL, its limits. Choose which tray icons to show and how often the figures refresh.</dd></div>
+    <div class="reveal"><i class="ficon" aria-hidden="true"><svg viewBox="0 0 120 120" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round"><g transform="translate(60 95.4) scale(0.957)"><path class="f " d="M-43 -4.5 L9 21.5 L9 -52.5 L-43 -78.5 Z" pathLength="1"/><path class="f " d="M43 4.5 L9 21.5 L9 -52.5 L43 -69.5 Z" pathLength="1"/><path class="f " d="M-9 -95.5 L43 -69.5 L9 -52.5 L-43 -78.5 Z" pathLength="1"/><path class="h" d="M43 -11.9 L35.4 8.3" pathLength="1"/><path class="h" d="M43 -28.4 L27.9 12.1" pathLength="1"/><path class="h" d="M43 -44.8 L20.3 15.8" pathLength="1"/><path class="h" d="M43 -61.3 L12.8 19.6" pathLength="1"/><path class="h" d="M39.2 -67.6 L9 13.3" pathLength="1"/><path class="h" d="M31.7 -63.8 L9 -3.2" pathLength="1"/><path class="h" d="M24.1 -60.1 L9 -19.6" pathLength="1"/><path class="h" d="M16.6 -56.3 L9 -36.1" pathLength="1"/><path class="c " d="M-43 -4.5 L9 21.5 L43 4.5 L43 -69.5 L-9 -95.5 L-43 -78.5 Z" pathLength="1"/><path class="l" d="M-36 -13 L2 6 L2 -44 L-36 -63 Z" pathLength="1"/><path class="l" d="M-30 -20 L-4 -7" pathLength="1"/><path class="l" d="M-30 -28 L-4 -15" pathLength="1"/><path class="l" d="M-30 -36 L-4 -23" pathLength="1"/><path class="a" d="M-30 -50 L-12 -41" pathLength="1"/></g></svg></i><dt>This PC</dt><dd>Processor, graphics, memory, drives, board and Windows version on one page. Copy it all as text when someone asks what you have. Serial numbers are left out.</dd></div>
+    <div class="reveal"><i class="ficon" aria-hidden="true"><svg viewBox="0 0 120 120" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round"><g transform="translate(60 65.4) scale(0.767)"><path class="f " d="M-73 -13.5 L27 36.5 L27 22.5 L-73 -27.5 Z" pathLength="1"/><path class="f " d="M73 13.5 L27 36.5 L27 22.5 L73 -0.5 Z" pathLength="1"/><path class="f " d="M-27 -50.5 L73 -0.5 L27 22.5 L-73 -27.5 Z" pathLength="1"/><path class="h" d="M73 10.4 L62.8 18.6" pathLength="1"/><path class="h" d="M73 7.3 L52.6 23.7" pathLength="1"/><path class="h" d="M73 4.2 L42.3 28.8" pathLength="1"/><path class="h" d="M73 1.1 L32.1 33.9" pathLength="1"/><path class="h" d="M67.9 2.1 L27 34.9" pathLength="1"/><path class="h" d="M57.7 7.2 L27 31.8" pathLength="1"/><path class="h" d="M47.4 12.3 L27 28.7" pathLength="1"/><path class="h" d="M37.2 17.4 L27 25.6" pathLength="1"/><path class="c " d="M-73 -13.5 L27 36.5 L73 13.5 L73 -0.5 L-27 -50.5 L-73 -27.5 Z" pathLength="1"/><path class="a" d="M-8 -18 L-15.8 -15.4 L-25 -14.5 L-34.2 -15.4 L-42 -18 L-47.2 -21.9 L-49 -26.5 L-47.2 -31.1 L-42 -35 L-34.2 -37.6 L-25 -38.5 L-15.8 -37.6 L-8 -35 L-2.8 -31.1 L-1 -26.5 L-2.8 -21.9 Z" pathLength="1"/><path class="a" d="M42 7 L34.2 9.6 L25 10.5 L15.8 9.6 L8 7 L2.8 3.1 L1 -1.5 L2.8 -6.1 L8 -10 L15.8 -12.6 L25 -13.5 L34.2 -12.6 L42 -10 L47.2 -6.1 L49 -1.5 L47.2 3.1 Z" pathLength="1"/><path class="l" d="M-20 -24 L-22.3 -23.2 L-25 -23 L-27.7 -23.2 L-30 -24 L-31.5 -25.1 L-32.1 -26.5 L-31.5 -27.9 L-30 -29 L-27.7 -29.8 L-25 -30 L-22.3 -29.8 L-20 -29 L-18.5 -27.9 L-17.9 -26.5 L-18.5 -25.1 Z" pathLength="1"/><path class="l" d="M30 1 L27.7 1.8 L25 2 L22.3 1.8 L20 1 L18.5 -0.1 L17.9 -1.5 L18.5 -2.9 L20 -4 L22.3 -4.8 L25 -5 L27.7 -4.8 L30 -4 L31.5 -2.9 L32.1 -1.5 L31.5 -0.1 Z" pathLength="1"/><path class="l" d="M-63 -15.5 L17 24.5" pathLength="1"/></g></svg></i><dt>Graphics</dt><dd>Temperature, power, clocks and fan speed for AMD cards, as far as the card reports them. Where the AMD driver offers them, there are settings for features such as Anti-Lag, Chill, FreeSync and image sharpening, plus the power limit and a fan curve. Changing these settings has not been tested on a real card yet.</dd></div>
+    <div class="reveal"><i class="ficon" aria-hidden="true"><svg viewBox="0 0 120 120" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round"><g transform="translate(60 64) scale(0.8)"><path class="f " d="M-70 0 L0 35 L0 25 L-70 -10 Z" pathLength="1"/><path class="f " d="M70 0 L0 35 L0 25 L70 -10 Z" pathLength="1"/><path class="f " d="M0 -45 L70 -10 L0 25 L-70 -10 Z" pathLength="1"/><path class="h" d="M70 -2.2 L54.4 7.8" pathLength="1"/><path class="h" d="M70 -4.4 L38.9 15.6" pathLength="1"/><path class="h" d="M70 -6.7 L23.3 23.3" pathLength="1"/><path class="h" d="M70 -8.9 L7.8 31.1" pathLength="1"/><path class="h" d="M62.2 -6.1 L0 33.9" pathLength="1"/><path class="h" d="M46.7 1.7 L0 31.7" pathLength="1"/><path class="h" d="M31.1 9.4 L0 29.4" pathLength="1"/><path class="h" d="M15.6 17.2 L0 27.2" pathLength="1"/><path class="c " d="M-70 0 L0 35 L70 0 L70 -10 L0 -45 L-70 -10 Z" pathLength="1"/><path class="f " d="M-48 -10 L0 14 L0 6 L-48 -18 Z" pathLength="1"/><path class="f " d="M48 -10 L0 14 L0 6 L48 -18 Z" pathLength="1"/><path class="f " d="M0 -42 L48 -18 L0 6 L-48 -18 Z" pathLength="1"/><path class="c " d="M-48 -10 L0 14 L48 -10 L48 -18 L0 -42 L-48 -18 Z" pathLength="1"/><path class="f a" d="M26 -23 L-18 -23 L-5 -16.5 L-26 -13 L18 -13 L5 -19.5 Z" pathLength="1"/></g></svg></i><dt>Power</dt><dd>See the Windows power plans and switch between them. Keep awake stops the PC and screen sleeping while Ace Rig runs, and turns off when you quit.</dd></div>
+    <div class="reveal"><i class="ficon" aria-hidden="true"><svg viewBox="0 0 120 120" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round"><g transform="translate(60 65.7) scale(0.812)"><path class="f " d="M-69 -9.5 L19 34.5 L19 20.5 L-69 -23.5 Z" pathLength="1"/><path class="f " d="M69 9.5 L19 34.5 L19 20.5 L69 -4.5 Z" pathLength="1"/><path class="f " d="M-19 -48.5 L69 -4.5 L19 20.5 L-69 -23.5 Z" pathLength="1"/><path class="h" d="M69 6.4 L57.9 15.1" pathLength="1"/><path class="h" d="M69 3.3 L46.8 20.6" pathLength="1"/><path class="h" d="M69 0.2 L35.7 26.2" pathLength="1"/><path class="h" d="M69 -2.9 L24.6 31.7" pathLength="1"/><path class="h" d="M63.4 -1.7 L19 32.9" pathLength="1"/><path class="h" d="M52.3 3.8 L19 29.8" pathLength="1"/><path class="h" d="M41.2 9.4 L19 26.7" pathLength="1"/><path class="h" d="M30.1 14.9 L19 23.6" pathLength="1"/><path class="c " d="M-69 -9.5 L19 34.5 L69 9.5 L69 -4.5 L-19 -48.5 L-69 -23.5 Z" pathLength="1"/><path class="c" d="M-34 -31 L-14 -21" pathLength="1"/><path class="c" d="M-14 -31 L-34 -21" pathLength="1"/><path class="f a" d="M0 -1 L10 4 L10 -2 L0 -7 Z" pathLength="1"/><path class="f a" d="M20 -1 L10 4 L10 -2 L20 -7 Z" pathLength="1"/><path class="f a" d="M10 -12 L20 -7 L10 -2 L0 -7 Z" pathLength="1"/><path class="c a" d="M0 -1 L10 4 L20 -1 L20 -7 L10 -12 L0 -7 Z" pathLength="1"/><path class="f a" d="M30 -2 L40 3 L40 -3 L30 -8 Z" pathLength="1"/><path class="f a" d="M50 -2 L40 3 L40 -3 L50 -8 Z" pathLength="1"/><path class="f a" d="M40 -13 L50 -8 L40 -3 L30 -8 Z" pathLength="1"/><path class="c a" d="M30 -2 L40 3 L50 -2 L50 -8 L40 -13 L30 -8 Z" pathLength="1"/></g></svg></i><dt>Gaming</dt><dd>Game Mode, pointer precision, game clips and background recording, windowed game optimisations and variable refresh rate. You can also choose which graphics card an app should use.</dd></div>
+    <div class="reveal"><i class="ficon" aria-hidden="true"><svg viewBox="0 0 120 120" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round"><g transform="translate(60 73.2) scale(0.8)"><path class="f " d="M-70 0 L0 35 L0 31 L-70 -4 Z" pathLength="1"/><path class="f " d="M70 0 L0 35 L0 31 L70 -4 Z" pathLength="1"/><path class="f " d="M0 -39 L70 -4 L0 31 L-70 -4 Z" pathLength="1"/><path class="c " d="M-70 0 L0 35 L70 0 L70 -4 L0 -39 L-70 -4 Z" pathLength="1"/><path class="f " d="M-56 -25 L0 3 L0 -1 L-56 -29 Z" pathLength="1"/><path class="f " d="M56 -25 L0 3 L0 -1 L56 -29 Z" pathLength="1"/><path class="f " d="M0 -57 L56 -29 L0 -1 L-56 -29 Z" pathLength="1"/><path class="c " d="M-56 -25 L0 3 L56 -25 L56 -29 L0 -57 L-56 -29 Z" pathLength="1"/><path class="f a" d="M-42 -42 L0 -21 L0 -26 L-42 -47 Z" pathLength="1"/><path class="f a" d="M42 -42 L0 -21 L0 -26 L42 -47 Z" pathLength="1"/><path class="f a" d="M0 -68 L42 -47 L0 -26 L-42 -47 Z" pathLength="1"/><path class="c a" d="M-42 -42 L0 -21 L42 -42 L42 -47 L0 -68 L-42 -47 Z" pathLength="1"/><path class="a" d="M-7 -64.5 L35 -43.5" pathLength="1"/></g></svg></i><dt>Window tools</dt><dd>Arrange windows, keep one on top, make it see-through, mute its app, put a border round it or dim everything behind it. You choose the shortcuts. Nothing is loaded into other programs, and what a tool did is undone when you turn it off.</dd></div>
+    <div class="reveal"><i class="ficon" aria-hidden="true"><svg viewBox="0 0 120 120" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round"><g transform="translate(60 63) scale(0.747)"><path class="f " d="M-75 -6.5 L13 37.5 L13 29.5 L-75 -14.5 Z" pathLength="1"/><path class="f " d="M75 6.5 L13 37.5 L13 29.5 L75 -1.5 Z" pathLength="1"/><path class="f " d="M-13 -45.5 L75 -1.5 L13 29.5 L-75 -14.5 Z" pathLength="1"/><path class="c " d="M-75 -6.5 L13 37.5 L75 6.5 L75 -1.5 L-13 -45.5 L-75 -14.5 Z" pathLength="1"/><path class="f " d="M-19 -26.5 L37 1.5 L37 -1.5 L-19 -29.5 Z" pathLength="1"/><path class="f " d="M51 -5.5 L37 1.5 L37 -1.5 L51 -8.5 Z" pathLength="1"/><path class="f " d="M-5 -36.5 L51 -8.5 L37 -1.5 L-19 -29.5 Z" pathLength="1"/><path class="c " d="M-19 -26.5 L37 1.5 L51 -5.5 L51 -8.5 L-5 -36.5 L-19 -29.5 Z" pathLength="1"/><path class="f a" d="M21 -9.5 L37 -1.5 L37 -12.5 L21 -20.5 Z" pathLength="1"/><path class="f a" d="M51 -8.5 L37 -1.5 L37 -12.5 L51 -19.5 Z" pathLength="1"/><path class="f a" d="M35 -27.5 L51 -19.5 L37 -12.5 L21 -20.5 Z" pathLength="1"/><path class="c a" d="M21 -9.5 L37 -1.5 L51 -8.5 L51 -19.5 L35 -27.5 L21 -20.5 Z" pathLength="1"/><path class="f " d="M-49 -11.5 L7 16.5 L7 13.5 L-49 -14.5 Z" pathLength="1"/><path class="f " d="M21 9.5 L7 16.5 L7 13.5 L21 6.5 Z" pathLength="1"/><path class="f " d="M-35 -21.5 L21 6.5 L7 13.5 L-49 -14.5 Z" pathLength="1"/><path class="c " d="M-49 -11.5 L7 16.5 L21 9.5 L21 6.5 L-35 -21.5 L-49 -14.5 Z" pathLength="1"/><path class="f " d="M-49 -14.5 L-33 -6.5 L-33 -17.5 L-49 -25.5 Z" pathLength="1"/><path class="f " d="M-19 -13.5 L-33 -6.5 L-33 -17.5 L-19 -24.5 Z" pathLength="1"/><path class="f " d="M-35 -32.5 L-19 -24.5 L-33 -17.5 L-49 -25.5 Z" pathLength="1"/><path class="h" d="M-19 -15.9 L-22.1 -11.9" pathLength="1"/><path class="h" d="M-19 -18.4 L-25.2 -10.4" pathLength="1"/><path class="h" d="M-19 -20.8 L-28.3 -8.8" pathLength="1"/><path class="h" d="M-19 -23.3 L-31.4 -7.3" pathLength="1"/><path class="h" d="M-20.6 -23.7 L-33 -7.7" pathLength="1"/><path class="h" d="M-23.7 -22.2 L-33 -10.2" pathLength="1"/><path class="h" d="M-26.8 -20.6 L-33 -12.6" pathLength="1"/><path class="h" d="M-29.9 -19.1 L-33 -15.1" pathLength="1"/><path class="c " d="M-49 -14.5 L-33 -6.5 L-19 -13.5 L-19 -24.5 L-35 -32.5 L-49 -25.5 Z" pathLength="1"/></g></svg></i><dt>Quick switches</dt><dd>Dark mode, transparency, Game Mode and more, each showing what Windows has now. For things Windows only lets you change in Settings, such as HDR, night light and Bluetooth, a key opens the right page.</dd></div>
+    <div class="reveal"><i class="ficon" aria-hidden="true"><svg viewBox="0 0 120 120" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round"><g transform="translate(58 88) scale(1)"><path class="f " d="M-26 -25 L50 13 L50 -41 L-26 -79 Z" pathLength="1"/><path class="f " d="M58 9 L50 13 L50 -41 L58 -45 Z" pathLength="1"/><path class="f " d="M-18 -83 L58 -45 L50 -41 L-26 -79 Z" pathLength="1"/><path class="c " d="M-26 -25 L50 13 L58 9 L58 -45 L-18 -83 L-26 -79 Z" pathLength="1"/><path class="f " d="M-25.5 -21.3 L34.5 8.8 L34.5 -31.3 L-25.5 -61.3 Z" pathLength="1"/><path class="f " d="M37.5 7.3 L34.5 8.8 L34.5 -31.3 L37.5 -32.8 Z" pathLength="1"/><path class="f " d="M-22.5 -62.8 L37.5 -32.8 L34.5 -31.3 L-25.5 -61.3 Z" pathLength="1"/><path class="c " d="M-25.5 -21.3 L34.5 8.8 L37.5 7.3 L37.5 -32.8 L-22.5 -62.8 L-25.5 -61.3 Z" pathLength="1"/><path class="f " d="M-54 -11 L22 27 L22 -13 L-54 -51 Z" pathLength="1"/><path class="f " d="M30 23 L22 27 L22 -13 L30 -17 Z" pathLength="1"/><path class="f " d="M-46 -55 L30 -17 L22 -13 L-54 -51 Z" pathLength="1"/><path class="c " d="M-54 -11 L22 27 L30 23 L30 -17 L-46 -55 L-54 -51 Z" pathLength="1"/><path class="a" d="M-46 -37 L-22 -25" pathLength="1"/><path class="l" d="M-46 -29 L-6 -9" pathLength="1"/></g></svg></i><dt>Explorer and desktop</dt><dd>Show file name extensions and hidden files, choose where File Explorer opens, and bring back the full right-click menu.</dd></div>
+    <div class="reveal"><i class="ficon" aria-hidden="true"><svg viewBox="0 0 120 120" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round"><g transform="translate(60 90.4) scale(1.124)"><path class="f " d="M-45.5 -18.3 L36.5 22.8 L36.5 -31.3 L-45.5 -72.3 Z" pathLength="1"/><path class="f " d="M45.5 18.3 L36.5 22.8 L36.5 -31.3 L45.5 -35.8 Z" pathLength="1"/><path class="f " d="M-36.5 -76.8 L45.5 -35.8 L36.5 -31.3 L-45.5 -72.3 Z" pathLength="1"/><path class="h" d="M45.5 6.3 L43.5 19.3" pathLength="1"/><path class="h" d="M45.5 -5.7 L41.5 20.3" pathLength="1"/><path class="h" d="M45.5 -17.8 L39.5 21.3" pathLength="1"/><path class="h" d="M45.5 -29.8 L37.5 22.3" pathLength="1"/><path class="h" d="M44.5 -35.3 L36.5 16.8" pathLength="1"/><path class="h" d="M42.5 -34.3 L36.5 4.8" pathLength="1"/><path class="h" d="M40.5 -33.3 L36.5 -7.3" pathLength="1"/><path class="h" d="M38.5 -32.3 L36.5 -19.3" pathLength="1"/><path class="c " d="M-45.5 -18.3 L36.5 22.8 L45.5 18.3 L45.5 -35.8 L-36.5 -76.8 L-45.5 -72.3 Z" pathLength="1"/><path class="c" d="M-40.6 -32 L-25.8 -38.7 L-12.7 -21.3 L3.7 -31.4 L31.6 4.1" pathLength="1"/><path class="l" d="M-40.6 -24.4 L31.6 11.6" pathLength="1"/><path class="a" d="M-29.1 -50 L-19.3 -45.1 L-19.3 -53.7 L-29.1 -58.6 Z" pathLength="1"/><path class="l" d="M-40.6 -20.1 L31.6 16" pathLength="1"/></g></svg></i><dt>Live wallpaper</dt><dd>A moving scene or a video of your own behind the desktop icons on the main screen, or a playlist of both. It can pause for full-screen apps and on battery. Quitting Ace Rig brings your normal wallpaper back.</dd></div>
+    <div class="reveal"><i class="ficon" aria-hidden="true"><svg viewBox="0 0 120 120" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round"><g transform="translate(60 85.5) scale(0.848)"><path class="f a" d="M-66 -11 L-44 0 L-44 -60 L-66 -71 Z" pathLength="1"/><path class="f a" d="M0 -22 L-44 0 L-44 -60 L0 -82 Z" pathLength="1"/><path class="f a" d="M-22 -93 L0 -82 L-44 -60 L-66 -71 Z" pathLength="1"/><path class="c a" d="M-66 -11 L-44 0 L0 -22 L0 -82 L-22 -93 L-66 -71 Z" pathLength="1"/><path class="f " d="M-44 0 L-22 11 L-22 -34 L-44 -45 Z" pathLength="1"/><path class="f " d="M22 -11 L-22 11 L-22 -34 L22 -56 Z" pathLength="1"/><path class="f " d="M0 -67 L22 -56 L-22 -34 L-44 -45 Z" pathLength="1"/><path class="h" d="M22 -21 L12.2 -6.1" pathLength="1"/><path class="h" d="M22 -31 L2.4 -1.2" pathLength="1"/><path class="h" d="M22 -41 L-7.3 3.7" pathLength="1"/><path class="h" d="M22 -51 L-17.1 8.6" pathLength="1"/><path class="h" d="M17.1 -53.6 L-22 6" pathLength="1"/><path class="h" d="M7.3 -48.7 L-22 -4" pathLength="1"/><path class="h" d="M-2.4 -43.8 L-22 -14" pathLength="1"/><path class="h" d="M-12.2 -38.9 L-22 -24" pathLength="1"/><path class="c " d="M-44 0 L-22 11 L22 -11 L22 -56 L0 -67 L-44 -45 Z" pathLength="1"/><path class="f " d="M-22 11 L0 22 L0 -8 L-22 -19 Z" pathLength="1"/><path class="f " d="M44 0 L0 22 L0 -8 L44 -30 Z" pathLength="1"/><path class="f " d="M22 -41 L44 -30 L0 -8 L-22 -19 Z" pathLength="1"/><path class="h" d="M44 -6.7 L34.2 4.9" pathLength="1"/><path class="h" d="M44 -13.3 L24.4 9.8" pathLength="1"/><path class="h" d="M44 -20 L14.7 14.7" pathLength="1"/><path class="h" d="M44 -26.7 L4.9 19.6" pathLength="1"/><path class="h" d="M39.1 -27.6 L0 18.7" pathLength="1"/><path class="h" d="M29.3 -22.7 L0 12" pathLength="1"/><path class="h" d="M19.6 -17.8 L0 5.3" pathLength="1"/><path class="h" d="M9.8 -12.9 L0 -1.3" pathLength="1"/><path class="c " d="M-22 11 L0 22 L44 0 L44 -30 L22 -41 L-22 -19 Z" pathLength="1"/><path class="f " d="M0 22 L22 33 L22 18 L0 7 Z" pathLength="1"/><path class="f " d="M66 11 L22 33 L22 18 L66 -4 Z" pathLength="1"/><path class="f " d="M44 -15 L66 -4 L22 18 L0 7 Z" pathLength="1"/><path class="h" d="M66 7.7 L56.2 15.9" pathLength="1"/><path class="h" d="M66 4.3 L46.4 20.8" pathLength="1"/><path class="h" d="M66 1 L36.7 25.7" pathLength="1"/><path class="h" d="M66 -2.3 L26.9 30.6" pathLength="1"/><path class="h" d="M61.1 -1.6 L22 31.3" pathLength="1"/><path class="h" d="M51.3 3.3 L22 28" pathLength="1"/><path class="h" d="M41.6 8.2 L22 24.7" pathLength="1"/><path class="h" d="M31.8 13.1 L22 21.3" pathLength="1"/><path class="c " d="M0 22 L22 33 L66 11 L66 -4 L44 -15 L0 7 Z" pathLength="1"/></g></svg></i><dt>Startup apps</dt><dd>See what starts when you sign in and who made it, and turn entries off without removing them. It uses the same record as Task Manager, so the two agree. Store apps and scheduled tasks are not listed.</dd></div>
+    <div class="reveal"><i class="ficon" aria-hidden="true"><svg viewBox="0 0 120 120" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round"><g transform="translate(60 81.2) scale(0.718)"><path class="f " d="M-78 0 L0 39 L0 34 L-78 -5 Z" pathLength="1"/><path class="f " d="M78 0 L0 39 L0 34 L78 -5 Z" pathLength="1"/><path class="f " d="M0 -44 L78 -5 L0 34 L-78 -5 Z" pathLength="1"/><path class="c " d="M-78 0 L0 39 L78 0 L78 -5 L0 -44 L-78 -5 Z" pathLength="1"/><path class="f a" d="M-38 -5 L0 14 L0 -20 L-38 -39 Z" pathLength="1"/><path class="f a" d="M38 -5 L0 14 L0 -20 L38 -39 Z" pathLength="1"/><path class="f a" d="M0 -58 L38 -39 L0 -20 L-38 -39 Z" pathLength="1"/><path class="c a" d="M-38 -5 L0 14 L38 -5 L38 -39 L0 -58 L-38 -39 Z" pathLength="1"/><path class="a" d="M-29 -21.5 L-22 -12 L-29 -9.5" pathLength="1"/><path class="a" d="M-18 -4 L-8 1" pathLength="1"/><path class="l d" d="M0 -98 L78 -59 L0 -20 L-78 -59 Z"/><path class="l d" d="M-78 -5 L-78 -59"/><path class="l d" d="M0 34 L0 -20"/><path class="l d" d="M78 -5 L78 -59"/></g></svg></i><dt>Linux through WSL</dt><dd>Open, start, stop, back up, import, clone, move and resize distros. Set how much memory and processor WSL may use. Some limits can change while it runs, others need a restart. Edits to .wslconfig only touch the lines you change.</dd></div>
+    <div class="reveal"><i class="ficon" aria-hidden="true"><svg viewBox="0 0 120 120" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round"><g transform="translate(60 67.4) scale(0.824)"><path class="f " d="M-68 -17 L-34 0 L-34 -18 L-68 -35 Z" pathLength="1"/><path class="f " d="M0 -17 L-34 0 L-34 -18 L0 -35 Z" pathLength="1"/><path class="f " d="M-34 -52 L0 -35 L-34 -18 L-68 -35 Z" pathLength="1"/><path class="h" d="M0 -21 L-7.6 -13.2" pathLength="1"/><path class="h" d="M0 -25 L-15.1 -9.4" pathLength="1"/><path class="h" d="M0 -29 L-22.7 -5.7" pathLength="1"/><path class="h" d="M0 -33 L-30.2 -1.9" pathLength="1"/><path class="h" d="M-3.8 -33.1 L-34 -2" pathLength="1"/><path class="h" d="M-11.3 -29.3 L-34 -6" pathLength="1"/><path class="h" d="M-18.9 -25.6 L-34 -10" pathLength="1"/><path class="h" d="M-26.4 -21.8 L-34 -14" pathLength="1"/><path class="c " d="M-68 -17 L-34 0 L0 -17 L0 -35 L-34 -52 L-68 -35 Z" pathLength="1"/><path class="a" d="M-17 -8.5 L17 8.5" pathLength="1"/><path class="f a" d="M0 17 L34 34 L34 16 L0 -1 Z" pathLength="1"/><path class="f a" d="M68 17 L34 34 L34 16 L68 -1 Z" pathLength="1"/><path class="f a" d="M34 -18 L68 -1 L34 16 L0 -1 Z" pathLength="1"/><path class="c a" d="M0 17 L34 34 L68 17 L68 -1 L34 -18 L0 -1 Z" pathLength="1"/><path class="l d" d="M34 -1 L34 -23"/><path class="f " d="M12 -23 L34 -12 L34 -17 L12 -28 Z" pathLength="1"/><path class="f " d="M56 -23 L34 -12 L34 -17 L56 -28 Z" pathLength="1"/><path class="f " d="M34 -39 L56 -28 L34 -17 L12 -28 Z" pathLength="1"/><path class="c " d="M12 -23 L34 -12 L56 -23 L56 -28 L34 -39 L12 -28 Z" pathLength="1"/></g></svg></i><dt>Profiles and rules</dt><dd>Name a program, such as a game, and say what should happen to WSL when it starts: ask, apply a profile or shut it down. What a rule changed is put back when the program closes. Rules only act on WSL for now.</dd></div>
+  </dl>
+</section>
+
+<div class="planet reveal" aria-hidden="true" style="--at:68%;--lift:36.9%">
+  <canvas class="planet-sky"></canvas>
+  <div class="sky"><i class="star pole" style="left:0.41vw;top:0.33vw;width:4px;height:4px;--n:0"></i><i class="star" style="left:-19.50vw;top:4.90vw;width:4px;height:4px;--n:1"></i><i class="star" style="left:-23.15vw;top:6.01vw;width:3px;height:3px;--n:2"></i><i class="star" style="left:-25.83vw;top:0.67vw;width:3px;height:3px;--n:3"></i><i class="star" style="left:-23.41vw;top:-1.60vw;width:2px;height:2px;--n:4"></i><i class="star" style="left:-23.55vw;top:-5.65vw;width:4px;height:4px;--n:5"></i><i class="star" style="left:-23.30vw;top:-8.94vw;width:3px;height:3px;--n:6"></i><i class="star" style="left:-25.83vw;top:-13.08vw;width:4px;height:4px;--n:7"></i><i class="star" style="left:-8.27vw;top:-7.65vw;width:3px;height:3px;--n:8"></i><i class="star" style="left:-8.27vw;top:-9.94vw;width:2px;height:2px;--n:9"></i><i class="star" style="left:-1.79vw;top:-5.37vw;width:2px;height:2px;--n:10"></i><i class="star" style="left:-0.29vw;top:-2.41vw;width:2px;height:2px;--n:11"></i><i class="star" style="left:-4.86vw;top:-7.20vw;width:2px;height:2px;--n:12"></i><i class="star" style="left:21.93vw;top:0.86vw;width:3px;height:3px;--n:13"></i><i class="star" style="left:23.43vw;top:4.22vw;width:3px;height:3px;--n:14"></i><i class="star" style="left:20.19vw;top:5.13vw;width:3px;height:3px;--n:15"></i><i class="star" style="left:19.71vw;top:7.74vw;width:3px;height:3px;--n:16"></i><i class="star" style="left:16.44vw;top:8.98vw;width:2px;height:2px;--n:17"></i><i class="star" style="left:14.87vw;top:-12.62vw;width:3px;height:3px;--n:18"></i><i class="star" style="left:10.93vw;top:-8.48vw;width:2px;height:2px;--n:19"></i><i class="star" style="left:8.77vw;top:-0.78vw;width:2px;height:2px;--n:20"></i><i class="star" style="left:-0.43vw;top:-27.39vw;width:3px;height:3px;--n:21"></i><i class="star" style="left:-3.43vw;top:-26.60vw;width:2px;height:2px;--n:22"></i><i class="star" style="left:-15.61vw;top:-9.41vw;width:2px;height:2px;--n:23"></i><i class="star" style="left:5.89vw;top:-35.96vw;width:4px;height:4px;--n:24"></i><i class="star" style="left:5.87vw;top:30.75vw;width:4px;height:4px;--n:25"></i><i class="star" style="left:20.60vw;top:-24.25vw;width:4px;height:4px;--n:26"></i><i class="star" style="left:17.92vw;top:22.24vw;width:3px;height:3px;--n:27"></i><i class="star" style="left:0.00vw;top:32.06vw;width:3px;height:3px;--n:28"></i><i class="star" style="left:4.95vw;top:-15.10vw;width:2px;height:2px;--n:29"></i><i class="star" style="left:-14.22vw;top:-2.10vw;width:2px;height:2px;--n:30"></i><i class="star" style="left:-14.59vw;top:1.84vw;width:2px;height:2px;--n:31"></i></div>
+</div>
+<section class="scale" id="progress">
+  <canvas class="dither" data-dither="rise" aria-hidden="true"></canvas>
+  <div class="wrap">
+    <p class="kicker px">Version 0.2.0 alpha 1</p>
+    <h2>Still being built.</h2>
+    <p class="intro">We would rather say where it stands than have you find out. This is what is in our build, what we are still testing and what comes later. Some of it is not in the public code yet.</p>
+    <div class="status-grid">
+      <div class="reveal"><p class="px">In our build</p><h3>In place so far</h3><ul><li>Charts, tray menu and PC details</li><li>Power plans, quick switches and startup apps</li><li>Explorer and gaming settings, with undo</li><li>Window tools and live wallpaper</li><li>WSL distros, limits, profiles and rules</li></ul></div>
+      <div class="reveal"><p class="px">In development</p><h3>Still being tested</h3><ul><li>Taskbar controls: which edge it sits on, hiding it, its size and look, and an extra right-click menu</li><li>Changing AMD graphics settings, which has not been tested on a real card</li><li>Updating from inside the app</li></ul></div>
+      <div class="reveal"><p class="px">Planned</p><h3>Not in this build</h3><ul><li>A signed installer</li><li>Settings for each Linux distro</li><li>Port forwarding for WSL</li><li>Snapshots and USB devices for WSL</li><li>Writing boot media</li></ul></div>
+    </div>
+    <p class="aside">The work is out in the open. You can follow it, or tell us what is broken, in the <a href="https://github.com/AceMedia/ace-rig/issues" target="_blank" rel="noopener">issues on GitHub</a>.</p>
+  </div>
+</section>
+
+<section class="requirements wrap" id="requirements">
+  <h2>What it needs.</h2>
+  <div class="needs">
+    <div class="need reveal">
+      <p class="need-value">11<small class="px">Windows</small></p>
+      <div>
+        <h3>Windows 11</h3>
+        <p>This is what we are building it for. It needs Microsoft’s WebView2, which Windows 11 already has. We have not confirmed that it works on Windows 10.</p>
+      </div>
+    </div>
+    <div class="need reveal">
+      <p class="need-value need-service">Any<small class="px">graphics card</small></p>
+      <div>
+        <h3>NVIDIA, AMD or Intel for charts</h3>
+        <p>Graphics load and memory come from Windows, whoever made the card. Temperatures, fan speed and settings need an AMD card with AMD’s own driver software.</p>
+      </div>
+    </div>
+    <div class="need reveal">
+      <p class="need-value need-service">WSL<small class="px">optional</small></p>
+      <div>
+        <h3>Only for the Linux pages</h3>
+        <p>Everything else works without it. Changing limits while Linux runs also needs a distro that uses systemd and cgroup v2.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="faq wrap" id="faq" aria-labelledby="faq-title">
+  <div class="faq-heading"><h2 id="faq-title">Questions, answered.</h2><p>There is more detail in the <a href="https://github.com/AceMedia/ace-rig/blob/main/rig/README.md" target="_blank" rel="noopener">readme on GitHub</a>.</p></div>
+  <div class="faq-questions">
+    <details><summary>Can I download it?</summary><p>Not yet. No release has been published. If you are happy building software yourself, you can build the public code from GitHub, with the steps further down this page. It is an earlier version, mostly about Linux on Windows, and does not have every feature shown here yet.</p></details>
+    <details><summary>Is it only for people who use Linux on Windows?</summary><p>No. It started as a small tool for the Windows Subsystem for Linux, and grew into an app for the whole PC. Linux is now one section, and it only shows when WSL is installed.</p></details>
+    <details><summary>Can I undo what it changes?</summary><p>Mostly, yes. The Explorer and Gaming settings keep the earlier value and can put it back. Startup apps are turned off and not removed. A new graphics power limit or fan curve goes back by itself unless you keep it. Resetting a graphics card’s power and fan settings cannot be undone, and the app says so first.</p></details>
+    <details><summary>Will it overclock my graphics card?</summary><p>No. It never sets clocks or voltages. It can change the power limit and fan curve on AMD cards that allow it. A fan curve that is too slow for the temperature is refused.</p></details>
+    <details><summary>Does it need an administrator account?</summary><p>The app is built to run without administrator rights. Settings that need them are shown locked, usually with a way into the right Windows page.</p></details>
+    <details><summary>Does it send anything about my PC?</summary><p>There is no telemetry in it. The app looks for updates on GitHub only when you press Check for updates.</p></details>
+    <details><summary>Does it start with Windows?</summary><p>Not by itself yet. Tray charts, window tools, wallpaper and rules work while Ace Rig is running.</p></details>
+    <details><summary>Is it open source?</summary><p>Yes. Ace Rig is licensed under the GNU General Public License, version 3 or later, and the code is on GitHub. The newest features are still to be added there.</p></details>
+  </div>
+</section>
+
+<div class="planet reveal" aria-hidden="true" style="--at:30%;--lift:39.1%">
+  <canvas class="planet-sky"></canvas>
+  <div class="sky"><i class="star pole" style="left:0.41vw;top:0.33vw;width:4px;height:4px;--n:0"></i><i class="star" style="left:-19.50vw;top:4.90vw;width:4px;height:4px;--n:1"></i><i class="star" style="left:-23.15vw;top:6.01vw;width:3px;height:3px;--n:2"></i><i class="star" style="left:-25.83vw;top:0.67vw;width:3px;height:3px;--n:3"></i><i class="star" style="left:-23.41vw;top:-1.60vw;width:2px;height:2px;--n:4"></i><i class="star" style="left:-23.55vw;top:-5.65vw;width:4px;height:4px;--n:5"></i><i class="star" style="left:-23.30vw;top:-8.94vw;width:3px;height:3px;--n:6"></i><i class="star" style="left:-25.83vw;top:-13.08vw;width:4px;height:4px;--n:7"></i><i class="star" style="left:-8.27vw;top:-7.65vw;width:3px;height:3px;--n:8"></i><i class="star" style="left:-8.27vw;top:-9.94vw;width:2px;height:2px;--n:9"></i><i class="star" style="left:-1.79vw;top:-5.37vw;width:2px;height:2px;--n:10"></i><i class="star" style="left:-0.29vw;top:-2.41vw;width:2px;height:2px;--n:11"></i><i class="star" style="left:-4.86vw;top:-7.20vw;width:2px;height:2px;--n:12"></i><i class="star" style="left:21.93vw;top:0.86vw;width:3px;height:3px;--n:13"></i><i class="star" style="left:23.43vw;top:4.22vw;width:3px;height:3px;--n:14"></i><i class="star" style="left:20.19vw;top:5.13vw;width:3px;height:3px;--n:15"></i><i class="star" style="left:19.71vw;top:7.74vw;width:3px;height:3px;--n:16"></i><i class="star" style="left:16.44vw;top:8.98vw;width:2px;height:2px;--n:17"></i><i class="star" style="left:14.87vw;top:-12.62vw;width:3px;height:3px;--n:18"></i><i class="star" style="left:10.93vw;top:-8.48vw;width:2px;height:2px;--n:19"></i><i class="star" style="left:8.77vw;top:-0.78vw;width:2px;height:2px;--n:20"></i><i class="star" style="left:-0.43vw;top:-27.39vw;width:3px;height:3px;--n:21"></i><i class="star" style="left:-3.43vw;top:-26.60vw;width:2px;height:2px;--n:22"></i><i class="star" style="left:-15.61vw;top:-9.41vw;width:2px;height:2px;--n:23"></i><i class="star" style="left:5.89vw;top:-35.96vw;width:4px;height:4px;--n:24"></i><i class="star" style="left:5.87vw;top:30.75vw;width:4px;height:4px;--n:25"></i><i class="star" style="left:20.60vw;top:-24.25vw;width:4px;height:4px;--n:26"></i><i class="star" style="left:17.92vw;top:22.24vw;width:3px;height:3px;--n:27"></i><i class="star" style="left:0.00vw;top:32.06vw;width:3px;height:3px;--n:28"></i><i class="star" style="left:4.95vw;top:-15.10vw;width:2px;height:2px;--n:29"></i><i class="star" style="left:-14.22vw;top:-2.10vw;width:2px;height:2px;--n:30"></i><i class="star" style="left:-14.59vw;top:1.84vw;width:2px;height:2px;--n:31"></i></div>
+</div>
+<section class="get wrap" id="get">
+  <div class="get-lead">
+    <p class="kicker px">No download yet</p>
+    <h2>Build it yourself.</h2>
+    <p>There is no installer to download while Ace Rig is this early. If you know your way round a terminal, you can build it from the source. You will need Git, Rust and Node.js.</p>
+    <p><strong>This builds an earlier version.</strong> The public code is mostly about Linux on Windows for now. The newer features on this page are still to be published.</p>
+    <pre class="build" tabindex="0" aria-label="Build commands"><code>git clone https://github.com/AceMedia/ace-rig.git
+cd ace-rig/rig
+npm install
+npx tauri build --no-bundle
+.\src-tauri\target\release\ace-rig.exe --show</code></pre>
+    <p></p>
+    <a data-arc-enter="queued" class="btn btn-ghost btn-github" href="https://github.com/AceMedia/ace-rig" target="_blank" rel="noopener"><span class="arc-recess-socket" aria-hidden="true"></span><span class="arc-recess-rim" aria-hidden="true"></span><span class="arc-cap-glow" aria-hidden="true"></span><span class="arc-cap-sheen" aria-hidden="true"></span><span class="ace-key-icon" aria-hidden="true"><svg viewBox="0 0 16 16" shape-rendering="crispEdges" focusable="false"><path d="M6 0h4v1h-4zM4 1h8v1h-8zM3 2h10v1h-10zM2 3h2v1h-2zM5 3h6v1h-6zM12 3h2v1h-2zM1 4h3v1h-3zM6 4h4v1h-4zM12 4h3v1h-3zM1 5h3v1h-3zM12 5h3v1h-3zM0 6h4v1h-4zM12 6h4v1h-4zM0 7h3v1h-3zM13 7h3v1h-3zM0 8h3v1h-3zM13 8h3v1h-3zM0 9h4v1h-4zM12 9h4v1h-4zM1 10h1v1h-1zM3 10h3v1h-3zM10 10h5v1h-5zM1 11h2v1h-2zM4 11h1v1h-1zM11 11h4v1h-4zM2 12h2v1h-2zM7 12h2v1h-2zM11 12h3v1h-3zM3 13h4v1h-4zM11 13h2v1h-2zM4 14h3v1h-3zM11 14h1v1h-1zM6 15h1v1h-1z"/></svg></span><span class="btn-text">Get the source</span></a>
+  </div>
+  <ol class="steps">
+    <li class="reveal"><strong class="px">Fetch</strong><span>Clone the repository and install its packages.</span></li>
+    <li class="reveal"><strong class="px">Build</strong><span>Let Tauri build the app. The first build takes the longest.</span></li>
+    <li class="reveal"><strong class="px">Run</strong><span>Start it with <code>--show</code> to open the window. Without that it starts in the tray.</span></li>
+  </ol>
+</section>
+
+<section class="people wrap" id="people" aria-labelledby="people-title">
+  <h2 id="people-title">Who is behind it.</h2>
+  <p class="intro">Ace Rig is made by AceMedia, alongside Ace OS, Ace Controls and the rest of the Ace Kit.</p>
+  <div class="crew one">
+    <article class="person reveal"><svg class="emblem" viewBox="-6 -8 132 124" fill="none" stroke="currentColor" stroke-linejoin="miter" shape-rendering="crispEdges" aria-hidden="true"><defs><clipPath id="em1"><path d="M60 12 C88 12 102 34 102 60 L102 86 L84 104 L60 104 Z"/></clipPath></defs>
+<path d="M60 12 C88 12 102 34 102 60 L102 86 L84 104 L36 104 L18 86 L18 60 C18 34 32 12 60 12 Z" fill="var(--bg)" stroke-width="3"/><g clip-path="url(#em1)"><path d="M-70 120 L0 0 M-64 120 L6 0 M-58 120 L12 0 M-52 120 L18 0 M-46 120 L24 0 M-40 120 L30 0 M-34 120 L36 0 M-28 120 L42 0 M-22 120 L48 0 M-16 120 L54 0 M-10 120 L60 0 M-4 120 L66 0 M2 120 L72 0 M8 120 L78 0 M14 120 L84 0 M20 120 L90 0 M26 120 L96 0 M32 120 L102 0 M38 120 L108 0 M44 120 L114 0 M50 120 L120 0 M56 120 L126 0 M62 120 L132 0 M68 120 L138 0 M74 120 L144 0 M80 120 L150 0 M86 120 L156 0 M92 120 L162 0 M98 120 L168 0 M104 120 L174 0 M110 120 L180 0 M116 120 L186 0" stroke-width=".9" opacity=".7"/></g>
+<path d="M28 52 H92 V72 L84 80 H36 L28 72 Z" fill="var(--below)" stroke-width="2"/><path d="M34 58 H50 M36 64 H44" stroke="var(--accent)" stroke-width="2"/>
+<path d="M36 90 H84 M44 96 H76" stroke-width="1" opacity=".6"/><path d="M60 12 V2 M54 2 H66" stroke-width="2"/><rect x="58" y="-2" width="4" height="4" fill="var(--accent)" stroke="none"/></svg>
+      <div><p class="px">AceMedia.ninja</p><h3>Shane Rounce</h3>
+      <p>Runs AceMedia in Sheffield: websites, software and hosting.</p>
+      <a href="https://acemedia.ninja" target="_blank" rel="noopener">acemedia.ninja</a></div>
+    </article>
+  </div>
+</section>
+
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div class="foot-brand">
+      <a class="mark" href="#top" aria-label="Ace Rig, back to top"><svg class="rig-mark" viewBox="7 5 38 38" width="38" height="38" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M34 6h5v1h-5zM30 7h8v1h-8zM27 8h10v1h-10zM24 9h12v1h-12zM22 10h13v1h-13zM21 11h14v1h-14zM19 12h16v1h-16zM18 13h17v1h-17zM17 14h8v1h-8zM29 14h5v1h-5zM14 18h6v1h-6zM26 18h1v1h-1zM30 18h4v1h-4zM14 19h5v1h-5zM25 19h2v1h-2zM30 19h4v1h-4zM13 20h6v1h-6zM24 20h2v1h-2zM30 20h4v1h-4zM13 21h6v1h-6zM23 21h2v1h-2zM30 21h4v1h-4zM13 22h5v1h-5zM23 22h1v1h-1zM30 22h4v1h-4zM13 23h5v1h-5zM22 23h2v1h-2zM30 23h4v1h-4zM13 30h6v1h-6zM28 30h4v1h-4zM14 31h7v1h-7zM28 31h5v1h-5zM13 32h10v1h-10zM28 32h5v1h-5zM12 33h2v1h-2zM16 33h16v1h-16zM12 34h2v1h-2zM17 34h15v1h-15zM11 35h2v1h-2zM19 35h13v1h-13zM10 39h2v1h-2zM31 39h7v1h-7zM9 40h2v1h-2zM32 40h5v1h-5zM9 41h3v1h-3zM33 41h2v1h-2z"/><path fill="#f39510" d="M17 15h9v1h-9zM35 15h6v1h-6zM17 16h9v1h-9zM35 16h6v1h-6zM17 17h9v1h-9zM35 17h6v1h-6zM14 24h24v1h-24zM14 25h24v1h-24zM14 26h24v1h-24zM14 27h24v1h-24zM14 28h24v1h-24zM14 29h24v1h-24zM10 36h3v1h-3zM16 36h6v1h-6zM34 36h9v1h-9zM10 37h3v1h-3zM16 37h6v1h-6zM34 37h9v1h-9zM10 38h3v1h-3zM16 38h6v1h-6zM34 38h9v1h-9z"/><path fill="#336699" d="M14 15h1v1h-1zM26 15h6v1h-6zM13 16h2v1h-2zM26 16h1v1h-1zM28 16h4v1h-4zM13 17h2v1h-2zM28 17h4v1h-4zM19 30h3v1h-3zM34 30h6v1h-6zM21 31h1v1h-1zM34 31h6v1h-6zM34 32h6v1h-6zM10 33h1v1h-1zM34 33h6v1h-6zM10 34h1v1h-1zM34 34h6v1h-6zM16 35h2v1h-2zM34 35h6v1h-6zM28 36h4v1h-4zM28 37h4v1h-4zM28 38h4v1h-4z"/><path fill="#ff4fd8" d="M15 15h2v1h-2zM33 15h2v1h-2zM15 16h2v1h-2zM33 16h2v1h-2zM15 17h2v1h-2zM33 17h2v1h-2zM12 30h1v1h-1zM27 30h1v1h-1zM13 31h1v1h-1zM27 31h1v1h-1zM12 32h1v1h-1zM27 32h1v1h-1zM11 33h1v1h-1zM15 33h1v1h-1zM11 34h1v1h-1zM16 34h1v1h-1zM10 35h1v1h-1zM18 35h1v1h-1zM8 36h2v1h-2zM14 36h2v1h-2zM32 36h2v1h-2zM8 37h2v1h-2zM14 37h2v1h-2zM32 37h2v1h-2zM8 38h2v1h-2zM14 38h2v1h-2zM32 38h2v1h-2z"/></svg><span class="wordmark"></span></a>
+      <p>A control centre for your Windows PC. Open source, GPL v3 or later. In early alpha.</p>
+      <a data-arc-enter="queued" class="btn btn-small" href="https://github.com/AceMedia/ace-rig" target="_blank" rel="noopener"><span class="arc-recess-socket" aria-hidden="true"></span><span class="arc-recess-rim" aria-hidden="true"></span><span class="arc-cap-glow" aria-hidden="true"></span><span class="arc-cap-sheen" aria-hidden="true"></span><span class="btn-text">View source</span></a>
+    </div>
+    <nav aria-label="Ace Rig">
+      <p class="px">Ace Rig</p>
+      <a href="#how">How it works</a>
+      <a href="#features">Features</a>
+      <a href="#progress">Progress</a>
+      <a href="#requirements">Requirements</a>
+      <a class="hop-link" href="https://kit.acemedia.ninja/">More from Ace Kit</a>
+    </nav>
+    <nav aria-label="Help">
+      <p class="px">Help</p>
+      <a href="#faq">Questions</a>
+      <a href="https://github.com/AceMedia/ace-rig/blob/main/rig/README.md">Readme</a>
+      <a href="https://github.com/AceMedia/ace-rig/issues">Report a bug</a>
+      <a href="https://github.com/AceMedia/ace-rig">Source on GitHub</a>
+    </nav>
+    <div class="foot-houses">
+      <p class="px">Made and hosted by</p>
+      <a href="https://acemedia.ninja" target="_blank" rel="noopener"><img src="https://media.acemedia.ninja/plugin-sites/core/8ebddb66f1ff809f6935d320/img/ace-logo-pixel.svg?v=39ec1ac6" alt="AceMedia" width="64" height="37" loading="lazy"><span>Websites, software and design</span></a>
+      <a href="https://acemedia.host" target="_blank" rel="noopener"><img class="only-dark" src="https://media.acemedia.ninja/plugin-sites/core/8ebddb66f1ff809f6935d320/img/ace-host-wordmark.svg?v=c696c494" alt="Ace Host" width="195" height="30" loading="lazy"><img class="only-light" src="https://media.acemedia.ninja/plugin-sites/core/8ebddb66f1ff809f6935d320/img/ace-host-wordmark-ink.svg?v=47000712" alt="Ace Host" width="195" height="30" loading="lazy"><span>Managed hosting</span></a>
+    </div>
+  </div>
+  <nav class="wrap kit-product-nav" id="kit-product-nav" aria-label="Ace Kit product directory">
+  <div><h2 class="px">WordPress plugins</h2><ul><li><a href="https://arc.acemedia.ninja/">Ace Redis Cache</a></li><li><a href="https://crawl.acemedia.ninja/">Ace Crawl Enhancer</a></li><li><a href="https://gate.acemedia.ninja/">Ace Login Block</a></li><li><a href="https://lens.acemedia.ninja/">Ace Image Enhancer</a></li><li><a href="https://ledger.acemedia.ninja/">Ace Revisions</a></li><li><a href="https://grove.acemedia.ninja/">Ace Taxonomy Tools</a></li><li><a href="https://slot.acemedia.ninja/">Ace Ads Manager</a></li><li><a href="https://gloss.acemedia.ninja/">GlossPress</a></li><li><a href="https://bouncer.acemedia.ninja/">Block Roles</a></li><li><a href="https://morph.acemedia.ninja/">Animated Continuity Effects</a></li><li><a href="https://nod.acemedia.ninja/">Adaptive Consent Engine</a></li><li><a href="https://bounce.acemedia.ninja/">Ace Block Animation</a></li><li><a href="https://swatch.acemedia.ninja/">Ace Theme Colours</a></li><li><a href="https://events.acemedia.ninja/">Ace Events</a></li><li><a href="https://scout.acemedia.ninja/">Ace Scout</a></li><li><a href="https://handshake.acemedia.ninja/">Adaptive Customer Engagement</a></li></ul></div>
+  <div class="kit-related"><h2 class="px">Beyond WordPress</h2><ul><li><a href="https://iga.acemedia.ninja/">Ace IGA Browser</a></li><li><a href="https://os.acemedia.ninja/">Ace OS</a></li><li><a href="https://font.acemedia.ninja/">Ace Font</a></li><li><a href="https://controls.acemedia.ninja/">Ace Controls</a></li><li><a href="https://fuse.acemedia.ninja/">Fuse Engine</a></li><li><a href="./" aria-current="page">Ace Rig</a></li></ul></div>
+  <div class="kit-related"><h2 class="px">Developer tools</h2><ul><li><a href="https://kit.acemedia.ninja/#ace-plugin-qa">Ace Plugin QA</a></li></ul></div>
+</nav>
+  <div class="wrap foot-credit">
+    <div><p class="px">Made by</p><p><a href="https://acemedia.ninja" target="_blank" rel="noopener">AceMedia</a></p></div>
+    <div><p class="px">Website development and design by</p><p><a href="https://acemedia.ninja" target="_blank" rel="noopener">AceMedia.ninja</a></p></div>
+    <div class="family"><p class="px">Part of the Ace Media family</p><p class="chips"><a href="https://sheff.events" target="_blank" rel="noopener">Sheff.Events</a><a href="https://sheffieldparkour.org" target="_blank" rel="noopener">Sheffield Parkour</a><a href="https://talkfuse.com" target="_blank" rel="noopener">TalkFuse</a><a href="https://williamunicycle.com" target="_blank" rel="noopener">William Unicycle</a><a href="https://uni-carts.com" target="_blank" rel="noopener">Uni-Carts</a><a href="https://totaal.co.uk" target="_blank" rel="noopener">Totaal</a></p></div>
+  </div>
+</footer>
+<div class="credits" aria-label="Credits">
+  <div class="planet reveal" aria-hidden="true"><canvas class="planet-sky"></canvas></div>
+  <div class="credits-roll px">
+    <p>Ace Rig</p><p>Made by AceMedia</p>
+    <p>Standing on Rust, Tauri and WebView2</p>
+    <p>Set in Bricolage Grotesque and Press Start 2P</p>
+    <p>Stars: the northern sky, as it is</p>
+    <p>Thank you for scrolling this far</p>
+  </div>
+</div>
+
+<script src="theme.js?v=e7ac9e8ab3" defer></script>
+<script src="https://media.acemedia.ninja/plugin-sites/core/8ebddb66f1ff809f6935d320/hop.js?v=d75442d8" defer></script>
+<script src="cursor.js?v=dd03790542" defer></script>
+<script src="ink.js?v=a1914a456d" defer></script>
+<script src="lattice.js?v=47e643602a" defer></script>
+<script src="site.js?v=5005b68a50" defer></script>
+</body>
+</html>
