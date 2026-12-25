@@ -3,7 +3,7 @@
 //!
 //! Before a colour of Windows is changed for the first time, what was there is written down,
 //! including "nothing", and undo puts exactly that back. The note stays until everything in it
-//! has been put back. A place that no longer holds what was set here is left alone.
+//! has been put back. Nothing is put back over a colour that somebody chose since.
 //!
 //! When the colour is no longer the one set here at the next change, undo goes back to the one
 //! found then. What was there before Ace Rig is kept as well, as a second choice.
@@ -11,7 +11,7 @@
 use crate::colour::{contrast, Colour, Fill};
 use crate::controls::{Choice, Control, Kind};
 use crate::reg::{Data, Reg, Root};
-use crate::windows_tools::{read_saved, write_saved};
+use crate::windows_tools::{read_saved, unreadable, write_saved};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -73,6 +73,7 @@ const AUTO: (&str, &str) = (DESKTOP, "AutoColorization");
 /// Everywhere Windows keeps the accent.
 const ACCENT_PLACES: [(&str, &str); 7] = [AUTO, (ACCENT, "AccentPalette"), (ACCENT, "AccentColorMenu"), (ACCENT, "StartColorMenu"), (DWM, "AccentColor"), (DWM, "ColorizationColor"), (DWM, "ColorizationAfterglow")];
 
+const LOST: &str = "Ace Rig could not read its note of the colours you had before, so it cannot put them back. It changes no colour of Windows until you say so. If you go on, the colours you have now are the ones it goes back to. The old note is kept.";
 const ODD: &str = "Windows keeps this colour in a way Ace Rig does not know, so it was left alone.";
 
 /// The parts that are not in the registry.
@@ -153,13 +154,13 @@ impl Change {
         now.iter().zip(&self.was).any(|(p, was)| p != was && p.tells() && !self.is_ours(p, now))
     }
 
-    /// What to put back: nothing when another colour was chosen since, and otherwise every place
-    /// that still holds what came from here.
+    /// What to put back: nothing when another colour was chosen since, and otherwise every place,
+    /// also one that Windows wrote again in its own way.
     fn to_put_back(&self, now: &[Place]) -> Vec<Place> {
         if self.another_was_chosen(now) {
             return Vec::new();
         }
-        now.iter().zip(&self.was).filter(|(p, was)| p != was && self.is_ours(p, now)).map(|(_, was)| was.clone()).collect()
+        now.iter().zip(&self.was).filter(|(p, was)| p != was).map(|(_, was)| was.clone()).collect()
     }
 
     /// What was there before Ace Rig.
@@ -220,6 +221,22 @@ struct Colours<'a> {
 impl Colours<'_> {
     fn memory(&self) -> Result<Memory, String> {
         read_saved(&self.file)
+    }
+
+    /// Why nothing may be changed for now. Reading the note first is what moves one that makes no
+    /// sense aside.
+    fn blocked(&self) -> Result<Option<&'static str>, String> {
+        self.memory()?;
+        Ok((!unreadable(&self.file)?.is_empty()).then_some(LOST))
+    }
+
+    /// The user goes on without the old note. It gets another name and is not deleted.
+    fn go_on(&self) -> Result<(), String> {
+        for old in unreadable(&self.file)? {
+            let name = old.file_name().unwrap_or_default().to_string_lossy().replacen(".unreadable-", ".given-up-", 1);
+            std::fs::rename(&old, old.with_file_name(name)).map_err(|e| format!("The old note could not be renamed: {e}"))?;
+        }
+        Ok(())
     }
 
     /// What is in the same places now.
@@ -306,6 +323,9 @@ impl Colours<'_> {
 
     fn set(&self, id: &str, v: &str) -> Result<(), String> {
         let want = self.wanted(id, v)?;
+        if let Some(why) = self.blocked()? {
+            return Err(why.into());
+        }
         let old = self.memory()?;
         let mut memory = old.clone();
         let all: Vec<Place> = match id {
@@ -459,6 +479,8 @@ pub struct WindowsColours {
     controls: Vec<Control>,
     changed: Vec<String>,
     older: BTreeMap<String, Value>,
+    /// Why nothing may be changed until the user says so.
+    blocked: Option<&'static str>,
     cannot: [&'static str; 5],
 }
 
@@ -556,7 +578,7 @@ fn with<T>(_f: impl FnOnce(&Colours) -> Result<T, String>) -> Result<T, String> 
 }
 
 fn show(c: &Colours) -> Result<WindowsColours, String> {
-    Ok(WindowsColours { controls: c.board(), changed: c.changed()?, older: c.older()?, cannot: CANNOT })
+    Ok(WindowsColours { controls: c.board(), changed: c.changed()?, older: c.older()?, blocked: c.blocked()?, cannot: CANNOT })
 }
 
 #[tauri::command]
@@ -575,6 +597,13 @@ pub async fn colours_windows_set(window: tauri::WebviewWindow, id: String, value
 pub async fn colours_windows_undo(window: tauri::WebviewWindow, id: String) -> Result<WindowsColours, String> {
     crate::only_main(&window)?;
     later(move || with(|c| c.undo(&id).and_then(|_| show(c)))).await
+}
+
+/// Changes may be made again, without the note that could not be read.
+#[tauri::command]
+pub async fn colours_windows_go_on(window: tauri::WebviewWindow) -> Result<WindowsColours, String> {
+    crate::only_main(&window)?;
+    later(move || with(|c| c.go_on().and_then(|_| show(c)))).await
 }
 
 /// Back to the colour from before Ace Rig.
@@ -878,15 +907,36 @@ mod tests {
         assert_eq!(c.changed().unwrap(), ["accent"]);
         c.undo("accent").unwrap();
         assert_eq!(reg.all(), registry().all());
-        // Later: that one place is left alone, the rest goes back and nothing is forgotten.
+        // Later: nobody chose another colour, so that goes back with the rest.
         c.set("accent", "#ff4fd8").unwrap();
         own_way();
+        reg.put(Root::User, ACCENT, "AccentPalette", Data::Bytes(vec![7; 32]));
         assert_eq!(c.changed().unwrap(), ["accent"]);
         c.undo("accent").unwrap();
-        assert_eq!(reg.num(Root::User, DWM, "ColorizationColor"), Some(0xc4ff_ffff));
-        assert_eq!((reg.num(Root::User, DWM, "AccentColor"), c.read("accent")), (Some(0xffd4_7800), json!("auto")));
-        assert!(c.changed().unwrap().is_empty());
-        c.set("accent", "#102030").unwrap();
+        assert_eq!(reg.all(), registry().all());
+        assert!(c.changed().unwrap().is_empty() && c.memory().unwrap().is_empty());
+    }
+
+    #[test]
+    fn without_the_old_note_nothing_changes_until_the_user_says_so() {
+        let folder = Folder::new("lost");
+        let (reg, live) = (registry(), Pretend::new());
+        let c = Colours { reg: &reg, live: &live, file: folder.file() };
+        assert_eq!(c.blocked().unwrap(), None);
+        std::fs::write(folder.file(), b"{\"accent\": {\"was\": [").unwrap();
+        // The first try finds it, and the next ones still know.
+        for _ in 0..2 {
+            assert_eq!(c.set("accent", "#ff4fd8"), Err(LOST.into()));
+            assert_eq!(show(&c).unwrap().blocked, Some(LOST));
+        }
+        assert_eq!(reg.all(), registry().all());
+        // Notes about other files do not count.
+        std::fs::write(folder.0.join("other.unreadable-1.json"), b"x").unwrap();
+        c.go_on().unwrap();
+        assert_eq!(c.blocked().unwrap(), None);
+        let names: Vec<String> = std::fs::read_dir(&folder.0).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
+        assert!(names.iter().any(|n| n.starts_with("memory.given-up-")), "kept: {names:?}");
+        c.set("accent", "#ff4fd8").unwrap();
         c.undo("accent").unwrap();
         assert_eq!(reg.all(), registry().all());
     }

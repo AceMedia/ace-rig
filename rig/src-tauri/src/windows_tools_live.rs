@@ -622,6 +622,15 @@ fn the_eyedropper_opens_answers_and_goes() {
             assert!(crate::eyedropper::pick_after(join_desktop, Some(pretend), crate::eyedropper::LONGEST).is_err(), "one at a time");
             assert!(matches!(fade_now(cover), Ok(Some((_, 1, LWA_ALPHA)))), "and it takes the press");
             unsafe { PostMessageW(cover as HWND, message, key, 0) };
+            if message == WM_LBUTTONUP {
+                // The release of a press that began before the cover was there.
+                std::thread::sleep(Duration::from_millis(150));
+                assert!(alive(cover) && !picking.is_finished(), "a release alone picks nothing");
+                unsafe {
+                    PostMessageW(cover as HWND, WM_LBUTTONDOWN, 1, 0);
+                    PostMessageW(cover as HWND, WM_LBUTTONUP, 0, 0);
+                }
+            }
             if key == 0x41 {
                 std::thread::sleep(Duration::from_millis(150));
                 assert!(alive(cover), "still there");
