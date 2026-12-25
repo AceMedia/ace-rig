@@ -22,7 +22,7 @@ const TOOLS: [(&str, &str, &str); 6] = [
     ("snap", "Arrange windows", "Layouts Windows does not have. Turning this off puts windows back unless you have moved them since."),
     ("opacity", "See-through windows", "Fades the window in front in steps, down to a fifth."),
     ("mute", "Mute the app in front", "Silences one app and leaves the rest playing."),
-    ("border", "Border on the active window", "In your Windows accent colour. Not shown on maximised windows or over full-screen games."),
+    ("border", "Border on the active window", "In your Windows accent colour. Not shown on maximised windows or over full-screen games. An outline chosen under Style takes its place."),
     ("dim", "Dim everything else", "Darkens whatever is behind the active window. Not shown over full-screen games."),
 ];
 
@@ -340,6 +340,12 @@ fn border_at(d: f32, width: f32, glow: f32) -> f32 {
     edge.max(soft)
 }
 
+/// The colour `t` of the way from one to another.
+fn blend(from: [u8; 3], to: [u8; 3], t: f32) -> [u8; 3] {
+    let t = t.clamp(0.0, 1.0);
+    std::array::from_fn(|i| (from[i] as f32 + (to[i] as f32 - from[i] as f32) * t + 0.5) as u8)
+}
+
 /// One pixel as a layered window wants it: colour already multiplied by how solid it is.
 fn pixel(rgb: [u8; 3], a: f32) -> u32 {
     let a = a.clamp(0.0, 1.0);
@@ -374,7 +380,7 @@ fn file() -> PathBuf {
 }
 
 /// Adds a line to Ace Rig's log. Tests keep out of the real one.
-fn note(text: &str) {
+pub fn note(text: &str) {
     if !cfg!(test) {
         crate::game::log(&crate::data_dir(), &format!("tools: {text}"));
     }
@@ -382,7 +388,7 @@ fn note(text: &str) {
 
 /// Reads a saved file. One that makes no sense is moved aside, never written over. An error
 /// means it is still in the way, so nothing may be saved there.
-fn read_saved<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Result<T, String> {
+pub fn read_saved<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Result<T, String> {
     let why = match std::fs::read(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
         Err(e) => return Err(format!("{} cannot be read: {e}", path.display())),
@@ -399,7 +405,7 @@ fn read_saved<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Result<T
 }
 
 /// Writes a whole new file, then swaps it in, so a crash never leaves half of one.
-fn write_saved<T: Serialize>(path: &Path, v: &T) -> Result<(), String> {
+pub fn write_saved<T: Serialize>(path: &Path, v: &T) -> Result<(), String> {
     let fail = |e: std::io::Error| format!("The setting could not be saved: {e}");
     let text = serde_json::to_string_pretty(v).map_err(|e| e.to_string())?;
     if let Some(dir) = path.parent() {
@@ -440,6 +446,8 @@ pub fn start(app: &tauri::AppHandle) {
         let _ = app.emit("tools", Ran { action: action.into(), error: result.err() });
     });
 }
+
+pub use os::{build, dress, dress_trouble, programs, ran_as_guard};
 
 /// Undoes everything the tools did. Safe to call more than once.
 pub fn stop() {
@@ -512,6 +520,21 @@ mod os {
     }
     pub fn run(_action: &str) -> Result<(), String> {
         Err(NO.into())
+    }
+    pub fn dress(_d: crate::style::Dress) -> Result<(), String> {
+        Err(NO.into())
+    }
+    pub fn dress_trouble() -> Option<String> {
+        None
+    }
+    pub fn build() -> u32 {
+        0
+    }
+    pub fn programs() -> Vec<String> {
+        Vec::new()
+    }
+    pub fn ran_as_guard() -> bool {
+        false
     }
 }
 

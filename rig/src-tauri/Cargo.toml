@@ -28,7 +28,7 @@ windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphic
 
 # The taskbar tests put their stand-in windows on a private desktop, out of sight.
 [target.'cfg(windows)'.dev-dependencies]
-windows-sys = { version = "0.59", features = ["Win32_System_LibraryLoader", "Win32_System_StationsAndDesktops", "Win32_System_WindowsProgramming", "Win32_UI_Input_Ime"] }
+windows-sys = { version = "0.59", features = ["Win32_Storage_Xps", "Win32_System_LibraryLoader", "Win32_System_StationsAndDesktops", "Win32_System_WindowsProgramming", "Win32_UI_Input_Ime"] }
 
 [profile.release]
 opt-level = "s"

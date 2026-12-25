@@ -11,6 +11,7 @@ mod live;
 mod perf;
 mod reg;
 mod startup;
+mod style;
 mod switches;
 mod taskbar;
 mod tweaks;
@@ -1542,7 +1543,7 @@ fn sampler(app: AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    if taskbar::ran_as_guard() {
+    if taskbar::ran_as_guard() || windows_tools::ran_as_guard() {
         return;
     }
     let settings = load_settings();
@@ -1619,7 +1620,19 @@ pub fn run() {
             tweaks::tweaks_changed,
             windows_tools::tools_board,
             windows_tools::tools_set,
-            windows_tools::tools_run
+            windows_tools::tools_run,
+            style::style_state,
+            style::style_set,
+            style::style_choose,
+            style::style_part,
+            style::style_save,
+            style::style_rename,
+            style::style_delete,
+            style::style_reset,
+            style::style_import,
+            style::style_export,
+            style::style_skip,
+            style::style_programs
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -1666,6 +1679,8 @@ pub fn run() {
             // Puts back a power or fan change that was on trial when Ace Rig last ended.
             gpu::start();
             windows_tools::start(&handle);
+            // On its own: with many windows open it need not hold up the start.
+            std::thread::spawn(style::start);
             wallpaper_watch(handle.clone());
             // The saved wallpaper comes back a moment after start. `--wallpaper grid` or
             // `--wallpaper D:\clip.mp4` shows one without saving it, for testing.
