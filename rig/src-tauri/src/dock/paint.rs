@@ -1,0 +1,445 @@
+//! Draws a strip with Windows' own compositor (Windows.UI.Composition).
+//!
+//! Every node of a scene becomes a visual that the compositor keeps. Moving and growing only
+//! sets places and sizes; pictures and text are drawn once, with Direct2D, and again only when
+//! they change. At rest nothing runs here at all. The blur behind glass is Windows' own host
+//! backdrop, cut to a rounded shape of any radius.
+
+use super::pixels::{halo, Pixels};
+use super::scene::{Node, Plate, What};
+use crate::colour::{Colour, Fill};
+use std::collections::HashMap;
+use std::sync::Arc;
+use windows::core::{Interface, Result, HSTRING};
+use windows::Graphics::DirectX::{DirectXAlphaMode, DirectXPixelFormat};
+use windows::Win32::Foundation::{HMODULE, HWND, POINT};
+use windows::Win32::Graphics::Direct2D::Common::{D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_U};
+use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
+use windows::Win32::Graphics::Direct3D11::{D3D11CreateDevice, ID3D11Device, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_FLAG, D3D11_SDK_VERSION};
+use windows::Win32::Graphics::DirectWrite::*;
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+use windows::Win32::System::WinRT::Composition::{ICompositionDrawingSurfaceInterop, ICompositorDesktopInterop, ICompositorInterop};
+use windows::System::DispatcherQueueController;
+use windows::Win32::System::WinRT::{CreateDispatcherQueueController, DispatcherQueueOptions, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT};
+use windows::UI::Color;
+use windows::UI::Composition::Desktop::DesktopWindowTarget;
+use windows::UI::Composition::*;
+use windows_numerics::{Vector2, Vector3};
+
+const FONT: &str = "Segoe UI Variable Text";
+
+fn colour(c: Colour) -> Color {
+    let [r, g, b, a] = c.0;
+    Color { A: a, R: r, G: g, B: b }
+}
+
+/// Windows' text and picture drawing, and the compositor. One for all strips, on one thread.
+pub struct Painter {
+    compositor: Compositor,
+    device: CompositionGraphicsDevice,
+    /// What it draws with, to ask whether that is still there.
+    under: ID3D11Device,
+    text: IDWriteFactory,
+    formats: HashMap<u32, IDWriteTextFormat>,
+    pictures: HashMap<String, Arc<Pixels>>,
+    /// Goes up with every change of a picture, so visuals know theirs is old.
+    versions: HashMap<String, u64>,
+    // Last, as the compositor needs it until the end.
+    _queue: DispatcherQueueController,
+}
+
+fn d3d(kind: D3D_DRIVER_TYPE, more: D3D11_CREATE_DEVICE_FLAG) -> Result<ID3D11Device> {
+    let mut device = None;
+    unsafe { D3D11CreateDevice(None, kind, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT | more, None, D3D11_SDK_VERSION, Some(&mut device), None, None)? };
+    device.ok_or_else(windows::core::Error::empty)
+}
+
+fn choose() -> Result<ID3D11Device> {
+    let none = D3D11_CREATE_DEVICE_FLAG::default();
+    #[cfg(test)]
+    match std::env::var("DOCK_GPU").as_deref() {
+        Ok("software") => return d3d(D3D_DRIVER_TYPE_WARP, none),
+        Ok("quiet") => return d3d(D3D_DRIVER_TYPE_HARDWARE, windows::Win32::Graphics::Direct3D11::D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS),
+        _ => {}
+    }
+    d3d(D3D_DRIVER_TYPE_HARDWARE, none).or_else(|_| d3d(D3D_DRIVER_TYPE_WARP, none))
+}
+
+fn d2d() -> Result<(ID3D11Device, ID2D1Device)> {
+    // Without a graphics card that will do, Windows draws in software.
+    let device = choose()?;
+    let on_it = unsafe { D2D1CreateDevice(&device.cast::<IDXGIDevice>()?, None)? };
+    Ok((device, on_it))
+}
+
+impl Painter {
+    /// For the thread that runs the strips' windows. It has to read its messages.
+    pub fn new() -> Result<Painter> {
+        let options = DispatcherQueueOptions { dwSize: std::mem::size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA };
+        let queue = unsafe { CreateDispatcherQueueController(options)? };
+        let compositor = Compositor::new()?;
+        let (under, drawing) = d2d()?;
+        let device = unsafe { compositor.cast::<ICompositorInterop>()?.CreateGraphicsDevice(&drawing)? };
+        let text = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+        Ok(Painter { compositor, device, under, text, formats: HashMap::new(), pictures: HashMap::new(), versions: HashMap::new(), _queue: queue })
+    }
+
+    /// Whether the graphics device was taken away, as when the driver restarts.
+    pub fn lost(&self) -> bool {
+        #[cfg(test)]
+        if super::host::tests::device_gone() {
+            return true;
+        }
+        unsafe { self.under.GetDeviceRemovedReason() }.is_err()
+    }
+
+    /// After the graphics driver restarted or was updated everything drawn is lost. True means a
+    /// new device was made, and every canvas has to be drawn again.
+    pub fn renew(&mut self) -> Result<()> {
+        let (under, drawing) = d2d()?;
+        unsafe { self.device.cast::<windows::Win32::System::WinRT::Composition::ICompositionGraphicsDeviceInterop>()?.SetRenderingDevice(&drawing) }?;
+        self.under = under;
+        self.versions.values_mut().for_each(|v| *v += 1);
+        Ok(())
+    }
+
+    pub fn set_picture(&mut self, name: &str, p: Pixels) {
+        if self.pictures.get(name).is_some_and(|old| **old == p) {
+            return;
+        }
+        self.pictures.insert(name.into(), Arc::new(p));
+        *self.versions.entry(name.into()).or_default() += 1;
+    }
+
+    fn format(&mut self, size: f32) -> Result<IDWriteTextFormat> {
+        // To a quarter of a pixel, so there are never many.
+        let key = (size * 4.0).round() as u32;
+        if let Some(f) = self.formats.get(&key) {
+            return Ok(f.clone());
+        }
+        let f = unsafe {
+            let f = self.text.CreateTextFormat(&HSTRING::from(FONT), None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, key as f32 / 4.0, &HSTRING::from(""))?;
+            f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+            f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+            f
+        };
+        self.formats.insert(key, f.clone());
+        Ok(f)
+    }
+
+    /// How wide and high lines of text are.
+    pub fn measure(&mut self, lines: &[String], size: f32) -> (f32, f32) {
+        let whole: Vec<u16> = lines.join("\n").encode_utf16().collect();
+        let sized = self.format(size).and_then(|f| unsafe {
+            let layout = self.text.CreateTextLayout(&whole, &f, 4096.0, 4096.0)?;
+            let mut m = DWRITE_TEXT_METRICS::default();
+            layout.GetMetrics(&mut m)?;
+            Ok((m.widthIncludingTrailingWhitespace.ceil(), m.height.ceil()))
+        });
+        // A guess is better than a clock that is missing.
+        sized.unwrap_or((lines.iter().map(|l| l.chars().count()).max().unwrap_or(0) as f32 * size * 0.6, lines.len() as f32 * size * 1.4))
+    }
+
+    /// A surface with something drawn on it.
+    fn surface(&self, width: u32, height: u32, draw: impl FnOnce(&ID2D1DeviceContext) -> Result<()>) -> Result<CompositionDrawingSurface> {
+        let size = windows::Foundation::Size { Width: width.max(1) as f32, Height: height.max(1) as f32 };
+        let surface = self.device.CreateDrawingSurface(size, DirectXPixelFormat::B8G8R8A8UIntNormalized, DirectXAlphaMode::Premultiplied)?;
+        let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
+        let mut at = POINT::default();
+        unsafe {
+            let context: ID2D1DeviceContext = interop.BeginDraw(None, &mut at)?;
+            context.SetDpi(96.0, 96.0);
+            context.SetTransform(&windows_numerics::Matrix3x2::translation(at.x as f32, at.y as f32));
+            context.Clear(Some(&D2D1_COLOR_F::default()));
+            let done = draw(&context);
+            interop.EndDraw()?;
+            done?;
+        }
+        Ok(surface)
+    }
+
+    fn picture(&self, p: &Pixels) -> Result<CompositionDrawingSurface> {
+        self.surface(p.width, p.height, |context| unsafe {
+            let about = D2D1_BITMAP_PROPERTIES1 { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0, dpiY: 96.0, ..Default::default() };
+            let bitmap = context.CreateBitmap(D2D_SIZE_U { width: p.width, height: p.height }, Some(p.data.as_ptr().cast()), p.width * 4, &about)?;
+            context.DrawBitmap(&bitmap, None, 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None);
+            Ok(())
+        })
+    }
+
+    fn words(&mut self, lines: &[String], size: f32, ink: [u8; 3], width: u32, height: u32) -> Result<CompositionDrawingSurface> {
+        let whole: Vec<u16> = lines.join("\n").encode_utf16().collect();
+        let format = self.format(size)?;
+        let c = |v: u8| v as f32 / 255.0;
+        self.surface(width, height, |context| unsafe {
+            // Smooth without colour: what is behind is not known here.
+            context.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            let brush = context.CreateSolidColorBrush(&D2D1_COLOR_F { r: c(ink[0]), g: c(ink[1]), b: c(ink[2]), a: 1.0 }, None)?;
+            let area = D2D_RECT_F { left: 0.0, top: 0.0, right: width as f32, bottom: height as f32 };
+            let target: ID2D1RenderTarget = context.cast()?;
+            target.DrawText(&whole, &format, &area, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+            Ok(())
+        })
+    }
+
+    fn brush(&self, f: &Fill, size: Vector2) -> Result<CompositionBrush> {
+        match f {
+            Fill::Plain(c) => self.compositor.CreateColorBrushWithColor(colour(*c))?.cast(),
+            Fill::Gradient { angle, stops } => {
+                let b = self.compositor.CreateLinearGradientBrush()?;
+                b.SetMappingMode(CompositionMappingMode::Absolute)?;
+                for s in stops {
+                    b.ColorStops()?.Append(&self.compositor.CreateColorGradientStopWithOffsetAndColor(s.at as f32 / 100.0, colour(s.colour))?)?;
+                }
+                let (from, to) = ends(*angle, size.X, size.Y);
+                b.SetStartPoint(Vector2 { X: from.0, Y: from.1 })?;
+                b.SetEndPoint(Vector2 { X: to.0, Y: to.1 })?;
+                b.cast()
+            }
+        }
+    }
+
+    fn sprite(&self, brush: &impl Interface, size: Vector2) -> Result<SpriteVisual> {
+        let v = self.compositor.CreateSpriteVisual()?;
+        v.SetBrush(&brush.cast::<CompositionBrush>()?)?;
+        v.SetSize(size)?;
+        Ok(v)
+    }
+
+    /// A soft edge that keeps its corners while it is stretched.
+    fn soft(&self, size: f32, radius: f32, c: Colour) -> Result<(SpriteVisual, f32)> {
+        let h = halo(size, radius, c);
+        let picture = self.compositor.CreateSurfaceBrushWithSurface(&self.picture(&h.pixels)?)?;
+        picture.SetStretch(CompositionStretch::Fill)?;
+        let nine = self.compositor.CreateNineGridBrush()?;
+        let i = h.inset as f32;
+        nine.SetInsetsWithValues(i, i, i, i)?;
+        nine.SetIsCenterHollow(true)?;
+        nine.SetSource(&picture)?;
+        Ok((self.sprite(&nine, Vector2::default())?, h.out as f32))
+    }
+
+    fn plate(&self, p: &Plate) -> Result<PlateView> {
+        let root = self.compositor.CreateContainerVisual()?;
+        let all = root.Children()?;
+        let mut soft = Vec::new();
+        // The shadow lies a quarter of its size lower; the glow is even all round.
+        for (size, fill, drop) in [(p.shadow, &p.shadow_colour, 0.25), (p.glow, &p.glow_colour, 0.0)] {
+            if size > 0.0 {
+                let (v, out) = self.soft(size, p.radius, fill.at(0, 0, (1, 1)))?;
+                all.InsertAtTop(&v)?;
+                soft.push((v, out, size * drop));
+            }
+        }
+        // Cut to the rounded shape together.
+        let body = self.compositor.CreateContainerVisual()?;
+        let shape = self.compositor.CreateRoundedRectangleGeometry()?;
+        body.SetClip(&self.compositor.CreateGeometricClipWithGeometry(&shape)?)?;
+        let mut layers = Vec::new();
+        if p.glass {
+            layers.push(self.sprite(&self.compositor.CreateHostBackdropBrush()?, Vector2::default())?);
+        }
+        let back = self.sprite(&self.brush(&p.back, Vector2::default())?, Vector2::default())?;
+        layers.push(back.clone());
+        for v in &layers {
+            body.Children()?.InsertAtTop(v)?;
+        }
+        all.InsertAtTop(&body)?;
+        let border = if p.border > 0.0 {
+            let line = self.compositor.CreateRoundedRectangleGeometry()?;
+            let sprite = self.compositor.CreateSpriteShapeWithGeometry(&line)?;
+            sprite.SetStrokeThickness(p.border)?;
+            let view = self.compositor.CreateShapeVisual()?;
+            view.Shapes()?.Append(&sprite)?;
+            all.InsertAtTop(&view)?;
+            Some((view, line, sprite))
+        } else {
+            None
+        };
+        Ok(PlateView { root, body, shape, layers, back, soft, border, size: Vector2::default() })
+    }
+}
+
+/// Where a gradient begins and ends on a piece of this size, as CSS has it: 0 degrees goes up and
+/// the corners get the first and the last colour.
+fn ends(angle: u16, w: f32, h: f32) -> ((f32, f32), (f32, f32)) {
+    let (sin, cos) = (angle as f32).to_radians().sin_cos();
+    let half = ((w * sin).abs() + (h * cos).abs()) / 2.0;
+    let (x, y) = (sin * half, -cos * half);
+    ((w / 2.0 - x, h / 2.0 - y), (w / 2.0 + x, h / 2.0 + y))
+}
+
+struct PlateView {
+    root: ContainerVisual,
+    body: ContainerVisual,
+    shape: CompositionRoundedRectangleGeometry,
+    layers: Vec<SpriteVisual>,
+    back: SpriteVisual,
+    /// With how far each reaches out and how much lower it lies.
+    soft: Vec<(SpriteVisual, f32, f32)>,
+    border: Option<(ShapeVisual, CompositionRoundedRectangleGeometry, CompositionSpriteShape)>,
+    size: Vector2,
+}
+
+impl PlateView {
+    fn fit(&mut self, painter: &Painter, p: &Plate, size: Vector2) -> Result<()> {
+        if self.size == size {
+            return Ok(());
+        }
+        self.size = size;
+        let radius = p.radius.min(size.X / 2.0).min(size.Y / 2.0);
+        self.body.SetSize(size)?;
+        self.shape.SetSize(size)?;
+        self.shape.SetCornerRadius(Vector2 { X: radius, Y: radius })?;
+        for v in &self.layers {
+            v.SetSize(size)?;
+        }
+        if matches!(p.back, Fill::Gradient { .. }) {
+            self.back.SetBrush(&painter.brush(&p.back, size)?)?;
+        }
+        for (v, out, lower) in &self.soft {
+            v.SetSize(Vector2 { X: size.X + out * 2.0, Y: size.Y + out * 2.0 })?;
+            v.SetOffset(Vector3 { X: -out, Y: -out + lower, Z: 0.0 })?;
+        }
+        if let Some((view, line, sprite)) = &self.border {
+            // The line is drawn on both sides of its path, so the path lies half its width in.
+            let half = p.border / 2.0;
+            view.SetSize(size)?;
+            line.SetOffset(Vector2 { X: half, Y: half })?;
+            line.SetSize(Vector2 { X: (size.X - p.border).max(0.0), Y: (size.Y - p.border).max(0.0) })?;
+            let r = (radius - half).max(0.0);
+            line.SetCornerRadius(Vector2 { X: r, Y: r })?;
+            sprite.SetStrokeBrush(&painter.brush(&p.border_colour, size)?)?;
+        }
+        Ok(())
+    }
+}
+
+enum View {
+    Plate(Box<PlateView>),
+    Sprite(SpriteVisual),
+}
+
+struct Kept {
+    what: What,
+    version: u64,
+    /// For text, the size it was drawn at.
+    drawn: (u32, u32),
+    view: View,
+}
+
+impl Kept {
+    fn visual(&self) -> Result<Visual> {
+        match &self.view {
+            View::Plate(p) => p.root.cast(),
+            View::Sprite(s) => s.cast(),
+        }
+    }
+}
+
+/// One window's picture.
+pub struct Canvas {
+    _target: DesktopWindowTarget,
+    root: ContainerVisual,
+    kept: HashMap<String, Kept>,
+    order: Vec<String>,
+}
+
+impl Canvas {
+    pub fn new(painter: &Painter, window: isize) -> Result<Canvas> {
+        let target = unsafe { painter.compositor.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(HWND(window as *mut _), true)? };
+        let root = painter.compositor.CreateContainerVisual()?;
+        target.SetRoot(&root)?;
+        Ok(Canvas { _target: target, root, kept: HashMap::new(), order: Vec::new() })
+    }
+
+    /// Makes the window show these nodes, the first at the bottom. `origin` is where the window's
+    /// top left corner is on the screen.
+    pub fn show(&mut self, painter: &mut Painter, origin: (i32, i32), nodes: &[Node]) -> Result<()> {
+        let mut changed = self.order.len() != nodes.len() || self.order.iter().zip(nodes).any(|(a, b)| *a != b.id);
+        for n in nodes {
+            let size = (n.rect.2 - n.rect.0, n.rect.3 - n.rect.1);
+            let whole = (size.0.round().max(1.0) as u32, size.1.round().max(1.0) as u32);
+            let version = match &n.what {
+                What::Picture(p) => painter.versions.get(p).copied().unwrap_or(0),
+                _ => 0,
+            };
+            let drawn = if matches!(n.what, What::Text { .. }) { whole } else { (0, 0) };
+            let current = self.kept.get(&n.id).is_some_and(|k| k.what == n.what && k.version == version && k.drawn == drawn);
+            if !current {
+                let view = Self::make(painter, n, whole)?;
+                self.kept.insert(n.id.clone(), Kept { what: n.what.clone(), version, drawn, view });
+                changed = true;
+            }
+            let Some(k) = self.kept.get_mut(&n.id) else { continue };
+            let visual = k.visual()?;
+            // Text is only sharp on whole pixels.
+            let snap = |v: f32| if drawn == (0, 0) { v } else { v.round() };
+            visual.SetOffset(Vector3 { X: snap(n.rect.0 - origin.0 as f32), Y: snap(n.rect.1 - origin.1 as f32), Z: 0.0 })?;
+            visual.SetOpacity(n.opacity)?;
+            let size = if drawn == (0, 0) { Vector2 { X: size.0.max(0.0), Y: size.1.max(0.0) } } else { Vector2 { X: whole.0 as f32, Y: whole.1 as f32 } };
+            match (&mut k.view, &n.what) {
+                (View::Plate(p), What::Plate(plate)) => p.fit(painter, plate, size)?,
+                (View::Sprite(s), _) => s.SetSize(size)?,
+                _ => {}
+            }
+        }
+        if changed {
+            let children = self.root.Children()?;
+            children.RemoveAll()?;
+            for n in nodes {
+                if let Some(k) = self.kept.get(&n.id) {
+                    children.InsertAtTop(&k.visual()?)?;
+                }
+            }
+            self.order = nodes.iter().map(|n| n.id.clone()).collect();
+            self.kept.retain(|id, _| nodes.iter().any(|n| n.id == *id));
+        }
+        Ok(())
+    }
+
+    fn make(painter: &mut Painter, n: &Node, whole: (u32, u32)) -> Result<View> {
+        let none = Vector2::default();
+        Ok(match &n.what {
+            What::Plate(p) => View::Plate(Box::new(painter.plate(p)?)),
+            What::Dot(c) => {
+                let v = painter.sprite(&painter.compositor.CreateColorBrushWithColor(colour(Colour::rgb(*c)))?, none)?;
+                View::Sprite(v)
+            }
+            What::Picture(name) => {
+                // Not there yet: an empty place, filled when its picture comes.
+                let Some(p) = painter.pictures.get(name).cloned() else { return Ok(View::Sprite(painter.compositor.CreateSpriteVisual()?)) };
+                View::Sprite(Self::image(painter, &painter.picture(&p)?)?)
+            }
+            What::Text { lines, size, ink } => {
+                let s = painter.words(lines, *size, *ink, whole.0, whole.1)?;
+                View::Sprite(Self::image(painter, &s)?)
+            }
+        })
+    }
+
+    fn image(painter: &Painter, s: &CompositionDrawingSurface) -> Result<SpriteVisual> {
+        let brush = painter.compositor.CreateSurfaceBrushWithSurface(s)?;
+        brush.SetStretch(CompositionStretch::Fill)?;
+        // Smooth when it is smaller than it was drawn, as an icon at rest is.
+        brush.SetBitmapInterpolationMode(CompositionBitmapInterpolationMode::MagLinearMinLinearMipLinear)?;
+        painter.sprite(&brush, Vector2::default())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gradients_run_as_in_css() {
+        let near = |a: ((f32, f32), (f32, f32)), b: ((f32, f32), (f32, f32))| [a.0 .0 - b.0 .0, a.0 .1 - b.0 .1, a.1 .0 - b.1 .0, a.1 .1 - b.1 .1].iter().all(|d| d.abs() < 0.01);
+        assert!(near(ends(90, 200.0, 50.0), ((0.0, 25.0), (200.0, 25.0))));
+        assert!(near(ends(0, 200.0, 50.0), ((100.0, 50.0), (100.0, 0.0))));
+        assert!(near(ends(180, 200.0, 50.0), ((100.0, 0.0), (100.0, 50.0))));
+        assert!(near(ends(45, 100.0, 100.0), ((0.0, 100.0), (100.0, 0.0))));
+    }
+}

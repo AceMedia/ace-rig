@@ -188,6 +188,18 @@ fn place(size: (i32, i32), before: i32, corner: Corner, screen: &Screen, bars: &
     (x, y)
 }
 
+/// The same, clear of the dock too. Its groups come and go one by one along an edge, so only those
+/// that would be covered count.
+fn place_clear(size: (i32, i32), before: i32, corner: Corner, screen: &Screen, bars: &[BarNow], dock: &[BarNow], padding: u32) -> (i32, i32) {
+    let mut all = bars.to_vec();
+    let mut to = place(size, before, corner, screen, &all, padding);
+    while let Some(p) = dock.iter().find(|p| !all.contains(p) && p.monitor == screen.rect && p.rect.is_some_and(|q| q.0 < to.0 + size.0 && to.0 < q.2 && q.1 < to.1 + size.1 && to.1 < q.3)) {
+        all.push(*p);
+        to = place(size, before, corner, screen, &all, padding);
+    }
+    to
+}
+
 fn size(r: Rect) -> (i32, i32) {
     (r.2 - r.0, r.3 - r.1)
 }
@@ -373,6 +385,10 @@ mod os {
         /// The pop-ups, whether or not they show, and the processes that may own one.
         fn popups(&self) -> (Vec<isize>, Vec<u32>);
         fn bars(&self) -> Vec<BarNow>;
+        /// The parts of Ace Rig's own dock that are in view.
+        fn dock(&self) -> Vec<BarNow> {
+            Vec::new()
+        }
         fn screens(&self) -> Vec<Screen> {
             screens()
         }
@@ -423,6 +439,9 @@ mod os {
         }
         fn bars(&self) -> Vec<BarNow> {
             crate::taskbar::bars_now()
+        }
+        fn dock(&self) -> Vec<BarNow> {
+            crate::dock::parts()
         }
         fn game(&self) -> bool {
             let mut s = 0;
@@ -601,7 +620,7 @@ mod os {
                     return None;
                 }
             }
-            let bars = sight.bars();
+            let (bars, dock) = (sight.bars(), sight.dock());
             for (w, r, up) in &showing {
                 self.count += 1;
                 let p = self.popups.entry(*w).or_insert_with(|| Popup { up: false, left_alone: false, order: 0, seen: *r, own: None, asked: Vec::new(), at: 0, obeyed: false, counted: false, tries: 0, again_at: 0 });
@@ -654,7 +673,7 @@ mod os {
                 }
                 let Some(screen) = screen_of(p.own.unwrap_or(r), &screens) else { continue };
                 let corner = corner(c.spot).or(self.native).unwrap_or((At::End, At::End));
-                let to = place(size(r), before, corner, &screen, &bars, c.padding);
+                let to = place_clear(size(r), before, corner, &screen, &bars, &dock, c.padding);
                 before += r.3 - r.1 + (c.padding as f32 * screen.scale).round() as i32;
                 if to == at || p.tries >= Popup::LAST {
                     continue;
@@ -1481,6 +1500,22 @@ mod tests {
         assert_eq!(place((396, 152), 0, top_right, &s, &[hidden], 12), (2560 - 12 - 396, 12));
         // The middle stays in the middle unless something is in the way.
         assert_eq!(place((400, 100), 0, (At::Middle, At::Start), &s, &[shown], 12), (1080, 12));
+    }
+
+    #[test]
+    fn keeps_clear_of_the_dock_where_it_would_cover_it() {
+        let s = screen((0, 0, 2560, 1440), 1.0);
+        let corner = corner(Spot::BottomRight).unwrap();
+        let part = |top, bottom| BarNow { window: top as isize, monitor: s.rect, edge: Edge::Right, rect: Some((2484, top, 2560, bottom)) };
+        let (apps, tray) = (part(500, 940), part(1240, 1440));
+        let at = |dock: &[BarNow]| place_clear((396, 152), 0, corner, &s, &[], dock, 12);
+        let free = (2560 - 12 - 396, 1440 - 12 - 152);
+        assert_eq!((at(&[]), at(&[apps])), (free, free), "a group further along is not in the way");
+        assert_eq!(at(&[apps, tray]), (2484 - 12 - 396, free.1));
+        // With Windows' own taskbar on another edge in view as well.
+        let below = bar_at(s.rect, Edge::Bottom, 48, 0, 0);
+        assert_eq!(place_clear((396, 152), 0, corner, &s, &[below], &[tray], 12), (2484 - 12 - 396, 1440 - 48 - 12 - 152));
+        assert_eq!(place_clear((396, 152), 0, corner, &s, &[], &[BarNow { monitor: (2560, 0, 5120, 1440), ..tray }], 12), free);
     }
 
     #[test]

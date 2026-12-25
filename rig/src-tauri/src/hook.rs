@@ -723,6 +723,25 @@ mod os {
         use std::process::{Child, Command, Stdio};
         use taskbar_hook::geom::Rect;
 
+        /// Builds the stand-in and the library once for this test program and copies them. Another
+        /// program that runs beside it may build them anew at any time, and what was loaded into a
+        /// stand-in before would then count as another version.
+        fn built() -> PathBuf {
+            static COPY: OnceLock<PathBuf> = OnceLock::new();
+            let copy = COPY.get_or_init(|| {
+                let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../taskbar-hook");
+                let built = Command::new(env!("CARGO")).args(["build", "-q", "-j", "4", "--locked", "-p", "taskbar-host", "-p", "ace-taskbar-hook"]).env_remove("CARGO_TARGET_DIR").current_dir(&root).status().unwrap();
+                assert!(built.success());
+                let to = std::env::temp_dir().join(format!("ace-hook-built-{}", std::process::id()));
+                std::fs::create_dir_all(&to).unwrap();
+                for f in ["taskbar-host.exe", LIBRARY] {
+                    std::fs::copy(root.join("target/debug").join(f), to.join(f)).unwrap();
+                }
+                to
+            });
+            copy.clone()
+        }
+
         /// The stand-in taskbar of `../taskbar-hook`, as a process of its own.
         pub struct Host(Child, BufReader<std::process::ChildStdout>);
 
@@ -735,10 +754,7 @@ mod os {
                 }
             }
             pub fn new(name: &str, more: &[&str]) -> Host {
-                let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../taskbar-hook");
-                let built = Command::new(env!("CARGO")).args(["build", "-q", "-j", "4", "--locked", "-p", "taskbar-host", "-p", "ace-taskbar-hook"]).env_remove("CARGO_TARGET_DIR").current_dir(&root).status().unwrap();
-                assert!(built.success());
-                let dir = root.join("target/debug");
+                let dir = built();
                 let class = format!("AceRigTest.Rig.{}.{name}", std::process::id());
                 let mut child = Command::new(dir.join("taskbar-host.exe")).args(["bar", &class, "right"]).args(more).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
                 let mut from = BufReader::new(child.stdout.take().unwrap());
