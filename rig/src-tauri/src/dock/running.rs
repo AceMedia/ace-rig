@@ -32,6 +32,8 @@ static WANTED: AtomicBool = AtomicBool::new(false);
 static BLOCKED: AtomicBool = AtomicBool::new(false);
 /// When to try again, on the `now_ms` clock, and when the first try ends without an answer.
 static RETRY: Mutex<Option<u64>> = Mutex::new(None);
+/// A dock that took too long to open has had its second try.
+static LATE: AtomicBool = AtomicBool::new(false);
 static TRIAL: Mutex<Option<u64>> = Mutex::new(None);
 const TRIAL_MS: u64 = 20_000;
 /// The note is there.
@@ -155,6 +157,7 @@ fn begin(app: &AppHandle, host: &mut Option<(u64, Host)>, orders: Orders) -> Res
             locked(&LIVE).put(id, h.pulse(), now_ms());
             *host = Some((id, h));
             *locked(&ERROR) = None;
+            LATE.store(false, Ordering::SeqCst);
             if !kept {
                 locked(&TRIAL).get_or_insert(now_ms() + TRIAL_MS);
             }
@@ -164,9 +167,21 @@ fn begin(app: &AppHandle, host: &mut Option<(u64, Host)>, orders: Orders) -> Res
         Err(f) => {
             locked(&LEFT).extend(f.left);
             clear_note();
-            Err(format!("The dock did not start: {}.", f.why))
+            match once_more(f.late && kept, &LATE, now_ms()) {
+                Some(at) => {
+                    *locked(&RETRY) = Some(at);
+                    Err(format!("The dock did not start: {}. It is tried once more in half a minute.", f.why))
+                }
+                None => Err(format!("The dock did not start: {}.", f.why)),
+            }
         }
     }
+}
+
+/// When to try a dock again that took too long to open: once, and only one that was there before.
+/// A first try has someone in front of it, who is told and can try again.
+fn once_more(late: bool, had: &AtomicBool, now: u64) -> Option<u64> {
+    (late && !had.swap(true, Ordering::SeqCst)).then_some(now + 30_000)
 }
 
 /// The dock `id` ended by itself or hangs. The taskbar comes back first. Then the dock is tried
@@ -242,6 +257,7 @@ pub fn unblock(was_on: bool) {
     }
     BLOCKED.store(false, Ordering::SeqCst);
     *locked(&FALLS) = Falls(0);
+    LATE.store(false, Ordering::SeqCst);
     // The shortcut may have been pressed while the dock was starting, which set the time after it.
     (*locked(&ERROR), *locked(&TRIAL), *locked(&RETRY)) = (None, None, None);
 }
@@ -572,6 +588,17 @@ mod tests {
         unblock(true);
         assert!(trial().is_some());
         assert!(kept() && trial().is_none());
+    }
+
+    #[test]
+    fn a_dock_that_opens_too_late_is_tried_once_more() {
+        let had = AtomicBool::new(false);
+        assert_eq!(once_more(false, &had, 5), None, "another reason");
+        let mut at = once_more(true, &had, 5);
+        assert_eq!(at, Some(30_005));
+        // The keeper's clock, and not before the threads of the first try have ended.
+        assert!(!due(&mut at, 30_004, true) && !due(&mut at, 30_005, false) && due(&mut at, 30_005, true));
+        assert_eq!(once_more(true, &had, 40_000), None, "once");
     }
 
     #[test]

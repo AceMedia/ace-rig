@@ -156,6 +156,8 @@ pub struct Host {
 #[derive(Debug)]
 pub struct Failed {
     pub why: String,
+    /// Nothing went wrong, it only took too long, as it may right after signing in.
+    pub late: bool,
     pub left: Vec<std::thread::JoinHandle<()>>,
 }
 
@@ -217,15 +219,19 @@ impl Host {
                 Err(e) => wrong = Some(e.to_string()),
             }
         }
+        let mut late = false;
         let up = match wrong {
             Some(e) => Err(e),
-            None => ready.recv_timeout(Duration::from_secs(10)).unwrap_or_else(|_| Err("its windows did not open".into())),
+            None => ready.recv_timeout(Duration::from_secs(10)).unwrap_or_else(|e| {
+                late = e == mpsc::RecvTimeoutError::Timeout;
+                Err("its windows did not open".into())
+            }),
         };
         match up {
             Ok(()) => Ok(host),
             Err(why) => {
                 host.shared.disarm();
-                Err(Failed { why, left: host.stop() })
+                Err(Failed { why, late, left: host.stop() })
             }
         }
     }
