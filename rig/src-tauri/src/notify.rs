@@ -236,6 +236,12 @@ pub fn wake() {
     }
 }
 
+/// Whether a pop-up that is being followed still covers part of `r`. Asks nothing of its program,
+/// and costs nothing while none is up.
+pub fn in_the_way(r: Rect) -> bool {
+    UP.load(Ordering::SeqCst) && os::in_the_way(r)
+}
+
 /// Starts, changes or ends the following, as `c` says.
 fn apply(c: Choice) {
     static RUNNING: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
@@ -345,6 +351,21 @@ mod os {
         if t != 0 {
             unsafe { PostThreadMessageW(t, WM_APP, 0, 0) };
         }
+    }
+
+    /// The pop-ups that are up and do as they are asked.
+    static FOLLOWED: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+
+    fn followed() -> std::sync::MutexGuard<'static, Vec<isize>> {
+        FOLLOWED.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn in_the_way(r: Rect) -> bool {
+        let all = followed();
+        // Each test has a desktop of its own, and they run side by side.
+        #[cfg(test)]
+        let all = all.iter().filter(|w| tests::on_my_desktop(**w)).copied().collect::<Vec<_>>();
+        all.iter().filter_map(|w| rect_of(*w)).any(|p| p.0 < r.2 && r.0 < p.2 && p.1 < r.3 && r.1 < p.3)
     }
 
     /// What the follower goes by. Tests replace it.
@@ -672,7 +693,9 @@ mod os {
     struct Hooks(HashMap<(u32, u32), Vec<HWINEVENTHOOK>>);
 
     impl Hooks {
-        fn set(&mut self, want: Vec<(u32, u32)>) {
+        /// Whether there is one that was not there before.
+        fn set(&mut self, want: Vec<(u32, u32)>) -> bool {
+            let more = want.iter().any(|k| !self.0.contains_key(k));
             self.0.retain(|k, hooks| {
                 let keep = want.contains(k);
                 if !keep {
@@ -692,6 +715,7 @@ mod os {
                     }
                 });
             }
+            more
         }
     }
 
@@ -739,13 +763,19 @@ mod os {
                     // Taskbars that move by themselves: Windows' own auto-hide, or another size.
                     want.extend(sight.bars().iter().map(|b| (0, unsafe { GetWindowThreadProcessId(b.window as HWND, null_mut()) })).filter(|(_, t)| *t != 0));
                 }
+                *followed() = f.popups.iter().filter(|(_, p)| p.up && !p.left_alone && p.tries < Popup::LAST).map(|(w, _)| *w).collect();
                 UP.store(f.any_up(), Ordering::SeqCst);
-                hooks.set(want);
+                if hooks.set(want) {
+                    // What happened between the look and the hook went by unnoticed.
+                    NOTICED.set(true);
+                    continue;
+                }
             }
             const INFINITE: u32 = u32::MAX;
             unsafe { MsgWaitForMultipleObjectsEx(0, null(), sleep.map_or(INFINITE, |ms| ms as u32), QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
         }
         UP.store(false, Ordering::SeqCst);
+        followed().clear();
         THREAD.store(0, Ordering::SeqCst);
         f.release();
     }
@@ -781,7 +811,11 @@ mod os {
         use std::sync::atomic::AtomicUsize;
         use std::sync::Arc;
         use std::time::Duration;
-        use windows_sys::Win32::System::StationsAndDesktops::SetThreadDesktop;
+        use windows_sys::Win32::System::StationsAndDesktops::{GetThreadDesktop, SetThreadDesktop};
+
+        pub(super) fn on_my_desktop(w: isize) -> bool {
+            unsafe { GetThreadDesktop(GetWindowThreadProcessId(w as HWND, null_mut())) == GetThreadDesktop(GetCurrentThreadId()) }
+        }
 
         /// `follow` keeps its thread's number for the whole program, so one test at a time.
         static ONE: Mutex<()> = Mutex::new(());
@@ -808,7 +842,7 @@ mod os {
         }
 
         /// The real follower on a thread of its own, for as long as `test` runs.
-        pub(crate) fn followed(all: &StandIns, sight: Shadow, c: Choice, test: impl FnOnce(&Arc<Mutex<Choice>>)) {
+        pub(crate) fn with_follower(all: &StandIns, sight: impl Sight + Send + 'static, c: Choice, test: impl FnOnce(&Arc<Mutex<Choice>>)) {
             let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
             let (desktop, now) = (all.desktop, Arc::new(Mutex::new(c)));
             let theirs = now.clone();
@@ -856,6 +890,45 @@ mod os {
             (s.2 - w, s.3 - h, s.2, s.3)
         }
 
+        /// The first look finds nothing, and one shows before the hooks are there.
+        struct LateOne {
+            popup: isize,
+            bar: BarNow,
+            looked: AtomicBool,
+        }
+
+        impl Sight for LateOne {
+            fn popups(&self) -> (Vec<isize>, Vec<u32>) {
+                let first = !self.looked.swap(true, Ordering::SeqCst);
+                if first {
+                    show(self.popup, true);
+                }
+                (if first { Vec::new() } else { vec![self.popup] }, vec![std::process::id()])
+            }
+            fn bars(&self) -> Vec<BarNow> {
+                vec![self.bar]
+            }
+            fn game(&self) -> bool {
+                false
+            }
+            fn front(&self) -> isize {
+                0
+            }
+        }
+
+        #[test]
+        fn one_that_shows_as_the_follower_starts_is_not_missed() {
+            on_private_desktop("notify-start", |all| {
+                let s = main_screen();
+                let own = windows_own(s.rect, 396, 200);
+                let w = popup(all, own);
+                let sight = LateOne { popup: w, bar: bar_at(s.rect, Edge::Right, 48, 0, 0), looked: AtomicBool::new(false) };
+                let pad = (12.0 * s.scale).round() as i32;
+                with_follower(all, sight, Choice::default(), |_| {
+                    soon("it makes room", || rect_of(w).is_some_and(|r| (r.2, r.3) == (s.rect.2 - 48 - pad, s.rect.3 - pad)));
+                });
+            });
+        }
         #[test]
         fn it_appears_grows_and_goes_back() {
             on_private_desktop("notify-grow", |all| {
@@ -865,7 +938,7 @@ mod os {
                 let (w, other) = (popup(all, own), popup(all, own));
                 let bar = bar_at(r, Edge::Right, 48, 0, 0);
                 show(other, true);
-                followed(all, alone(vec![w], vec![bar]), Choice::default(), |c| {
+                with_follower(all, alone(vec![w], vec![bar]), Choice::default(), |c| {
                     std::thread::sleep(Duration::from_millis(50));
                     show(w, true);
                     let right = r.2 - 48 - pad;
@@ -898,7 +971,7 @@ mod os {
             on_private_desktop("notify-two", |all| {
                 let r = main_screen().rect;
                 let (a, b) = (popup(all, windows_own(r, 396, 200)), popup(all, windows_own(r, 396, 300)));
-                followed(all, alone(vec![a, b], vec![bar_at(r, Edge::Bottom, 48, 0, 0)]), Choice { padding: 0, ..Choice::default() }, |_| {
+                with_follower(all, alone(vec![a, b], vec![bar_at(r, Edge::Bottom, 48, 0, 0)]), Choice { padding: 0, ..Choice::default() }, |_| {
                     show(b, true);
                     soon("the first", || rect_of(b).unwrap().3 == r.3 - 48);
                     show(a, true);
@@ -917,7 +990,7 @@ mod os {
                 // Goes back to its own place every 20 ms, as `BAR` does when asked to.
                 let w = all.window(BAR, WS_POPUP, own, SW_HIDE, true) as isize;
                 unsafe { SendMessageW(w as HWND, WM_APP, 20, 0) };
-                followed(all, alone(vec![w], vec![bar_at(r, Edge::Right, 48, 0, 0)]), Choice::default(), |_| {
+                with_follower(all, alone(vec![w], vec![bar_at(r, Edge::Right, 48, 0, 0)]), Choice::default(), |_| {
                     show(w, true);
                     let (start, mut moves, mut was) = (Instant::now(), 0, own);
                     while start.elapsed() < Duration::from_secs(5) {
@@ -938,7 +1011,7 @@ mod os {
                 let r = main_screen().rect;
                 let own = windows_own(r, 396, 200);
                 let w = popup(all, own);
-                followed(all, alone(vec![w], vec![bar_at(r, Edge::Right, 48, 0, 0)]), Choice::default(), |_| {
+                with_follower(all, alone(vec![w], vec![bar_at(r, Edge::Right, 48, 0, 0)]), Choice::default(), |_| {
                     show(w, true);
                     for _ in 0..3 {
                         soon("clear", || rect_of(w).unwrap().2 < r.2 - 48);
@@ -958,14 +1031,14 @@ mod os {
                 let w = popup(all, own);
                 let bar = bar_at(r, Edge::Right, 48, 0, 0);
                 let sight = Shadow { game: Arc::new(AtomicBool::new(true)), ..alone(vec![w], vec![bar]) };
-                followed(all, sight, Choice::default(), |_| {
+                with_follower(all, sight, Choice::default(), |_| {
                     show(w, true);
                     std::thread::sleep(Duration::from_millis(400));
                     assert_eq!(rect_of(w), Some(own));
                     assert!(!UP.load(Ordering::SeqCst));
                 });
                 show(w, false);
-                followed(all, alone(vec![w], vec![bar]), Choice { on: false, ..Choice::default() }.but_starts(), |_| {});
+                with_follower(all, alone(vec![w], vec![bar]), Choice { on: false, ..Choice::default() }.but_starts(), |_| {});
                 show(w, true);
                 std::thread::sleep(Duration::from_millis(200));
                 assert_eq!(rect_of(w), Some(own));
@@ -1264,6 +1337,9 @@ mod os {
     #[derive(Default)]
     pub struct Live;
     pub fn poke() {}
+    pub fn in_the_way(_r: Rect) -> bool {
+        false
+    }
     pub fn follow(_sight: &Live, _choice: &dyn Fn() -> Choice) {}
     pub fn show_test(_owner: isize) -> Result<(), String> {
         Err("Notifications can only be placed on Windows.".into())

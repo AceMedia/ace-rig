@@ -556,8 +556,8 @@ fn further_in(edge: Edge, a: Rect, b: Rect) -> Rect {
     }
 }
 
-/// Every taskbar as it stands. One that Ace Rig is sliding is where it has been told to go, or
-/// where it still is if that comes further in.
+/// Every taskbar as it stands. For one that Ace Rig is moving, the place to keep clear of: where
+/// it is about to be on its way in, and where it still is on its way out.
 pub fn bars_now() -> Vec<BarNow> {
     os::bars_now(&os::Live)
 }
@@ -881,14 +881,15 @@ mod os {
         SLIDING.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Taskbars on their way, and where each was last told to go.
+    /// Taskbars on their way, and the place of each to keep clear of. Their windows are not asked:
+    /// read halfway through a move they seem to be somewhere else.
     static GOING: Mutex<Vec<BarNow>> = Mutex::new(Vec::new());
 
     fn going() -> std::sync::MutexGuard<'static, Vec<BarNow>> {
         GOING.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Tells the notifications where a taskbar is going, so that they move in the same step.
+    /// Tells the notifications what to keep clear of, so that they move in the same step.
     fn tell(bar: &Bar, to: Rect) {
         {
             let mut all = going();
@@ -896,6 +897,13 @@ mod os {
             all.push(BarNow { window: bar.window as isize, monitor: bar.monitor.rect, edge: bar.edge, rect: Some(to) });
         }
         crate::notify::wake();
+    }
+
+    /// Whether a taskbar on its way in should wait another step, because a notification has not
+    /// left `to` yet. Its program may be slow, so not for long.
+    fn must_wait(held: &mut Option<u64>, now: u64, to: Rect) -> bool {
+        const LONGEST_MS: u64 = 60;
+        crate::notify::in_the_way(to) && now < *held.get_or_insert(now) + LONGEST_MS
     }
 
     /// It has arrived, so its window says where it is.
@@ -918,7 +926,7 @@ mod os {
         find_bars(desk)
             .into_iter()
             .map(|b| match going.iter().find(|g| g.window == b.window as isize) {
-                Some(g) => BarNow { rect: g.rect.map(|to| real(b.window).map_or(to, |at| further_in(g.edge, at, to))), ..*g },
+                Some(g) => *g,
                 None => BarNow { window: b.window as isize, monitor: b.monitor.rect, edge: b.edge, rect: real(b.window) },
             })
             .collect()
@@ -1010,6 +1018,8 @@ mod os {
         done: f32,
         stepped: u64,
         slide: Option<Slide>,
+        /// Since when it has waited for a notification to make room.
+        held: Option<u64>,
         /// Slides in a row that Explorer spoiled, and until when not to try another.
         spoiled: u32,
         plain_until: u64,
@@ -1044,6 +1054,7 @@ mod os {
                 self.done = if bar.visible { 1.0 } else { 0.0 };
                 if want == bar.visible {
                     arrived(w);
+                    self.held = None;
                     if want {
                         bring_home(bar);
                     }
@@ -1056,11 +1067,15 @@ mod os {
                 if slide_ms == 0 {
                     if want {
                         tell(bar, bar.home);
+                        if must_wait(&mut self.held, now, bar.home) {
+                            return;
+                        }
                         bring_home(bar);
                         show(w);
                         raise(bar);
                     } else {
-                        arrived(w);
+                        // Until it is gone.
+                        tell(bar, bar.home);
                         hide_at(w, bar.home, in_front);
                     }
                     return;
@@ -1103,9 +1118,13 @@ mod os {
             }
             let part = if slide_ms == 0 || spoiled { 1.0 } else { now.saturating_sub(self.stepped) as f32 / slide_ms as f32 };
             self.stepped = now;
-            self.done = (self.done + if want { part } else { -part }).clamp(0.0, 1.0);
+            let done = self.done;
+            self.done = (done + if want { part } else { -part }).clamp(0.0, 1.0);
 
             if self.done <= 0.0 && !want {
+                if shown {
+                    tell(&s.bar, is_at);
+                }
                 hide_at(w, home, in_front);
                 (s.asked, s.at, s.leaving) = (home, now, true);
                 return;
@@ -1119,9 +1138,18 @@ mod os {
             if waiting || (to == is_at && shown) {
                 return;
             }
-            // Notifications make room a step ahead of it, and follow it out.
-            let ahead = if want && slide_ms > 0 { AHEAD_MS / slide_ms as f32 } else { 0.0 };
-            tell(&s.bar, slid(home, s.bar.edge, s.bar.monitor.rect, ease(self.done + ahead)));
+            // Notifications make room before it comes, and follow it out.
+            if want {
+                let ahead = if slide_ms > 0 { AHEAD_MS / slide_ms as f32 } else { 0.0 };
+                let next = slid(home, s.bar.edge, s.bar.monitor.rect, ease(self.done + ahead));
+                tell(&s.bar, if shown { further_in(s.bar.edge, next, is_at) } else { next });
+                if must_wait(&mut self.held, now, to) {
+                    self.done = done;
+                    return;
+                }
+            } else if shown {
+                tell(&s.bar, is_at);
+            }
             if shown {
                 move_to(w, to, null_mut(), SWP_NOZORDER);
             } else {
@@ -1132,6 +1160,7 @@ mod os {
 
         fn finish(&mut self, w: HWND) {
             self.slide = None;
+            self.held = None;
             sliding().retain(|s| s.0 != w as isize);
             arrived(w);
         }
@@ -2612,7 +2641,7 @@ mod os {
                     run(400);
                     assert!(!visible(bar), "{what}");
                     let sight = followers::Shadow { popups: vec![note as isize], bars: Box::new(|| super::bars_now(&ReadOnly)), game: Arc::default() };
-                    followers::followed(all, sight, Choice::default(), |_| {
+                    followers::with_follower(all, sight, Choice::default(), |_| {
                         unsafe { ShowWindow(note, SW_SHOWNA) };
                         run(150);
                         let resting = rect_of(note).unwrap();
