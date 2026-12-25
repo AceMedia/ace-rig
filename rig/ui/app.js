@@ -133,6 +133,7 @@ const NAV = [
   { title: 'Home', items: [['overview', 'Overview'], ['specs', 'This PC']] },
   { title: 'Performance', items: [['graphics', 'Graphics'], ['power', 'Power'], ['gaming', 'Gaming']] },
   { title: 'Windows', items: [['taskbar', 'Taskbar'], ['tools', 'Window tools'], ['switches', 'Quick switches'], ['desktop', 'Explorer and desktop'], ['startup', 'Startup apps']] },
+  { title: 'Style', items: [['looks', 'Looks'], ['windows', 'Windows']] },
   { title: 'Linux', wsl: true, items: [['distros', 'Distros'], ['limits', 'Limits'], ['wslconfig', 'WSL settings']] },
   { title: 'Automation', items: [['rules', 'Profiles and rules']] },
   { title: 'Ace Rig', items: [['options', 'Options'], ['about', 'About']] },
@@ -156,6 +157,7 @@ function buildNav() {
 // ---------- pages ----------
 const pages = {
   ...systemPages,
+  ...stylePages,
 
   overview() {
     const pending = el('div', { class: 'banner hidden', id: 'ov-pending' },

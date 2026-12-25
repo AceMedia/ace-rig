@@ -1,6 +1,6 @@
 // Draws any setting the core describes as a Control (src-tauri/src/controls.rs): toggle, range,
-// choice, hotkey, curve and action. The Graphics, Gaming, Window tools and Explorer pages are
-// all drawn from here, so a new setting in the core needs no new screen.
+// choice, colour, hotkey, curve and action. The Graphics, Gaming, Window tools, Explorer and
+// Style pages are all drawn from here, so a new setting in the core needs no new screen.
 
 // ---------- the core's commands for these pages ----------
 const API = {
@@ -43,7 +43,7 @@ function valueWords(c, v) {
   if (v == null) return '';
   if (c.kind === 'toggle') return v ? 'on' : 'off';
   if (c.kind === 'range') return withUnit(v, c.unit);
-  if (c.kind === 'choice') return c.choices.find((o) => o.value === v)?.label ?? String(v);
+  if (c.kind === 'choice' || c.kind === 'colour') return c.choices.find((o) => o.value === v)?.label ?? String(v);
   if (c.kind === 'hotkey') return v || 'none';
   return '';
 }
@@ -152,6 +152,20 @@ const KINDS = {
     input.value = value ?? '';
     input.onchange = () => send(input.value);
     return input;
+  },
+
+  // The value is one of the choices or "#rrggbb".
+  colour({ c, k, off, value, send, later }) {
+    const isOwn = (v) => /^#[0-9a-f]{6}$/i.test(v ?? '');
+    const own = el('input', { type: 'color', 'aria-label': c.label + ', your own colour', 'data-k': k + '/own', disabled: off });
+    own.value = isOwn(value) ? value : isOwn(c.default) ? c.default : '#ff4fd8';
+    own.hidden = !isOwn(value);
+    const input = el('select', { 'data-ace': true, 'aria-label': c.label, 'data-k': k, disabled: off }, c.choices.map((o) => el('option', { value: o.value }, o.label)), el('option', { value: 'own' }, 'Your own colour'));
+    input.value = isOwn(value) ? 'own' : value ?? '';
+    input.onchange = () => send(input.value === 'own' ? own.value : input.value);
+    own.oninput = () => drafts.set(k, own.value);
+    own.onchange = () => later(own.value);
+    return el('div', { class: 'colour-pick' }, own, input);
   },
 
   hotkey({ c, k, off, value, send }) {

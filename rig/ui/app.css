@@ -564,3 +564,69 @@ button.state:focus-visible, .chip:focus-visible { background: color-mix(in srgb,
 /* ----- Tray menu ----- */
 .pop-charts canvas { height: 38px; }
 .pop .menu button { padding-block: 7px; }
+
+
+/* ----- Style: a small desktop with the look on it ----- */
+#style-preview { position: sticky; top: -22px; z-index: 2; margin-bottom: 14px; }
+.sty-prev { position: relative; height: 176px; overflow: hidden; border: 1px solid var(--k-outline); background: radial-gradient(circle at 18% 20%, #6f7bd8 0, transparent 46%), radial-gradient(circle at 82% 78%, #c9689f 0, transparent 50%), #38507c; }
+.sty-win { position: absolute; width: 46%; height: 104px; --base: #202022; --title: var(--base); }
+.sty-win.light { --base: #f3f3f5; }
+.sty-win.others { left: 8%; top: 24px; }
+.sty-win.active { right: 8%; top: 46px; }
+.sty-win.active .sty-body { box-shadow: 0 8px 22px rgb(0 0 0 / 38%); }
+.sty-body { position: absolute; inset: 0; display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--line); border-radius: var(--round); background: var(--base); background-clip: padding-box; }
+.sty-title { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 26px; padding: 0 9px; font: 600 11.5px "Segoe UI", system-ui, sans-serif; color: var(--text); background: var(--title); }
+.sty-title > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sty-win.others .sty-title > * { opacity: .6; }
+/* Glass is only seen where no colour covers it. */
+.sty-win[data-glass="mica"] { --title: color-mix(in srgb, #6f7bd8 14%, var(--base)); }
+.sty-win[data-glass="tabbed"] { --title: color-mix(in srgb, #6f7bd8 32%, var(--base)); }
+.sty-win[data-glass="acrylic"] { --title: color-mix(in srgb, var(--base) 62%, transparent); }
+.sty-win[data-glass="acrylic"] .sty-body { background: none; backdrop-filter: blur(9px); }
+.sty-btns { display: flex; gap: 9px; align-items: center; }
+.sty-btns i { width: 9px; height: 9px; }
+.sty-btns i:nth-child(1) { border-bottom: 1px solid; height: 5px; }
+.sty-btns i:nth-child(2) { border: 1px solid; }
+.sty-btns i:nth-child(3) { background: linear-gradient(45deg, transparent 46%, currentColor 46% 54%, transparent 54%), linear-gradient(-45deg, transparent 46%, currentColor 46% 54%, transparent 54%); }
+.sty-text { flex: 1; display: grid; align-content: start; gap: 8px; padding: 12px; background: var(--base); }
+.sty-text i { height: 5px; width: 78%; background: #8b8c94; opacity: .45; }
+.sty-text i:nth-child(2) { width: 60%; }
+.sty-text i:nth-child(3) { width: 34%; }
+/* A ring, so that nothing of it shows through a glass title bar. */
+.sty-edge { position: absolute; inset: calc(var(--wide) * -1); padding: var(--wide); border-radius: var(--edge-round); background: linear-gradient(135deg, var(--from), var(--to)); mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); }
+.sty-edge.glow { filter: blur(calc(var(--glow) / 2)); inset: calc((var(--wide) + var(--glow) / 3) * -1); padding: calc(var(--wide) + var(--glow) / 3); opacity: .8; }
+.sty-prev.mini { width: 124px; height: 78px; }
+.mini .sty-win.active { width: auto; height: auto; inset: 14px 14px 12px; }
+.mini .sty-title { height: 13px; padding: 0 5px; }
+.mini .sty-btns { gap: 4px; }
+.mini .sty-btns i { width: 5px; height: 5px; }
+.mini .sty-btns i:nth-child(1) { height: 3px; }
+.mini .sty-text { padding: 6px; gap: 5px; }
+.mini .sty-text i { height: 3px; }
+.sty-named { display: flex; align-items: center; gap: 14px; min-width: 0; }
+.sty-named .name { overflow-wrap: anywhere; }
+.sty-named .sty-prev { flex: none; }
+.field.sty-saved { grid-template-columns: minmax(0, 1fr) auto; }
+.page:has(#style-body) :is(.btn, .btn-text) { white-space: nowrap; overflow: visible; }
+.page:has(#style-body) > header > .actions, .page:has(#style-body) > header .btn { flex: none; width: max-content; max-width: none; }
+.sty-add { margin-top: 12px; }
+.sty-add .ace-control-well { flex: 1 1 0; min-width: 0; }
+.card > .tiles + p, .card > .field.stack + p { margin-top: 10px; }
+
+/* A colour: one of the named ones, or your own. */
+.colour-pick { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.colour-pick .ace-control-well { flex: 1 1 0; min-width: 0; }
+.colour-pick input[type="color"] { flex: none; width: 44px; height: 36px; padding: 0; border: 1px solid var(--k-outline); background: none; cursor: pointer; }
+.colour-pick input[type="color"]:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 1px; }
+.colour-pick input[type="color"][disabled] { opacity: .5; cursor: default; }
+@media (max-width: 760px) {
+  .settings-body .field.control:not([data-kind="toggle"]), .field.sty-saved { grid-template-columns: minmax(0, 1fr); }
+  .field.sty-saved .actions.end { justify-content: flex-start; }
+  .sty-add { flex-wrap: wrap; }
+  .sty-add .ace-control-well { flex-basis: 40%; }
+  .sty-prev:not(.mini) { height: 138px; }
+  .sty-prev:not(.mini) .sty-win { height: 84px; }
+  .sty-win.active { top: 34px; }
+  .sty-win.others { top: 16px; }
+  .page:has(#style-body) > header { flex-wrap: wrap; }
+}
