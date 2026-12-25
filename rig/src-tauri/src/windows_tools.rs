@@ -521,7 +521,7 @@ mod os {
     pub fn run(_action: &str) -> Result<(), String> {
         Err(NO.into())
     }
-    pub fn dress(_d: crate::style::Dress) -> Result<(), String> {
+    pub fn dress(_d: crate::style::Dress, _old: crate::style::Dress) -> Result<(), String> {
         Err(NO.into())
     }
     pub fn dress_trouble() -> Option<String> {

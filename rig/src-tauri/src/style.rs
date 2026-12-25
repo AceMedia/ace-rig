@@ -782,7 +782,8 @@ pub fn start() {
     let dress = saved.dress();
     *SAVED.lock().unwrap_or_else(|e| e.into_inner()) = Some(saved);
     if dress != Dress::default() {
-        if let Err(e) = tools::dress(dress) {
+        // Late is fine here: it is the look that was chosen.
+        if let Err(e) = tools::dress(dress.clone(), dress) {
             tools::note(&format!("style: {e}"));
         }
     }
@@ -806,10 +807,10 @@ fn change<T>(f: impl FnOnce(&mut Saved) -> Result<T, String>) -> Result<T, Strin
     let mut new = old.clone();
     let answer = f(&mut new)?;
     if new.dress() != old.dress() {
-        tools::dress(new.dress())?;
+        tools::dress(new.dress(), old.dress())?;
     }
     if let Err(e) = tools::write_saved(&file(), &new.write()) {
-        let _ = tools::dress(old.dress());
+        let _ = tools::dress(old.dress(), old.dress());
         return Err(e);
     }
     *held = Some(new);

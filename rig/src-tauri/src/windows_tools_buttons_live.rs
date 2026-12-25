@@ -459,7 +459,7 @@ fn pictures_and_cost() {
         // The whole engine, on its own thread and timers.
         start_with(Config::default(), muted_file(), |_, _| {});
         for (name, d) in [("off", Dress::default()), ("buttons on 20 windows", dress(Kind::Cassette))] {
-            super::super::dress(d).unwrap();
+            super::super::dress(d, Dress::default()).unwrap();
             std::thread::sleep(Duration::from_secs(3));
             let from = spent();
             std::thread::sleep(Duration::from_secs(30));

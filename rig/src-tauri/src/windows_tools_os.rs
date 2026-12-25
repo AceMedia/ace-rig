@@ -1409,20 +1409,37 @@ fn ask(link: &Link, w: Work) -> bool {
 }
 
 fn wait(make: impl FnOnce(Sender<Result<(), String>>) -> Work) -> Result<(), String> {
+    wait_for(Duration::from_secs(15), make).unwrap_or(Err("The window tools took too long.".into()))
+}
+
+/// None when there was no answer in time. The work is still in the queue then.
+fn wait_for(limit: Duration, make: impl FnOnce(Sender<Result<(), String>>) -> Work) -> Option<Result<(), String>> {
     let (back, answer) = channel();
     let sent = LINK.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|l| ask(l, make(back)));
     if !sent {
-        return Err("The window tools are not running.".into());
+        return Some(Err("The window tools are not running.".into()));
     }
-    answer.recv_timeout(Duration::from_secs(15)).unwrap_or(Err("The window tools took too long.".into()))
+    answer.recv_timeout(limit).ok()
 }
 
 pub fn apply(c: Config) -> Result<(), String> {
     wait(|back| Work::Apply(c, back))
 }
 
-pub fn dress(d: Dress) -> Result<(), String> {
-    wait(|back| Work::Dress(d, back))
+/// Changes over from the look `old`, which is what stays when this fails.
+pub fn dress(d: Dress, old: Dress) -> Result<(), String> {
+    dress_within(Duration::from_secs(15), d, old)
+}
+
+fn dress_within(limit: Duration, d: Dress, old: Dress) -> Result<(), String> {
+    wait_for(limit, |back| Work::Dress(d, back)).unwrap_or_else(|| {
+        // The new look is still in the queue. With the old one behind it, that is what windows
+        // end up with. Nobody waits for the answer.
+        if let Some(link) = LINK.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            ask(link, Work::Dress(old, channel().0));
+        }
+        Err("The window tools took too long, so the look was not changed.".into())
+    })
 }
 
 pub fn run(action: &str) -> Result<(), String> {

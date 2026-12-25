@@ -452,6 +452,33 @@ fn nothing_is_changed_that_could_not_be_put_back() {
     });
 }
 
+/// The page says that a look was not put on. Then it must not turn up a little later either.
+#[test]
+fn a_look_that_came_too_late_is_taken_back() {
+    private(|| {
+        let own = Own::plain();
+        let (hold, held) = channel::<()>();
+        // The thread is kept busy by what it does after a shortcut.
+        start_with(Config::default(), muted_file(), move |_, _| {
+            let _ = held.recv_timeout(Duration::from_secs(5));
+        });
+        let thread = LINK.lock().unwrap().as_ref().unwrap().thread;
+        assert!(unsafe { PostThreadMessageW(thread, WM_HOTKEY, 1, 0) } != 0);
+        let want = Dress { corners: Some(3), ..Dress::default() };
+        let answer = dress_within(Duration::from_millis(200), want.clone(), Dress::default());
+        assert!(answer.unwrap_err().contains("too long"));
+        hold.send(()).unwrap();
+        // Behind both looks in the queue.
+        assert!(run("pin").is_err());
+        assert_eq!(get(own.w, CORNERS), Some(0));
+        // In time it goes on, and stopping takes it off.
+        super::super::dress(want, Dress::default()).unwrap();
+        assert_eq!(get(own.w, CORNERS), Some(3));
+        super::super::stop();
+        assert_eq!(get(own.w, CORNERS), Some(0));
+    });
+}
+
 /// The real thing end to end: another program's windows, an Ace Rig that is killed, and the
 /// guard, which is waiting for that before it happens.
 #[test]
@@ -516,7 +543,7 @@ fn the_cost_at_rest() {
         start_with(Config::default(), muted_file(), |_, _| {});
         let thread = LINK.lock().unwrap().as_ref().unwrap().thread;
         for (name, d) in [("off", Dress::default()), ("frames only", Dress { active: Edge::default(), others: Edge::default(), ..full() }), ("frames and outlines", full())] {
-            super::super::dress(d).unwrap();
+            super::super::dress(d, Dress::default()).unwrap();
             std::thread::sleep(Duration::from_secs(2));
             let from = spent(thread);
             std::thread::sleep(Duration::from_secs(20));
