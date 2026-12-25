@@ -75,6 +75,12 @@ window.AceSound = (() => {
     if (e.pointerType === 'touch') owed = true; else sound();
   }, true);
   addEventListener('click', (e) => { if (e.isTrusted && owed && key === null && choice(e)) sound(); }, true);
+  // The kit waits for its key to sink, and forgets one that a redraw has replaced. After a quick
+  // tap that would be silence, so such a press gets its click from here.
+  addEventListener('click', (e) => {
+    const k = e.isTrusted && left === 2 && e.target instanceof Element && e.target.closest('.btn');
+    if (k) setTimeout(() => { if (left === 2 && !k.isConnected) { left = 0; sound(); } }, 150);
+  }, true);
   addEventListener('keydown', (e) => {
     if (!e.isTrusted || e.repeat) return;
     owed = false; key = e.key;

@@ -23,7 +23,7 @@ function page({ setting = true } = {}) {
     AudioContext,
     __TAURI__: { event: { listen: (n, f) => { heardBy[n] = f; } }, core: { invoke: async () => ({ click_sounds: setting }) } },
   };
-  const g = { window, Element, performance: { now: () => clock }, addEventListener: (n, f) => (on[n] ||= []).push(f), Promise, Set, console };
+  const g = { window, Element, performance: { now: () => clock }, addEventListener: (n, f) => (on[n] ||= []).push(f), Promise, Set, console, setTimeout };
   vm.runInNewContext(read('sound.js'), g);
   const fire = (n, e) => (on[n] || []).forEach((f) => f({ isTrusted: true, button: 0, target: new Element(true), ...e }));
   const kit = () => { const c = new window.AudioContext(); return () => c.createBufferSource().start(0); };
@@ -104,6 +104,20 @@ test('a switch, a tick box and a choice click once for each press, by mouse and 
   await type('ArrowRight', part(p, 'tile', { moves: false }));
   p.fire('keydown', { key: 'Tab', target: tile }); p.fire('keyup', { key: 'Tab', target: tile }); await settled();
   assert.equal(p.heard.length, 7);
+});
+
+test('a quick tap on a key that the press replaces still clicks, once', async () => {
+  const later = () => new Promise((r) => setTimeout(r, 200));
+  const p = page(); await p.ready(); const play = p.kit();
+  const tap = (target) => { p.fire('pointerdown', { target }); p.fire('pointerup', { target }); p.fire('click', { target }); };
+  const gone = Object.assign(new p.Element(true), { isConnected: true });
+  tap(gone); gone.isConnected = false; await later(); assert.equal(p.heard.length, 1);
+  await later(); play(); assert.equal(p.heard.length, 1, 'the kit has nothing left to add');
+  // One that stays is the kit's, and so is one that had its sound before it went.
+  tap(Object.assign(new p.Element(true), { isConnected: true })); await later(); assert.equal(p.heard.length, 1);
+  const heard = Object.assign(new p.Element(true), { isConnected: false });
+  p.fire('pointerdown', { target: heard }); play(); p.fire('pointerup', { target: heard }); p.fire('click', { target: heard }); await later();
+  assert.equal(p.heard.length, 2);
 });
 
 test('a list clicks when it is opened and when something is picked', async () => {
