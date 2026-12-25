@@ -68,6 +68,12 @@ pub struct Own {
 
 impl Own {
     pub fn new(ex: u32, st: u32, r: Rect, pump: bool) -> Own {
+        Own::of("AceRigToolsTest", 0, 0, ex, st, r, pump)
+    }
+    /// One of a certain class, which belongs to `behind` if that is not 0, and is seen only
+    /// after `late` milliseconds.
+    pub fn of(class: &str, behind: Win, late: u64, ex: u32, st: u32, r: Rect, pump: bool) -> Own {
+        let class = class.to_string();
         let (tell, told) = channel();
         std::thread::spawn(move || unsafe {
             join_desktop();
@@ -75,19 +81,28 @@ impl Own {
             unsafe extern "system" fn proc(w: HWND, m: u32, a: WPARAM, b: LPARAM) -> LRESULT {
                 DefWindowProcW(w, m, a, b)
             }
-            let name = wide("AceRigToolsTest");
+            let name = wide(&class);
             let mut c: WNDCLASSW = std::mem::zeroed();
             c.lpfnWndProc = Some(proc);
             c.hInstance = GetModuleHandleW(std::ptr::null());
             c.lpszClassName = name.as_ptr();
             c.hbrBackground = GetStockObject(windows_sys::Win32::Graphics::Gdi::WHITE_BRUSH);
-            RegisterClassW(&c);
-            let w = CreateWindowExW(ex | WS_EX_NOACTIVATE, name.as_ptr(), wide("Ace Rig test").as_ptr(), st, r.0, r.1, r.2 - r.0, r.3 - r.1, std::ptr::null_mut(), std::ptr::null_mut(), c.hInstance, std::ptr::null());
+            // Windows' own classes, such as that of dialogs, are there already.
+            if !class.starts_with('#') {
+                RegisterClassW(&c);
+            }
+            let w = CreateWindowExW(ex | WS_EX_NOACTIVATE, name.as_ptr(), wide("Ace Rig test").as_ptr(), st, r.0, r.1, r.2 - r.0, r.3 - r.1, behind as HWND, std::ptr::null_mut(), c.hInstance, std::ptr::null());
             if ex & WS_EX_LAYERED != 0 {
                 SetLayeredWindowAttributes(w, 0, if st & WS_POPUP != 0 { 0 } else { 200 }, LWA_ALPHA);
             }
-            ShowWindow(w, SW_SHOWNOACTIVATE);
+            if late == 0 {
+                ShowWindow(w, SW_SHOWNOACTIVATE);
+            }
             let _ = tell.send((w as Win, GetCurrentThreadId()));
+            if late > 0 {
+                std::thread::sleep(Duration::from_millis(late));
+                ShowWindow(w, SW_SHOWNOACTIVATE);
+            }
             if !pump {
                 std::thread::sleep(Duration::from_secs(4));
             }
@@ -282,7 +297,7 @@ fn border_and_dim_sit_under_the_window() {
         assert!(top.0 < f.0 && top.1 < f.1 && top.2 > f.2);
         assert_eq!(e.dims.len(), monitors().len());
         let games = games();
-        for (m, d) in &e.dims {
+        for (m, d) in e.dims.iter().map(|(m, d)| (m, &d.over)) {
             harmless(d);
             assert_eq!(shown(d.0), !games.contains(m));
             assert!(!on_top(d.0), "dimming must stay under the taskbar");
@@ -305,7 +320,7 @@ fn border_and_dim_sit_under_the_window() {
         let game = Own::new(WS_EX_LAYERED | WS_EX_TRANSPARENT, WS_POPUP, whole, true);
         assert!(is_game(game.w));
         e.sync(game.w);
-        assert!(e.border.as_ref().unwrap().strips.iter().chain(e.dims.values()).all(|o| !shown(o.0)));
+        assert!(e.border.as_ref().unwrap().strips.iter().chain(e.dims.values().map(|d| &d.over)).all(|o| !shown(o.0)));
         drop(game);
         e.sync(own.w);
         assert!(shown(e.border.as_ref().unwrap().strips[0].0));

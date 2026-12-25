@@ -65,6 +65,18 @@ fn be_another_program() {
                 held.clear();
                 0
             }
+            // "shut 123" closes that one, "owned 123 0" opens a dialog that belongs to it, seen
+            // after so many milliseconds.
+            line if line.starts_with("shut ") => {
+                let w: Win = line[5..].parse().unwrap();
+                held.retain(|o: &Own| o.w != w);
+                0
+            }
+            line if line.starts_with("owned ") => {
+                let mut n = line[6..].split(' ').map(|n| n.parse::<Win>().unwrap());
+                held.push(Own::of("#32770", n.next().unwrap(), n.next().unwrap() as u64, WS_EX_DLGMODALFRAME, WS_POPUP | WS_CAPTION | WS_SYSMENU, at, true));
+                held.last().unwrap().w
+            }
             kind => {
                 let (ex, st, pump) = match kind {
                     "dialog" => (WS_EX_DLGMODALFRAME, WS_POPUP | WS_CAPTION | WS_SYSMENU, true),

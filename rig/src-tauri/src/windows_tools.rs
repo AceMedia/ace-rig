@@ -74,11 +74,13 @@ pub struct Config {
     border_width: u32,
     border_glow: bool,
     dim_amount: u32,
+    /// Whether the window a dialog belongs to stays lit with it.
+    dim_family: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { on: BTreeSet::new(), keys: BTreeMap::new(), gap: 8, opacity_step: 10, border_width: 3, border_glow: true, dim_amount: 30 }
+        Config { on: BTreeSet::new(), keys: BTreeMap::new(), gap: 8, opacity_step: 10, border_width: 3, border_glow: true, dim_amount: 30, dim_family: true }
     }
 }
 
@@ -136,6 +138,8 @@ impl Config {
             }
         } else if id == "border_glow" {
             self.border_glow = on()?;
+        } else if id == "dim_family" {
+            self.dim_family = on()?;
         } else if let Some(r) = RANGES.iter().find(|r| r.0 == id) {
             let v = value.as_f64().filter(|v| v.is_finite()).ok_or("This setting is a number.")?;
             *self.number(id).ok_or("unknown setting")? = v.round().clamp(r.4 as f64, r.5 as f64) as u32;
@@ -179,6 +183,9 @@ impl Config {
             }
             if tool == "border" {
                 add("border_glow".into(), "Glow", "A soft edge around the border.".into(), Kind::Toggle, json!(self.border_glow), json!(plain.border_glow));
+            }
+            if tool == "dim" {
+                add("dim_family".into(), "Keep the window behind a dialog lit", "Such as the app you are choosing a file for.".into(), Kind::Toggle, json!(self.dim_family), json!(plain.dim_family));
             }
         }
         out
@@ -580,7 +587,7 @@ mod tests {
         assert!(c.on.is_empty() && c.keys.is_empty() && c.live_keys().is_empty());
         let b = c.board(&BTreeMap::new());
         assert_eq!(b.iter().map(|c| &c.id).collect::<BTreeSet<_>>().len(), b.len());
-        assert_eq!(b.len(), TOOLS.len() + ACTIONS.len() + RANGES.len() + 1);
+        assert_eq!(b.len(), TOOLS.len() + ACTIONS.len() + RANGES.len() + 2);
         assert!(b.iter().all(|c| c.value == c.default));
         assert!(ACTIONS.iter().all(|a| TOOLS.iter().any(|t| t.0 == a.1)));
     }

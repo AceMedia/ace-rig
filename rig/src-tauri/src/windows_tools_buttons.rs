@@ -765,11 +765,12 @@ impl Covers {
         for c in self.all.values().filter(|c| cfg!(test) || c.owner.0 != ours) {
             let Some(why) = c.left else { continue };
             let name = self.recipes.iter().find(|r| r.exes.contains(&c.exe.as_str())).map_or(c.exe.clone(), |r| r.name.to_string());
-            if !left.iter().any(|l| l.0 == name) {
-                left.push((name, why.into()));
-            }
+            left.push((name, why.into()));
         }
-        left.sort();
+        // One reason for each program, always the same one: what it does itself says more than
+        // that one of its windows could not be read just now.
+        left.sort_by_cached_key(|l| (l.0.clone(), [NOT_SURE, NOT_PLAIN].contains(&l.1.as_str()), l.1.clone()));
+        left.dedup_by(|a, b| a.0 == b.0);
         left
     }
 }
