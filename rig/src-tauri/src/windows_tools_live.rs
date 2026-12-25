@@ -549,7 +549,7 @@ fn the_thread_starts_answers_and_ends() {
         start_with(Config::default(), muted_file(), |_, _| {});
         let mut c = Config::default();
         c.change("gap", &json!(3)).unwrap();
-        apply(c).unwrap();
+        apply(c, Config::default()).unwrap();
         assert!(problems().is_empty());
         assert!(run("pin").unwrap_err().contains("Turn on"));
         let t = Instant::now();
@@ -557,6 +557,30 @@ fn the_thread_starts_answers_and_ends() {
         stop();
         assert!(t.elapsed() < Duration::from_secs(1));
         assert!(run("pin").is_err());
+    });
+}
+
+/// The page says that a setting was not changed. Then it must not change a little later either.
+#[test]
+fn a_setting_that_came_too_late_is_taken_back() {
+    private(|| {
+        let (hold, held) = channel::<()>();
+        // The thread is kept busy by what it does after a shortcut.
+        start_with(Config::default(), muted_file(), move |_, _| {
+            let _ = held.recv_timeout(Duration::from_secs(5));
+        });
+        let thread = LINK.lock().unwrap().as_ref().unwrap().thread;
+        assert!(unsafe { PostThreadMessageW(thread, WM_HOTKEY, 1, 0) } != 0);
+        let mut new = Config::default();
+        new.change("pin", &json!(true)).unwrap();
+        let answer = change_over(Duration::from_millis(200), new.clone(), Config::default(), Work::Apply);
+        assert!(answer.unwrap_err().contains("too long"));
+        hold.send(()).unwrap();
+        // Behind both in the queue.
+        assert!(run("pin").unwrap_err().contains("Turn on"), "still off");
+        apply(new, Config::default()).unwrap();
+        assert!(!run("pin").is_err_and(|e| e.contains("Turn on")), "in time it goes on");
+        stop();
     });
 }
 

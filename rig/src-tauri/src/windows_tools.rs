@@ -468,9 +468,9 @@ fn set(id: &str, value: &Value) -> Result<(), String> {
     let mut new = old.clone();
     new.change(id, value)?;
     // The shortcut has to work before it is saved.
-    os::apply(new.clone())?;
+    os::apply(new.clone(), old.clone())?;
     if let Err(e) = write_saved(&file(), &new) {
-        let _ = os::apply(old);
+        let _ = os::apply(old.clone(), old);
         return Err(e);
     }
     *held = Some(new);
@@ -515,7 +515,7 @@ mod os {
     pub fn problems() -> BTreeMap<String, String> {
         BTreeMap::new()
     }
-    pub fn apply(_c: Config) -> Result<(), String> {
+    pub fn apply(_new: Config, _old: Config) -> Result<(), String> {
         Err(NO.into())
     }
     pub fn run(_action: &str) -> Result<(), String> {

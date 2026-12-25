@@ -498,7 +498,7 @@ fn a_look_that_came_too_late_is_taken_back() {
         let thread = LINK.lock().unwrap().as_ref().unwrap().thread;
         assert!(unsafe { PostThreadMessageW(thread, WM_HOTKEY, 1, 0) } != 0);
         let want = Dress { corners: Some(3), ..Dress::default() };
-        let answer = dress_within(Duration::from_millis(200), want.clone(), Dress::default());
+        let answer = change_over(Duration::from_millis(200), want.clone(), Dress::default(), Work::Dress);
         assert!(answer.unwrap_err().contains("too long"));
         hold.send(()).unwrap();
         // Behind both looks in the queue.
