@@ -1,0 +1,62 @@
+// What the Dock page works out by itself. Run: node --test rig/tests
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+global.window = {};
+// The page part of the script needs the other scripts, so only its first part is loaded here.
+const text = fs.readFileSync(path.join(__dirname, '..', 'ui', 'dock.js'), 'utf8');
+const m = { exports: {} };
+new Function('module', text.slice(0, text.indexOf('const dockPage')))(m);
+const Look = m.exports;
+
+const skin = (o) => ({ back: '#1a1b1e8c', radius: 20, border: 1, border_colour: '#ffffff33', shadow: 24, shadow_colour: '#00000066', glow: 0, glow_colour: 'accent', glass: true, ...o });
+
+test('0% opacity leaves no border, shadow or glow', () => {
+  assert.deepEqual(Look.skin(skin({ back: '#1a1b1e00', glow: 10 }), 1), {});
+  assert.deepEqual(Look.skin(skin({ back: { angle: 90, stops: [{ at: 0, colour: '#ff000000' }, { at: 100, colour: '#00ff0000' }] } }), 1), {});
+  const s = Look.skin(skin(), 1);
+  assert.match(s['box-shadow'], /inset 0 0 0 1\.00px #ffffff33/);
+  assert.doesNotMatch(Look.skin(skin({ border_colour: '#ffffff00' }), 1)['box-shadow'], /inset/);
+  assert.ok(!('box-shadow' in Look.skin(skin({ border: 0, shadow: 0 }), 1)));
+});
+
+test('gradients and words become CSS', () => {
+  assert.equal(Look.css({ angle: 45, stops: [{ at: 0, colour: '#ff0000' }, { at: 100, colour: '#0000ff' }] }), 'linear-gradient(45deg, #ff0000 0%, #0000ff 100%)');
+  assert.equal(Look.css('accent'), 'var(--accent)');
+});
+
+test('icons grow most under the pointer and not beyond its reach', () => {
+  assert.equal(Look.grown(0, 100, 1.6), 1.6);
+  assert.equal(Look.grown(100, 100, 1.6), 1);
+  assert.ok(Look.grown(30, 100, 1.6) > Look.grown(60, 100, 1.6));
+});
+
+test('things move by one and stay in the list', () => {
+  assert.deepEqual(Look.move(['a', 'b', 'c'], 0, 1), ['b', 'a', 'c']);
+  assert.deepEqual(Look.move(['a', 'b', 'c'], 2, 1), ['a', 'b', 'c']);
+  assert.deepEqual(Look.move(['a', 'b'], 0, -1), ['a', 'b']);
+  assert.equal(Look.fresh('group', ['group-1', 'group-3']), 'group-2');
+});
+
+test('the first switch-on shows the way back, and later ones do not', () => {
+  assert.equal(Look.asksFirst({ dock: { kept: false } }, true), true);
+  assert.equal(Look.asksFirst({ dock: { kept: true } }, true), false);
+  assert.equal(Look.asksFirst({ dock: { kept: false } }, false), false);
+});
+
+test('"Keep this dock?" opens once and closes when the dock has gone or stays', () => {
+  const at = (on, kept, trial) => ({ dock: { on, kept }, trial });
+  assert.equal(Look.trialStep(false, at(true, false, 20)), 'open');
+  assert.equal(Look.trialStep(true, at(true, false, 12)), '');
+  assert.equal(Look.trialStep(true, at(false, false, null)), 'close');
+  assert.equal(Look.trialStep(true, at(true, true, null)), 'close');
+  assert.equal(Look.trialStep(false, at(true, true, null)), '');
+  assert.equal(Look.trialStep(false, at(false, false, 5)), '');
+});
+
+test('no question promises a shortcut that another program has', () => {
+  const dock = { escape: 'Ctrl+Alt+Shift+K' };
+  assert.match(Look.wayBack({ dock, escape_taken: false }), /^Ctrl\+Alt\+Shift\+K turns the dock off/);
+  assert.match(Look.wayBack({ dock, escape_taken: true }), /^Another program uses Ctrl\+Alt\+Shift\+K.*Choose another/);
+});

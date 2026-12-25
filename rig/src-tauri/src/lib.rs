@@ -5,6 +5,9 @@ mod colour;
 mod colours;
 #[allow(dead_code)]
 mod controls;
+mod dock;
+#[allow(dead_code)]
+mod dock_tray;
 mod eyedropper;
 mod game;
 mod gpu;
@@ -123,6 +126,9 @@ pub struct Settings {
     /// Where Windows' notification pop-ups go.
     #[serde(deserialize_with = "notify::lenient")]
     notifications: notify::Choice,
+    /// Ace Rig's own dock and top bar.
+    #[serde(deserialize_with = "dock::model::lenient")]
+    dock: dock::model::Dock,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -151,6 +157,7 @@ impl Default for Settings {
             taskbar: bar::Bar::default(),
             modes: modes::defaults(),
             notifications: notify::Choice::default(),
+            dock: dock::model::Dock::default(),
         }
     }
 }
@@ -370,6 +377,7 @@ fn save_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> 
         // So do the gaming modes.
         s.modes = now.modes.clone();
         s.notifications = now.notifications;
+        s.dock = now.dock.clone();
         store_settings(&s)?;
         let changed = now.wallpaper != s.wallpaper;
         *now = s.clone();
@@ -1782,6 +1790,16 @@ pub fn run() {
             bar::taskbar_reset,
             bar::taskbar_sign_out,
             bar::open_task_manager,
+            dock::dock_state,
+            dock::dock_on,
+            dock::dock_keep,
+            dock::dock_escape,
+            dock::dock_strips,
+            dock::dock_layout,
+            dock::dock_pins,
+            dock::dock_with_start,
+            dock::dock_export,
+            dock::dock_import,
             notify::notify_state,
             notify::notify_change,
             notify::notify_test,
@@ -1821,7 +1839,8 @@ pub fn run() {
             colours::colours_windows,
             colours::colours_windows_set,
             colours::colours_windows_undo,
-            colours::colours_windows_undo_all
+            colours::colours_windows_undo_all,
+            colours::colours_windows_go_on
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -1865,6 +1884,7 @@ pub fn run() {
                 });
             }
             bar::start(&handle);
+            dock::start(&handle);
             notify::start(&handle);
             // Puts back a power or fan change that was on trial when Ace Rig last ended.
             gpu::start();
@@ -1931,6 +1951,7 @@ pub fn run() {
         .run(|app, event| {
             // Never leave the taskbar changed or hidden behind us.
             if let tauri::RunEvent::Exit = event {
+                dock::stop();
                 notify::stop();
                 bar::stop();
                 gpu::stop();

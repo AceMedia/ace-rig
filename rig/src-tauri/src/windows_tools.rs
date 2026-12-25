@@ -415,8 +415,31 @@ pub fn write_saved<T: Serialize>(path: &Path, v: &T) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(fail)?;
     }
     let part = path.with_extension("new");
-    std::fs::write(&part, text).map_err(fail)?;
+    let mut new = std::fs::File::create(&part).map_err(fail)?;
+    std::io::Write::write_all(&mut new, text.as_bytes()).map_err(fail)?;
+    // On the disk before it takes the old one's place, or a power cut could leave neither.
+    new.sync_all().map_err(fail)?;
+    drop(new);
     std::fs::rename(&part, path).map_err(fail)
+}
+
+/// The files `read_saved` moved aside for this one.
+pub fn unreadable(path: &Path) -> Result<Vec<PathBuf>, String> {
+    let (Some(folder), Some(name)) = (path.parent(), path.file_stem()) else { return Ok(Vec::new()) };
+    let start = format!("{}.unreadable-", name.to_string_lossy());
+    let fail = |e: std::io::Error| format!("{} cannot be read: {e}", folder.display());
+    let entries = match std::fs::read_dir(folder) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        r => r.map_err(fail)?,
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(fail)?;
+        if entry.file_name().to_string_lossy().starts_with(&start) {
+            found.push(entry.path());
+        }
+    }
+    Ok(found)
 }
 
 /// Why the choices cannot be saved, if they cannot.
@@ -560,6 +583,22 @@ mod tests {
         assert_eq!(b.len(), TOOLS.len() + ACTIONS.len() + RANGES.len() + 1);
         assert!(b.iter().all(|c| c.value == c.default));
         assert!(ACTIONS.iter().all(|a| TOOLS.iter().any(|t| t.0 == a.1)));
+    }
+
+    #[test]
+    fn saved_whole_and_unreadable_ones_are_found() {
+        let folder = std::env::temp_dir().join(format!("acerig-tools-saved-{}", std::process::id()));
+        let file = folder.join("x.json");
+        assert_eq!(unreadable(&file), Ok(Vec::new()), "no folder yet");
+        for n in [1u32, 2] {
+            write_saved(&file, &vec![n; 3]).unwrap();
+            assert_eq!(read_saved::<Vec<u32>>(&file), Ok(vec![n; 3]));
+        }
+        assert!(!file.with_extension("new").exists() && unreadable(&file) == Ok(Vec::new()));
+        std::fs::write(&file, b"[1, 2").unwrap();
+        assert_eq!(read_saved::<Vec<u32>>(&file), Ok(Vec::new()));
+        assert!(!file.exists() && unreadable(&file).unwrap().len() == 1);
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

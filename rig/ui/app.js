@@ -132,7 +132,7 @@ async function restart() {
 const NAV = [
   { title: 'Home', items: [['overview', 'Overview'], ['specs', 'This PC']] },
   { title: 'Performance', items: [['graphics', 'Graphics'], ['power', 'Power'], ['gaming', 'Gaming']] },
-  { title: 'Windows', items: [['taskbar', 'Taskbar'], ['tools', 'Window tools'], ['switches', 'Quick switches'], ['desktop', 'Explorer and desktop'], ['startup', 'Startup apps']] },
+  { title: 'Windows', items: [['taskbar', 'Taskbar'], ['dock', 'Dock'], ['tools', 'Window tools'], ['switches', 'Quick switches'], ['desktop', 'Explorer and desktop'], ['startup', 'Startup apps']] },
   { title: 'Style', items: [['looks', 'Looks'], ['windows', 'Windows'], ['colours', 'Colours']] },
   { title: 'Linux', wsl: true, items: [['distros', 'Distros'], ['limits', 'Limits'], ['wslconfig', 'WSL settings']] },
   { title: 'Automation', items: [['rules', 'Profiles and rules']] },
@@ -159,6 +159,7 @@ const pages = {
   ...systemPages,
   ...stylePages,
   colours: coloursPage,
+  dock: dockPage,
 
   overview() {
     const pending = el('div', { class: 'banner hidden', id: 'ov-pending' },
@@ -608,12 +609,12 @@ function drawTaskbar(s) {
   const shown = inUse ? s.preset : 'windows', shape = inUse ? look.shape : 'bar', here = 'at-' + s.edge;
   const mini = (cls, style) => el('span', { class: 'swatch bar-swatch ' + cls, style }, el('i'));
   // A taskbar that hides keeps Windows' own size and look.
-  const off = !on, shapeless = off || s.hide;
+  const off = !on, shapeless = off || s.hide || s.dock;
   const later = s.waiting ? el('div', { class: 'banner', role: 'status' }, el('span', {}, s.waiting), key('Sign out of Windows', signOut)) : null;
 
   const scroll = page.scrollTop;
   redrawKeeping(body, () => body.replaceChildren(
-    prev, ...(later ? [later] : []),
+    prev, ...(s.dock ? [el('div', { class: 'banner', role: 'status' }, el('span', {}, 'Ace Rig\'s own dock is on, so this taskbar is tucked away. The times under Hiding are the dock\'s too.'), key('Open the Dock page', () => go('dock')))] : []), ...(later ? [later] : []),
     el('h2', { class: 'group' }, 'Position and look'),
     el('div', { class: 'card' },
       pickTiles('edge', 'Position', 'Moves the taskbar at once.', EDGES.map(([v, t]) => [v, t, mini('at-' + v)]), s.edge, (v) => taskbarSend.send({ edge: v })),
@@ -803,6 +804,7 @@ async function go(name) {
   listen('settings', (e) => { const was = settings?.backdrop; settings = e.payload; applyTheme(settings.theme); if (was !== settings.backdrop) Backdrop.set(settings.backdrop); });
   listen('goto', (e) => go(e.payload));
   listen('taskbar', (e) => drawTaskbar(e.payload));
+listen('dock', (e) => dockPage.heard(e.payload));
   // A window tool's shortcut was pressed. Only a failure needs saying.
   listen('tools', (e) => { if (e.payload?.error) toast(e.payload.error, true); });
   listen('wallpaper-error', (e) => toast(e.payload, true));

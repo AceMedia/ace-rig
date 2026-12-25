@@ -188,6 +188,18 @@ fn place(size: (i32, i32), before: i32, corner: Corner, screen: &Screen, bars: &
     (x, y)
 }
 
+/// The same, clear of the dock too. Its groups come and go one by one along an edge, so only those
+/// that would be covered count.
+fn place_clear(size: (i32, i32), before: i32, corner: Corner, screen: &Screen, bars: &[BarNow], dock: &[BarNow], padding: u32) -> (i32, i32) {
+    let mut all = bars.to_vec();
+    let mut to = place(size, before, corner, screen, &all, padding);
+    while let Some(p) = dock.iter().find(|p| !all.contains(p) && p.monitor == screen.rect && p.rect.is_some_and(|q| q.0 < to.0 + size.0 && to.0 < q.2 && q.1 < to.1 + size.1 && to.1 < q.3)) {
+        all.push(*p);
+        to = place(size, before, corner, screen, &all, padding);
+    }
+    to
+}
+
 fn size(r: Rect) -> (i32, i32) {
     (r.2 - r.0, r.3 - r.1)
 }
@@ -313,9 +325,14 @@ pub fn notify_test(app: AppHandle, window: tauri::WebviewWindow) -> Result<(), S
     if window.label() != "main" {
         return Err("Use the button on the Taskbar page.".into());
     }
+    say(&app, "This is a test", "Notifications show up here. Bring the taskbar in and this one makes room for it.")
+}
+
+/// A notification from Ace Rig's own tray icon.
+pub fn say(app: &AppHandle, title: &str, text: &str) -> Result<(), String> {
     let icon = app.tray_by_id("rig").ok_or("Ace Rig's tray icon is not there.")?;
     let owner = icon.with_inner_tray_icon(|i| tray_window(i.window_handle())).map_err(|e| e.to_string())?;
-    os::show_test(owner)
+    os::show(owner, title, text)
 }
 
 fn tray_window<T>(w: *mut T) -> isize {
@@ -373,6 +390,10 @@ mod os {
         /// The pop-ups, whether or not they show, and the processes that may own one.
         fn popups(&self) -> (Vec<isize>, Vec<u32>);
         fn bars(&self) -> Vec<BarNow>;
+        /// The parts of Ace Rig's own dock that are in view.
+        fn dock(&self) -> Vec<BarNow> {
+            Vec::new()
+        }
         fn screens(&self) -> Vec<Screen> {
             screens()
         }
@@ -423,6 +444,9 @@ mod os {
         }
         fn bars(&self) -> Vec<BarNow> {
             crate::taskbar::bars_now()
+        }
+        fn dock(&self) -> Vec<BarNow> {
+            crate::dock::parts()
         }
         fn game(&self) -> bool {
             let mut s = 0;
@@ -601,7 +625,7 @@ mod os {
                     return None;
                 }
             }
-            let bars = sight.bars();
+            let (bars, dock) = (sight.bars(), sight.dock());
             for (w, r, up) in &showing {
                 self.count += 1;
                 let p = self.popups.entry(*w).or_insert_with(|| Popup { up: false, left_alone: false, order: 0, seen: *r, own: None, asked: Vec::new(), at: 0, obeyed: false, counted: false, tries: 0, again_at: 0 });
@@ -654,7 +678,7 @@ mod os {
                 }
                 let Some(screen) = screen_of(p.own.unwrap_or(r), &screens) else { continue };
                 let corner = corner(c.spot).or(self.native).unwrap_or((At::End, At::End));
-                let to = place(size(r), before, corner, &screen, &bars, c.padding);
+                let to = place_clear(size(r), before, corner, &screen, &bars, &dock, c.padding);
                 before += r.3 - r.1 + (c.padding as f32 * screen.scale).round() as i32;
                 if to == at || p.tries >= Popup::LAST {
                     continue;
@@ -875,15 +899,15 @@ mod os {
 
     /// Shows a notification from the tray icon that `owner` belongs to. The icon's number is
     /// not to be had, but it is small, and Windows refuses a wrong one.
-    pub fn show_test(owner: isize) -> Result<(), String> {
+    pub fn show(owner: isize, title: &str, text: &str) -> Result<(), String> {
         let mut d: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
         d.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
         d.hWnd = owner as _;
         d.uFlags = NIF_INFO;
         d.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
         let write = |to: &mut [u16], text: &str| to.iter_mut().zip(wide(text)).for_each(|(a, b)| *a = b);
-        write(&mut d.szInfoTitle, "This is a test");
-        write(&mut d.szInfo, "Notifications show up here. Bring the taskbar in and this one makes room for it.");
+        write(&mut d.szInfoTitle, title);
+        write(&mut d.szInfo, text);
         let sent = (0..=16).any(|id| {
             d.uID = id;
             unsafe { Shell_NotifyIconW(NIM_MODIFY, &d) != 0 }
@@ -891,7 +915,7 @@ mod os {
         if sent {
             Ok(())
         } else {
-            Err("Windows did not take the test notification. The taskbar may be busy: try again in a moment.".into())
+            Err("Windows did not take the notification. The taskbar may be busy: try again in a moment.".into())
         }
     }
 
@@ -1484,6 +1508,22 @@ mod tests {
     }
 
     #[test]
+    fn keeps_clear_of_the_dock_where_it_would_cover_it() {
+        let s = screen((0, 0, 2560, 1440), 1.0);
+        let corner = corner(Spot::BottomRight).unwrap();
+        let part = |top, bottom| BarNow { window: top as isize, monitor: s.rect, edge: Edge::Right, rect: Some((2484, top, 2560, bottom)) };
+        let (apps, tray) = (part(500, 940), part(1240, 1440));
+        let at = |dock: &[BarNow]| place_clear((396, 152), 0, corner, &s, &[], dock, 12);
+        let free = (2560 - 12 - 396, 1440 - 12 - 152);
+        assert_eq!((at(&[]), at(&[apps])), (free, free), "a group further along is not in the way");
+        assert_eq!(at(&[apps, tray]), (2484 - 12 - 396, free.1));
+        // With Windows' own taskbar on another edge in view as well.
+        let below = bar_at(s.rect, Edge::Bottom, 48, 0, 0);
+        assert_eq!(place_clear((396, 152), 0, corner, &s, &[below], &[tray], 12), (2484 - 12 - 396, 1440 - 48 - 12 - 152));
+        assert_eq!(place_clear((396, 152), 0, corner, &s, &[], &[BarNow { monitor: (2560, 0, 5120, 1440), ..tray }], 12), free);
+    }
+
+    #[test]
     fn the_taskbar_of_another_screen_does_not_matter() {
         let (a, b) = (screen((0, 0, 2560, 1440), 1.0), screen((2560, 0, 5120, 1440), 1.5));
         let bars = [bar_at(b.rect, Edge::Left, 90, 0, 0), bar_at(a.rect, Edge::Bottom, 48, 0, 0)];
@@ -1574,7 +1614,7 @@ mod os {
         false
     }
     pub fn follow(_sight: &Live, _choice: &dyn Fn() -> Choice) {}
-    pub fn show_test(_owner: isize) -> Result<(), String> {
+    pub fn show(_owner: isize, _title: &str, _text: &str) -> Result<(), String> {
         Err("Notifications can only be placed on Windows.".into())
     }
 }
