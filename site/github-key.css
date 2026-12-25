@@ -9,7 +9,7 @@
   --arc-radius-color: #9da7b3;
   --arc-bevel-shade: rgb(5 10 16 / 42%);
 }
-.btn.btn-github > .arc-icon-art > svg {
+.btn.btn-github > .ace-key-icon > svg {
   display: block;
   width: 24px;
   height: 24px;
