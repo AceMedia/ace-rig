@@ -43,10 +43,6 @@ impl Live {
         (self.one, self.since, self.late) = (Some((id, dock)), now, None);
     }
 
-    pub fn there(&self) -> bool {
-        self.one.is_some()
-    }
-
     /// Windows' taskbar may be away.
     pub fn stands(&self) -> bool {
         self.one.as_ref().is_some_and(|(_, d)| !d.over() && d.usable())
@@ -180,7 +176,7 @@ mod tests {
         let (mut live, _dock) = with(2);
         assert!(live.take(Some(1)).is_none());
         assert!(live.stands(), "the end of the first is not the end of the second");
-        assert!(live.take(None).is_some() && !live.there());
+        assert!(live.take(None).is_some() && live.take(None).is_none());
     }
 
     #[test]

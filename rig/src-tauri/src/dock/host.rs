@@ -367,8 +367,9 @@ fn aside(ask: &Asks, what: impl FnOnce() -> Result<(), String> + Send + 'static)
 fn launch(pin: &Pin) -> Result<(), String> {
     // A test never starts a program.
     #[cfg(test)]
-    return tests::launched(pin);
-    #[cfg(not(test))]
+    if let Some(done) = tests::launched(pin) {
+        return done;
+    }
     shell::start(pin)
 }
 
@@ -1413,10 +1414,10 @@ pub(super) mod tests {
         std::thread::sleep(Duration::from_millis(WORK_STALL_MS.swap(0, Ordering::SeqCst)));
     }
 
-    pub(super) fn launched(pin: &Pin) -> Result<(), String> {
+    pub(super) fn launched(pin: &Pin) -> Option<Result<(), String>> {
         std::thread::sleep(Duration::from_millis(LAUNCH_MS.swap(0, Ordering::SeqCst)));
         locked(&LAUNCHED).push(pin.clone());
-        Ok(())
+        Some(Ok(()))
     }
 
     /// The graphics device was taken away, once.
@@ -1501,7 +1502,7 @@ pub(super) mod tests {
             locked(&TRAYED).clear();
             let ended = Arc::new(AtomicBool::new(false));
             let e = ended.clone();
-            let host = Host::start(Orders { dock, times: TIMES }, Arc::new(FakeTray), |_| {}, move || e.store(true, Ordering::SeqCst), || drop(NEWS.fetch_add(1, Ordering::SeqCst))).unwrap();
+            let host = Host::start(Orders { dock, times: TIMES }, Arc::new(FakeTray), |_| {}, move || e.store(true, Ordering::SeqCst), || NEWS.store(NEWS.load(Ordering::SeqCst) + 1, Ordering::SeqCst)).unwrap();
             Run { host: Some(host), ended, screen }
         }
         fn beats(&self) -> bool {
