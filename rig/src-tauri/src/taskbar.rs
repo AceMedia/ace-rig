@@ -531,6 +531,42 @@ pub fn bars() -> Vec<BarInfo> {
     os::bars()
 }
 
+/// A taskbar as it stands this moment, for what has to keep clear of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BarNow {
+    pub window: isize,
+    pub monitor: Rect,
+    pub edge: Edge,
+    /// None while it is out of view.
+    pub rect: Option<Rect>,
+}
+
+/// Of two places of the same taskbar, the one that comes further into the screen.
+fn further_in(edge: Edge, a: Rect, b: Rect) -> Rect {
+    let first = match edge {
+        Edge::Left => a.2 >= b.2,
+        Edge::Right => a.0 <= b.0,
+        Edge::Top => a.3 >= b.3,
+        Edge::Bottom => a.1 <= b.1,
+    };
+    if first {
+        a
+    } else {
+        b
+    }
+}
+
+/// Every taskbar as it stands. One that Ace Rig is sliding is where it has been told to go, or
+/// where it still is if that comes further in.
+pub fn bars_now() -> Vec<BarNow> {
+    os::bars_now(&os::Live)
+}
+
+/// Whether the app in front fills its screen, as a game does.
+pub fn full_screen_in_front() -> bool {
+    os::full_screen_in_front()
+}
+
 /// Moves the taskbar to another edge of the screen.
 pub fn set_edge(edge: Edge) -> Result<(), String> {
     os::save_edge(edge)?;
@@ -541,6 +577,9 @@ pub fn set_edge(edge: Edge) -> Result<(), String> {
     os::nudge();
     Ok(())
 }
+
+#[cfg(all(test, windows))]
+pub(crate) use os::stand_ins;
 
 #[cfg(windows)]
 mod os {
@@ -838,6 +877,63 @@ mod os {
         SLIDING.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Taskbars on their way, and where each was last told to go.
+    static GOING: Mutex<Vec<BarNow>> = Mutex::new(Vec::new());
+
+    fn going() -> std::sync::MutexGuard<'static, Vec<BarNow>> {
+        GOING.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Tells the notifications where a taskbar is going, so that they move in the same step.
+    fn tell(bar: &Bar, to: Rect) {
+        {
+            let mut all = going();
+            all.retain(|b| b.window != bar.window as isize);
+            all.push(BarNow { window: bar.window as isize, monitor: bar.monitor.rect, edge: bar.edge, rect: Some(to) });
+        }
+        crate::notify::wake();
+    }
+
+    /// It has arrived, so its window says where it is.
+    fn arrived(w: HWND) {
+        let was = {
+            let mut all = going();
+            let n = all.len();
+            all.retain(|b| b.window != w as isize);
+            n != all.len()
+        };
+        if was {
+            crate::notify::wake();
+        }
+    }
+
+    pub fn bars_now(desk: &dyn Desk) -> Vec<BarNow> {
+        let _px = RealPixels::new();
+        let going = going().clone();
+        let real = |w: HWND| rect_of(w).filter(|_| visible(w));
+        find_bars(desk)
+            .into_iter()
+            .map(|b| match going.iter().find(|g| g.window == b.window as isize) {
+                Some(g) => BarNow { rect: g.rect.map(|to| real(b.window).map_or(to, |at| further_in(g.edge, at, to))), ..*g },
+                None => BarNow { window: b.window as isize, monitor: b.monitor.rect, edge: b.edge, rect: real(b.window) },
+            })
+            .collect()
+    }
+
+    pub fn full_screen_in_front() -> bool {
+        let _px = RealPixels::new();
+        let front = unsafe { GetForegroundWindow() };
+        if front.is_null() {
+            return false;
+        }
+        let class = class_of(front);
+        if is_bar(&class) || keeps_bar(&class) || matches!(class.as_str(), "Progman" | "WorkerW") {
+            return false;
+        }
+        let (Some(r), t) = (rect_of(front), traits_of(front)) else { return false };
+        monitor_of(r, &monitors()).is_some_and(|m| is_full_screen(r, m.rect, t.maximised, t.framed))
+    }
+
     /// A taskbar on its way in or out.
     struct Slide {
         bar: Bar,
@@ -934,6 +1030,7 @@ mod os {
             const GIVE_UP_MS: u64 = 500;
             /// Being put back this often ends a slide.
             const PUT_BACK: u32 = 3;
+            const AHEAD_MS: f32 = 8.0;
             let w = bar.window;
             if unsafe { IsHungAppWindow(w) } != 0 {
                 return;
@@ -942,6 +1039,7 @@ mod os {
             if self.slide.is_none() {
                 self.done = if bar.visible { 1.0 } else { 0.0 };
                 if want == bar.visible {
+                    arrived(w);
                     if want {
                         bring_home(bar);
                     }
@@ -953,10 +1051,12 @@ mod os {
                 }
                 if slide_ms == 0 {
                     if want {
+                        tell(bar, bar.home);
                         bring_home(bar);
                         show(w);
                         raise(bar);
                     } else {
+                        arrived(w);
                         hide_at(w, bar.home);
                     }
                     return;
@@ -1015,6 +1115,9 @@ mod os {
             if waiting || (to == is_at && shown) {
                 return;
             }
+            // Notifications make room a step ahead of it, and follow it out.
+            let ahead = if want && slide_ms > 0 { AHEAD_MS / slide_ms as f32 } else { 0.0 };
+            tell(&s.bar, slid(home, s.bar.edge, s.bar.monitor.rect, ease(self.done + ahead)));
             if shown {
                 move_to(w, to, null_mut(), SWP_NOZORDER);
             } else {
@@ -1026,6 +1129,7 @@ mod os {
         fn finish(&mut self, w: HWND) {
             self.slide = None;
             sliding().retain(|s| s.0 != w as isize);
+            arrived(w);
         }
     }
 
@@ -1229,6 +1333,7 @@ mod os {
         let auto_hide = desk.auto_hide();
         let (mut changed, mut lost) = (false, false);
         for mut bar in find_bars(desk) {
+            arrived(bar.window);
             let mut midway = sliding();
             if let Some(i) = midway.iter().position(|s| s.0 == bar.window as isize) {
                 // Not lost, only caught sliding. Its size may be another by now.
@@ -1326,7 +1431,7 @@ mod os {
     /// Runs the real code against stand-in windows on a private desktop: nothing appears on
     /// screen, and the real taskbar, windows and work area are never touched.
     #[cfg(test)]
-    mod stand_ins {
+    pub(crate) mod stand_ins {
         use super::*;
         use std::cell::{Cell, RefCell};
         use std::sync::mpsc;
@@ -1334,9 +1439,9 @@ mod os {
         use windows_sys::Win32::UI::Input::Ime::{ImmDisableIME, ImmDisableTextFrameService};
         use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, CreateDesktopW, SetThreadDesktop};
 
-        const BAR: &str = "AceRigStandInBar";
+        pub(crate) const BAR: &str = "AceRigStandInBar";
         const BAR_2: &str = "AceRigStandInBar2";
-        const APP: &str = "AceRigStandInApp";
+        pub(crate) const APP: &str = "AceRigStandInApp";
         /// What Start's window is called.
         const START: &str = "Windows.UI.Core.CoreWindow";
         const GENERIC_ALL: u32 = 0x1000_0000;
@@ -1375,15 +1480,15 @@ mod os {
             DefWindowProcW(w, msg, wp, lp)
         }
 
-        struct StandIns {
-            desktop: isize,
+        pub(crate) struct StandIns {
+            pub(crate) desktop: isize,
             open: RefCell<Vec<(HWND, std::thread::JoinHandle<()>)>>,
         }
 
         impl StandIns {
             /// A window of its own thread, like another program's. One that is not `answering`
             /// never reads its messages.
-            fn window(&self, class: &'static str, style: u32, r: Rect, show: SHOW_WINDOW_CMD, answering: bool) -> HWND {
+            pub(crate) fn window(&self, class: &'static str, style: u32, r: Rect, show: SHOW_WINDOW_CMD, answering: bool) -> HWND {
                 let desktop = self.desktop;
                 let (tell, told) = mpsc::channel();
                 let thread = std::thread::spawn(move || unsafe {
@@ -1423,7 +1528,7 @@ mod os {
                 w
             }
 
-            fn close(&self, w: HWND) {
+            pub(crate) fn close(&self, w: HWND) {
                 let mut open = self.open.borrow_mut();
                 let i = open.iter().position(|o| o.0 == w).unwrap();
                 unsafe { PostMessageW(w, WM_CLOSE, 0, 0) };
@@ -1515,7 +1620,7 @@ mod os {
             }
         }
 
-        fn on_private_desktop(name: &str, test: impl FnOnce(&StandIns) + Send + 'static) {
+        pub(crate) fn on_private_desktop(name: &str, test: impl FnOnce(&StandIns) + Send + 'static) {
             let name = wide(&format!("AceRigTest-{}-{name}", std::process::id()));
             let run = std::thread::spawn(move || unsafe {
                 // No text input here, so Windows need not start its services on this desktop.
@@ -2392,6 +2497,91 @@ mod os {
             }
         }
 
+        /// The real watcher and the real follower together: a notification is up while the
+        /// taskbar comes and goes.
+        #[test]
+        fn a_notification_moves_with_the_bar_and_back() {
+            use crate::notify::{followers, Choice};
+            on_private_desktop("notify-slide", |all| {
+                let s = followers::main_screen().rect;
+                let mid = ((s.0 + s.2) / 2, (s.1 + s.3) / 2);
+                for (edge, thick) in [(Edge::Right, 48), (Edge::Right, 300), (Edge::Left, 90), (Edge::Top, 48), (Edge::Bottom, 48)] {
+                    let (docked, touch) = match edge {
+                        Edge::Right => ((s.2 - thick, s.1, s.2, s.3), (s.2 - 1, mid.1)),
+                        Edge::Left => ((s.0, s.1, s.0 + thick, s.3), (s.0, mid.1)),
+                        Edge::Top => ((s.0, s.1, s.2, s.1 + thick), (mid.0, s.1)),
+                        Edge::Bottom => ((s.0, s.3 - thick, s.2, s.3), (mid.0, s.3 - 1)),
+                    };
+                    // Where Windows has it: over that edge.
+                    let own = match edge {
+                        Edge::Left => (s.0, s.3 - 200, s.0 + 396, s.3),
+                        Edge::Top => (s.2 - 396, s.1, s.2, s.1 + 200),
+                        _ => (s.2 - 396, s.3 - 200, s.2, s.3),
+                    };
+                    let desk = FakeDesk::new(vec![Monitor { rect: s, work: s, primary: true }]);
+                    desk.pointer.set(mid);
+                    let bar = all.bar(BAR, docked);
+                    let note = all.window(APP, WS_POPUP, own, SW_HIDE, true);
+                    let o = HideOptions { reveal_ms: 0, linger_ms: 0, slide_ms: 160 };
+                    let (mut w, begun) = (Watcher::default(), Instant::now());
+                    let mut run = |ms: u64| {
+                        let until = Instant::now() + Duration::from_millis(ms);
+                        while Instant::now() < until {
+                            w.step(&desk, 1000 + begun.elapsed().as_millis() as u64, false, 0, o);
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                    };
+                    run(400);
+                    assert!(!visible(bar), "{edge:?}");
+                    let sight = followers::Shadow { popups: vec![note as isize], bars: Box::new(|| super::bars_now(&ReadOnly)), game: Arc::default() };
+                    followers::followed(all, sight, Choice::default(), |_| {
+                        unsafe { ShowWindow(note, SW_SHOWNA) };
+                        run(150);
+                        let resting = rect_of(note).unwrap();
+                        assert_ne!(resting, own);
+                        // Looks as often as it can while the bar goes in and out.
+                        let end = Arc::new(AtomicBool::new(false));
+                        let (stop, pair) = (end.clone(), (bar as isize, note as isize));
+                        let looker = std::thread::spawn(move || {
+                            let _px = RealPixels::new();
+                            let (mut looks, mut over, mut worst) = (0u64, 0u64, 0);
+                            while !stop.load(Ordering::SeqCst) {
+                                let (b, n) = (pair.0 as HWND, pair.1 as HWND);
+                                let (was, at, now) = (rect_of(b).unwrap(), rect_of(n).unwrap(), rect_of(b).unwrap());
+                                if was != now || !visible(b) {
+                                    continue;
+                                }
+                                looks += 1;
+                                let deep = (at.2.min(now.2) - at.0.max(now.0)).min(at.3.min(now.3) - at.1.max(now.1));
+                                if deep > 0 {
+                                    over += 1;
+                                    worst = worst.max(deep);
+                                }
+                            }
+                            (looks, over, worst)
+                        });
+                        for _ in 0..4 {
+                            desk.pointer.set(touch);
+                            run(350);
+                            assert_eq!(rect_of(bar), Some(docked));
+                            let beside = rect_of(note).unwrap();
+                            assert_eq!(overlap(beside, docked), 0);
+                            assert_eq!((beside.0 - resting.0).abs() + (beside.1 - resting.1).abs(), thick, "{edge:?}");
+                            desk.pointer.set(mid);
+                            run(350);
+                            assert!(!visible(bar));
+                            assert_eq!(rect_of(note), Some(resting), "{edge:?}: back where it was");
+                        }
+                        end.store(true, Ordering::SeqCst);
+                        let (looks, over, worst) = looker.join().unwrap();
+                        println!("{edge:?} {thick}: over the bar in {over} of {looks} looks, at most {worst} px");
+                        assert!(over * 200 <= looks, "{edge:?}: over the bar in {over} of {looks} looks, {worst} px");
+                    });
+                    [bar, note].into_iter().for_each(|w| all.close(w));
+                }
+            });
+        }
+
         /// Looks only.
         #[test]
         fn reads_the_real_taskbars() {
@@ -2413,6 +2603,12 @@ mod os {
     pub fn restore(_desk: &Live) {}
     pub fn bars() -> Vec<BarInfo> {
         Vec::new()
+    }
+    pub fn bars_now(_desk: &Live) -> Vec<BarNow> {
+        Vec::new()
+    }
+    pub fn full_screen_in_front() -> bool {
+        false
     }
     pub fn save_edge(_edge: Edge) -> Result<(), String> {
         Err("Only Windows has this taskbar.".into())

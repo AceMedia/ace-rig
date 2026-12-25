@@ -34,6 +34,7 @@ const SWITCHES: &[(&str, &str, &str, &str)] = &[
     ("dark", "Dark mode", "Windows and apps use the dark theme.", "Appearance"),
     ("transparency", "Transparency effects", "See-through taskbar, Start and menus.", "Appearance"),
     ("taskbar_hide", "Hide the taskbar", "Your windows can use the whole screen, and touching the taskbar's edge brings it back over them. Works on every edge. The taskbar returns when Ace Rig quits and hides again when it starts.", "Appearance"),
+    ("notify_place", "Keep notifications clear of the taskbar", "Notifications move aside when the taskbar comes into view, and go where you pick on the Taskbar page.", "Appearance"),
     ("taskbar_autohide", "Windows auto-hide", "Windows' own taskbar auto-hide. Some Windows builds ignore it for a taskbar docked at the side.", "Appearance"),
     ("game_mode", "Game Mode", "Windows gives a running game priority and holds back updates.", "Power and performance"),
     ("keep_awake", "Keep awake", "Stops the PC and screen sleeping while Ace Rig runs. Off again when Ace Rig quits.", "Power and performance"),
@@ -58,10 +59,11 @@ const LINKS: &[(&str, &str, &str, &str)] = &[
 /// Keep awake is held by Ace Rig itself, not stored in Windows.
 static KEEP_AWAKE: AtomicBool = AtomicBool::new(false);
 
-/// `hides`: whether the taskbar is to hide, which is a setting of ours.
-pub fn board(hides: bool) -> Board {
+/// `hides` and `clear`: whether the taskbar is to hide and notifications keep clear of it, which
+/// are settings of ours.
+pub fn board(hides: bool, clear: bool) -> Board {
     Board {
-        switches: SWITCHES.iter().map(|&(id, label, help, group)| Switch { id, label, help, group, on: if id == "taskbar_hide" { hides } else { state(id) } }).collect(),
+        switches: SWITCHES.iter().map(|&(id, label, help, group)| Switch { id, label, help, group, on: match id { "taskbar_hide" => hides, "notify_place" => clear, _ => state(id) } }).collect(),
         links: LINKS.iter().map(|&(id, label, group, _)| Link { id, label, group }).collect(),
     }
 }
@@ -242,7 +244,7 @@ mod tests {
 
     #[test]
     fn the_board_lists_everything() {
-        let b = board(false);
+        let b = board(false, true);
         assert_eq!(b.switches.len(), SWITCHES.len());
         assert_eq!(b.links.len(), LINKS.len());
     }
