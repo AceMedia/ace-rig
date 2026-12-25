@@ -9,7 +9,12 @@ use crate::taskbar::Edge;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
+/// Of a layout as a file.
 pub const VERSION: u32 = 1;
+/// Of the saved dock. 1 drew only `FIRST`.
+const SAVED: u32 = 2;
+/// The pieces the first version drew. It kept the others in its layouts without showing them.
+const FIRST: [&str; 6] = ["apps", "clock", "tray", "launcher", "spacer", "divider"];
 const FORMAT: &str = "ace-rig-dock";
 const MOST_STRIPS: usize = 12;
 const MOST_GROUPS: usize = 12;
@@ -69,7 +74,7 @@ pub fn escape_key(name: &str) -> u32 {
 
 impl Default for Dock {
     fn default() -> Self {
-        Dock { on: false, version: VERSION, layout: "split".into(), strips: preset("split").unwrap_or_default(), pins: Vec::new(), taskbar_with_start: false, kept: false, escape: ESCAPES[0].0.into(), reveal: REVEALS[1].0.into() }
+        Dock { on: false, version: SAVED, layout: "split".into(), strips: preset("split").unwrap_or_default(), pins: Vec::new(), taskbar_with_start: false, kept: false, escape: ESCAPES[0].0.into(), reveal: REVEALS[1].0.into() }
     }
 }
 
@@ -480,8 +485,29 @@ impl Dock {
         self.strips.iter().flat_map(Strip::skins).filter(|s| s.seen())
     }
 
+    /// After an update a dock looks as it did before: what is new comes when the user picks a
+    /// layout again or adds it. True when something had to be left out.
+    fn stay_as_seen(&mut self) -> bool {
+        let mut left_out = false;
+        for g in self.strips.iter_mut().flat_map(|s| &mut s.groups) {
+            let before = g.pieces.len();
+            g.pieces.retain(|p| FIRST.contains(&p.kind.as_str()));
+            left_out |= g.pieces.len() != before;
+            for p in g.pieces.iter_mut().filter(|p| p.kind == "apps") {
+                for new in ["bounce", "badges", "progress"] {
+                    p.options.entry(new).or_insert(false.into());
+                    left_out = true;
+                }
+            }
+        }
+        left_out
+    }
+
     pub fn clean(mut self) -> Dock {
-        self.version = VERSION;
+        if self.version < SAVED && self.stay_as_seen() {
+            self.layout = "own".into();
+        }
+        self.version = SAVED;
         if self.layout != "own" && preset(&self.layout).is_none() {
             self.layout = "own".into();
         }
@@ -689,6 +715,22 @@ mod tests {
         assert_eq!(k.glow_colour.now(&|w| (w == "wallpaper").then_some([1, 2, 3])), Fill::Plain(Colour([1, 2, 3, 255])));
         assert!(local_path(r"C:\a\b.png") && !local_path("//host/x") && !local_path("https://a/b") && !local_path(r"..\a.png"));
     }
+    #[test]
+    fn a_dock_from_before_an_update_looks_as_it_did() {
+        let kinds = |d: &Dock| d.strips.iter().flat_map(|s| &s.groups).flat_map(|g| &g.pieces).map(|p| p.kind.clone()).collect::<Vec<_>>();
+        let old = dock(json!({ "version": 1, "layout": "split", "strips": preset("split").unwrap() }));
+        assert_eq!(kinds(&old), ["launcher", "apps", "tray", "clock"]);
+        assert!(!old.strips[0].groups[0].pieces[1].flag("bounce", true));
+        // So that the layout it came from can be picked again.
+        assert_eq!((old.layout.as_str(), old.version), ("own", SAVED));
+        // It is done once: what the user adds afterwards stays.
+        let mut now = old;
+        now.strips[0].groups[0].pieces.push(Piece::of("bin"));
+        let again = dock(serde_json::to_value(&now).unwrap());
+        assert!(kinds(&again).contains(&"bin".to_string()));
+        assert_eq!(kinds(&Dock::default().clean()), ["launcher", "apps", "tray", "controls", "clock"]);
+    }
+
     #[test]
     fn a_shared_layout_carries_no_apps_or_paths() {
         let mut d = Dock { on: true, pins: vec![Pin { id: "app".into(), path: r"C:\secret\app.exe".into(), ..Pin::default() }], ..Dock::default() };
