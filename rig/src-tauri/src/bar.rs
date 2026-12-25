@@ -3,7 +3,7 @@
 
 use crate::hook::{self, Align, HookConfig, HookEvent, HookStatus, Look, Shape};
 use crate::taskbar::{self, BarInfo, Edge, HideOptions, Rect};
-use crate::{data_dir, game, panel, show_popup, store_settings, AppState};
+use crate::{data_dir, dock, game, panel, show_popup, store_settings, AppState};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Mutex, TryLockError};
@@ -36,6 +36,9 @@ pub struct Bar {
     pub look: Look,
     pub drag_resize: bool,
     pub context_menu: bool,
+    /// Ace Rig's own dock stands in for it now, so it is tucked away. Never saved.
+    #[serde(skip)]
+    pub tucked: bool,
 }
 
 impl Default for Bar {
@@ -56,6 +59,7 @@ impl Default for Bar {
             look: hook.look,
             drag_resize: hook.drag_resize,
             context_menu: hook.context_menu,
+            tucked: false,
         }
     }
 }
@@ -116,6 +120,11 @@ impl Bar {
         }
     }
 
+    /// It is not to be seen, by the user's choice or because of the dock.
+    fn away(&self) -> bool {
+        self.hide || self.tucked
+    }
+
     fn hide_options(&self) -> HideOptions {
         HideOptions { reveal_ms: self.reveal_ms, linger_ms: self.linger_ms, slide_ms: self.slide_ms }
     }
@@ -125,7 +134,7 @@ impl Bar {
     /// it has once had back together with its strip, so a taskbar that hides never gets one. The
     /// saved size and look stay, for when hiding is turned off.
     pub fn config(&self, edge: Edge) -> HookConfig {
-        if self.hide {
+        if self.away() {
             return HookConfig { align: self.align, context_menu: self.context_menu, drag_resize: false, ..HookConfig::default() };
         }
         HookConfig { thickness: self.size(edge), align: self.align, look: self.look.clone(), drag_resize: self.drag_resize, context_menu: self.context_menu }
@@ -133,6 +142,9 @@ impl Bar {
 
     /// Applies a change from a window. Every number is brought into range.
     fn change(&mut self, c: &Change, edge: Edge) -> Result<(), String> {
+        if self.tucked && c.shapes() {
+            return Err(NOT_WITH_DOCK.into());
+        }
         if self.hide && c.hide != Some(false) && c.shapes() {
             return Err(NOT_WHILE_HIDING.into());
         }
@@ -201,6 +213,10 @@ impl Bar {
 
 const NOT_WHILE_HIDING: &str = "The taskbar cannot hide and have its own size or look at the same time: Windows Explorer would keep bringing it back. Turn off \"Hide the taskbar\" first.";
 const NOT_ASKED: &str = "Turn on \"Change the taskbar from inside Explorer\" on the Taskbar page. It tells you first what that does.";
+const NOT_WITH_DOCK: &str = "Ace Rig's own dock is on, so Windows' taskbar is tucked away. Turn the dock off on its page to change the taskbar's size or look.";
+
+const DOCK_WAITS: &str = "Windows' own taskbar will make room for the dock the next time you sign in to Windows. Until then Windows Explorer would keep bringing it back.";
+
 const HIDES_LATER: &str = "The taskbar will hide the next time you sign in to Windows. Until then Windows Explorer would keep bringing back the size the taskbar had before.";
 const WORKS_LATER: &str = "Size, alignment and shape will work the next time you sign in to Windows. The part that Ace Rig loaded earlier is still in Windows Explorer, and keeps the taskbar at Windows' own size.";
 const STILL_IN: &str = "This is off, but the part that Ace Rig loaded stays in Windows Explorer until you sign out. It only keeps the taskbar at Windows' own size.";
@@ -210,7 +226,7 @@ const SIZE_BACK: &str = "The taskbar is back at Windows' own size. If it does no
 fn waiting(bar: &Bar, edge: Edge, used: bool, stays: bool) -> Option<&'static str> {
     let c = bar.config(edge);
     match () {
-        _ if bar.hide && used => Some(HIDES_LATER),
+        _ if bar.away() && used => Some(HIDES_LATER),
         _ if stays && bar.hook => Some(WORKS_LATER),
         _ if stays => Some(STILL_IN),
         _ if used && c.thickness == 0 && c.look.shape == Shape::Bar => Some(SIZE_BACK),
@@ -286,6 +302,8 @@ fn given<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Option<i64>>, D::Erro
 pub struct BarState {
     edge: Edge,
     hide: bool,
+    /// Ace Rig's own dock is there instead of it.
+    dock: bool,
     reveal_ms: u32,
     linger_ms: u32,
     slide_ms: u32,
@@ -333,7 +351,9 @@ fn edge_now() -> Option<Edge> {
 }
 
 fn saved(app: &AppHandle) -> Bar {
-    app.state::<AppState>().settings.lock().unwrap().taskbar.clone()
+    let mut bar = app.state::<AppState>().settings.lock().unwrap().taskbar.clone();
+    bar.tucked = dock::stands();
+    bar
 }
 
 /// Changes the saved choices. Nothing changes if they cannot be written.
@@ -341,6 +361,7 @@ fn update(app: &AppHandle, f: impl FnOnce(&mut Bar) -> Result<(), String>) -> Re
     let state = app.state::<AppState>();
     let mut settings = state.settings.lock().unwrap();
     let mut next = settings.clone();
+    next.taskbar.tucked = dock::stands();
     f(&mut next.taskbar)?;
     store_settings(&next)?;
     hook::allow(next.taskbar.allowed);
@@ -365,6 +386,7 @@ fn state(app: &AppHandle) -> BarState {
     BarState {
         edge,
         hide: bar.hide,
+        dock: bar.tucked,
         reveal_ms: bar.reveal_ms,
         linger_ms: bar.linger_ms,
         slide_ms: bar.slide_ms,
@@ -409,7 +431,7 @@ fn popup_open(app: &AppHandle) -> bool {
 
 /// Whether to hide it now. Not while this Explorer may bring back a size of ours.
 pub fn hides(bar: &Bar) -> bool {
-    bar.hide && !hook::used()
+    bar.away() && !hook::used()
 }
 
 /// Hides or shows the taskbar as the saved choice says. One at a time, and never on the way
@@ -422,6 +444,7 @@ fn apply_hide(app: &AppHandle) {
     }
     let bar = saved(app);
     taskbar::set_hide_options(bar.hide_options());
+    taskbar::set_tuck(tuck(&bar, app.state::<AppState>().settings.lock().unwrap().dock.taskbar_with_start));
     let hide = hides(&bar);
     if hide == taskbar::hidden() {
         return;
@@ -589,7 +612,7 @@ fn change(app: &AppHandle, c: Change) -> Result<BarState, String> {
         }
         Ok(())
     })?;
-    if !bar.hide {
+    if !bar.away() {
         apply_hide(app);
     }
     let mut result = Ok(());
@@ -623,6 +646,7 @@ fn change(app: &AppHandle, c: Change) -> Result<BarState, String> {
     }
     // Only now, so that Explorer has not just been given a size.
     apply_hide(app);
+    dock::times_changed(app);
     announce(app);
     result.map(|_| {
         let mut s = state(app);
@@ -642,6 +666,42 @@ pub fn set_hide(app: &AppHandle, on: bool) -> Result<(), String> {
         crate::show_main(app.clone(), Some("taskbar".into()));
     }
     Ok(())
+}
+
+/// How the dock wants it: with none standing, exactly as before there was one.
+fn tuck(bar: &Bar, with_start: bool) -> taskbar::Tuck {
+    match (bar.tucked, with_start) {
+        (false, _) => taskbar::Tuck::No,
+        (true, false) => taskbar::Tuck::Away,
+        (true, true) => taskbar::Tuck::WithStart,
+    }
+}
+
+/// The dock came or went: the taskbar goes away or comes back, as the user has it without one.
+pub fn dock_changed(app: &AppHandle) -> Result<(), String> {
+    let bar = saved(app);
+    let result = if bar.away() && bar.hook && !waits() {
+        // Its own size has to go before it is hidden, as when hiding is turned on.
+        apply_hook(app, false, None)
+    } else {
+        Ok(())
+    };
+    apply_hide(app);
+    if !bar.away() && bar.hook && !waits() {
+        let _ = apply_hook(app, false, None);
+    }
+    announce(app);
+    result
+}
+
+/// Why the taskbar cannot make room for the dock yet.
+pub fn dock_waits(app: &AppHandle) -> Option<&'static str> {
+    (saved(app).tucked && hook::used()).then_some(DOCK_WAITS)
+}
+
+/// How it comes and goes. The dock does the same.
+pub fn times(app: &AppHandle) -> HideOptions {
+    saved(app).hide_options()
 }
 
 /// Whether the taskbar is to hide, for the quick switch.
@@ -763,7 +823,7 @@ pub fn start(app: &AppHandle) {
 fn dragged(bar: &Bar, edge: Edge, size: u32) -> Option<u32> {
     let size = size.clamp(32, 400);
     // One that comes late, when hiding has just been turned on, is not a choice any more.
-    (!bar.hide && bar.size(edge) != size).then_some(size)
+    (!bar.away() && bar.size(edge) != size).then_some(size)
 }
 
 fn on_event(app: &AppHandle, event: HookEvent) {
@@ -771,7 +831,7 @@ fn on_event(app: &AppHandle, event: HookEvent) {
         HookEvent::Resized(size) => {
             let edge = edge_now().unwrap_or(Edge::Bottom);
             let bar = saved(app);
-            if bar.hide {
+            if bar.away() {
                 // The drag ended as hiding was turned on, and must not leave a size behind.
                 let _ = apply_hook(app, false, None);
             }
@@ -959,6 +1019,26 @@ mod tests {
         edit(&mut b, Edge::Left, json!({ "hook": true })).unwrap();
         let back: Settings = serde_json::from_str(&serde_json::to_string(&Settings { taskbar: b.clone(), ..Settings::default() }).unwrap()).unwrap();
         assert!(back.taskbar == b && b.hook);
+    }
+
+    /// The dock stands in for the taskbar, whatever the user has set for it, and leaves that alone.
+    #[test]
+    fn a_dock_of_ours_tucks_it_away_and_changes_no_choice() {
+        let own = Bar { hook: true, allowed: true, size_side: 180, size_flat: 80, ..Bar::default() };
+        let mut b = Bar { tucked: true, ..own.clone() };
+        for edge in [Edge::Left, Edge::Bottom] {
+            assert_eq!(b.config(edge).thickness, 0);
+            assert_eq!(b.config(edge).look.shape, HookConfig::default().look.shape);
+        }
+        assert_eq!(dragged(&b, Edge::Bottom, 120), None);
+        assert_eq!(b.change(&Change { preset: Some("dock".into()), ..Change::default() }, Edge::Bottom), Err(NOT_WITH_DOCK.into()));
+        // How it comes and goes is the dock's too, so that can be changed.
+        b.change(&Change { slide_ms: Some(300), ..Change::default() }, Edge::Bottom).unwrap();
+        assert_eq!((tuck(&b, false), tuck(&b, true)), (taskbar::Tuck::Away, taskbar::Tuck::WithStart));
+        assert_eq!((tuck(&own, false), tuck(&own, true)), (taskbar::Tuck::No, taskbar::Tuck::No));
+        // Never in the settings file: after a crash the taskbar must not be thought away.
+        let read: Bar = serde_json::from_value(serde_json::to_value(&b).unwrap()).unwrap();
+        assert_eq!(read, Bar { slide_ms: 300, ..own });
     }
 
     #[test]

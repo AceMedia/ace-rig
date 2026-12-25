@@ -321,6 +321,35 @@ pub fn close(all: &[isize]) {
     }
 }
 
+/// Opens Start with the key that is there for it. It works with the taskbar tucked away, and
+/// needs no look inside Explorer.
+pub fn open_start() -> Result<(), String> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, VK_LWIN};
+    let key = |flags: u32| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_LWIN, wScan: 0, dwFlags: KEYEVENTF_EXTENDEDKEY | flags, time: 0, dwExtraInfo: 0 } } };
+    let keys = [key(0), key(KEYEVENTF_KEYUP)];
+    let sent = unsafe { SendInput(keys.len() as u32, keys.as_ptr(), std::mem::size_of::<INPUT>() as i32) };
+    if sent == keys.len() as u32 {
+        Ok(())
+    } else {
+        Err("Windows did not let Ace Rig open Start.".into())
+    }
+}
+
+/// Whether the user wants things to move ("Animation effects" in Windows).
+pub fn animations() -> bool {
+    let mut on = 1i32;
+    unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&mut on as *mut i32).cast(), 0) };
+    on != 0
+}
+
+/// Whether Windows' language is read from right to left.
+pub fn right_to_left() -> bool {
+    use windows_sys::Win32::Globalization::{GetLocaleInfoEx, LOCALE_IREADINGLAYOUT};
+    let mut b = [0u16; 4];
+    let n = unsafe { GetLocaleInfoEx(std::ptr::null(), LOCALE_IREADINGLAYOUT, b.as_mut_ptr(), b.len() as i32) };
+    n > 0 && b[0] == b'1' as u16
+}
+
 /// The time, and the date below it, as the user's region writes them.
 pub fn clock(date: bool) -> Vec<String> {
     let now: SYSTEMTIME = unsafe {
