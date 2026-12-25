@@ -8,12 +8,13 @@
 //! The overlay has to hide the real symbols, so it is only drawn where the title bar behind them
 //! is one plain colour and it is certain where the buttons are. Any other window keeps its own.
 //! Asking a window for its picture can take seconds when its program is stuck, so all questions
-//! are asked by a thread of their own and the answers are kept.
+//! are asked by a thread of their own and the answers are kept. A question that a program never
+//! answers holds a thread for as long, so that window is asked nothing more until it does.
 
 use super::*;
 use crate::buttons_art::{draw, on_colour, Buttons, Scene, State};
 use windows_sys::Win32::Graphics::Dwm::DWMWA_CAPTION_BUTTON_BOUNDS;
-use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, CreateCompatibleBitmap, GetDC, GetDIBits, ReleaseDC};
+use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, CreateCompatibleBitmap, GetDC, GetDIBits, GetSysColor, ReleaseDC, COLOR_WINDOW};
 use windows_sys::Win32::Storage::Xps::PrintWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 
@@ -49,6 +50,45 @@ const SEE_THROUGH: &str = "The window is see-through.";
 /// What the buttons are called where a program names them for UI Automation. Windows' own
 /// title bars do not.
 const ORDINARY: [&str; 3] = ["Minimize", "Maximize", "Close"];
+
+// ---------- questions that may never be answered ----------
+
+/// How many of them there may be, over all windows.
+const MOST_OPEN: usize = 4;
+/// The windows with a question that still holds a thread, also after it was given up on.
+static OPEN: Mutex<Vec<Win>> = Mutex::new(Vec::new());
+
+/// Whether this window may be asked something that could hold a thread.
+fn may_ask(w: Win) -> bool {
+    let open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+    open.len() < MOST_OPEN && !open.contains(&w)
+}
+
+/// Asks, and gives up waiting after a moment. The thread stays until the program answers.
+fn question<T: Send + 'static>(w: Win, wait: u64, f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Option<T> {
+    struct Open(Win);
+    impl Drop for Open {
+        fn drop(&mut self) {
+            let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(i) = open.iter().position(|o| *o == self.0) {
+                open.swap_remove(i);
+            }
+        }
+    }
+    let mark = {
+        let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+        if open.len() >= MOST_OPEN || open.contains(&w) {
+            return None;
+        }
+        open.push(w);
+        Open(w)
+    };
+    limited(wait, move || {
+        let _mark = mark;
+        f()
+    })
+    .ok()
+}
 
 // ---------- finding the buttons and the colour behind them ----------
 
@@ -128,7 +168,7 @@ fn automation(w: Win, f: Rect, scale: f32, ids: [&'static str; 3]) -> Option<Fou
     use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
     use windows::Win32::System::Variant::{VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_I4};
     use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation, TreeScope_Descendants, UIA_ButtonControlTypeId, UIA_ControlTypePropertyId};
-    limited(700, move || {
+    question(w, 700, move || {
         let ask = || -> windows::core::Result<Found> {
             unsafe {
                 let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -172,7 +212,6 @@ fn automation(w: Win, f: Rect, scale: f32, ids: [&'static str; 3]) -> Option<Fou
         };
         ask().map_err(|e| e.message().to_string())
     })
-    .ok()
 }
 
 /// A window whose inside reaches up to the buttons draws its title bar itself.
@@ -260,19 +299,24 @@ struct Answer {
     window: Win,
     key: Key,
     active: bool,
-    found: Result<Found, &'static str>,
+    /// None: it was not asked, so nothing is known that was not before.
+    found: Option<Result<Found, &'static str>>,
     colour: Option<[u8; 3]>,
 }
 
 fn look_at(j: &Job) -> Answer {
+    // One that is stuck is not asked anything that would wait for it.
+    if unsafe { IsHungAppWindow(j.window as HWND) } != 0 || !alive(j.window) || !may_ask(j.window) {
+        return Answer { window: j.window, key: j.key, active: j.active, found: None, colour: None };
+    }
     let found = find(j.window, j.recipe);
     let mut colour = None;
     if let (Ok(found), Some(f), Some(b)) = (&found, frame(j.window), bounds(j.window)) {
         let places: Vec<Rect> = found.places.iter().flatten().map(|r| (r.0 + f.2 - b.0, r.1 + f.1 - b.1, r.2 + f.2 - b.0, r.3 + f.1 - b.1)).collect();
         let (w, tall, scale, touched) = (j.window, places.iter().map(|r| r.3).max().unwrap_or(0), scale(j.window), j.touched);
-        colour = limited(400, move || picture(w, tall).and_then(|(wide, px)| plain_colour(&px, wide, &places, scale, touched)).ok_or(String::new())).ok();
+        colour = question(w, 400, move || picture(w, tall).and_then(|(wide, px)| plain_colour(&px, wide, &places, scale, touched)).ok_or(String::new()));
     }
-    Answer { window: j.window, key: j.key, active: j.active, found, colour }
+    Answer { window: j.window, key: j.key, active: j.active, found: Some(found), colour }
 }
 
 /// The thread that asks. It ends when nobody holds the other end any more.
@@ -290,10 +334,7 @@ impl Asker {
             super::live::join_desktop();
             unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
             for j in inbox {
-                // One that is stuck is not asked anything that would wait for it.
-                if unsafe { IsHungAppWindow(j.window as HWND) } != 0 || !alive(j.window) {
-                    continue;
-                }
+                // Every job is answered: the next one about a window waits for that.
                 if outbox.send(look_at(&j)).is_err() {
                     return;
                 }
@@ -311,9 +352,15 @@ impl Asker {
 const FAST: f32 = 1400.0;
 /// How long a window has to be still, or slow, before the buttons are back.
 const STILL: Duration = Duration::from_millis(140);
-/// How often a title bar is looked at again when nothing tells of a change.
-const AGAIN_ACTIVE: Duration = Duration::from_secs(4);
-const AGAIN: Duration = Duration::from_secs(40);
+/// How often a title bar is looked at again when nothing tells of a change. Its program has to
+/// draw the whole window for that.
+const AGAIN: Duration = Duration::from_secs(60);
+/// After a move or another size, once it has come to rest.
+const SETTLED: Duration = Duration::from_millis(300);
+/// Some programs change their title all the time, so that alone counts no more often than this.
+const TITLES: Duration = Duration::from_secs(15);
+/// How long to wait when a question cannot be asked yet.
+const BUSY: Duration = Duration::from_secs(5);
 
 #[derive(PartialEq, Clone)]
 struct Painted {
@@ -338,7 +385,12 @@ struct Cover {
     ask_at: Instant,
     /// How many more times to look soon. Windows takes a moment to change a title bar.
     soon: u32,
-    asked: Option<Instant>,
+    /// A question about it is with the asking thread.
+    asked: bool,
+    /// When it was last looked at.
+    looked: Option<Instant>,
+    #[cfg(test)]
+    looks: u32,
     at: Rect,
     moved: Instant,
     fast: bool,
@@ -375,6 +427,20 @@ pub struct Covers {
     recipes: &'static [Recipe],
     /// The look gives title bars a colour, which covers their glass.
     coloured: bool,
+    /// What the colour of title bars follows, and what that was.
+    theme: fn() -> Theme,
+    themed: Option<(Theme, [u8; 3])>,
+}
+
+/// Light or dark apps, accent on title bars, and the colour of a window's inside, which is what
+/// contrast themes change.
+type Theme = (Option<u32>, Option<u32>, u32);
+
+fn theme() -> Theme {
+    use crate::reg::{Reg, Root, Windows};
+    let light = Windows.num(Root::User, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme");
+    let accent = Windows.num(Root::User, r"Software\Microsoft\Windows\DWM", "ColorPrevalence");
+    (light, accent, unsafe { GetSysColor(COLOR_WINDOW) })
 }
 
 fn pointer() -> (i32, i32, bool) {
@@ -411,7 +477,7 @@ fn put(o: &Overlay, w: Win, r: Rect) {
 
 impl Covers {
     pub fn new() -> Covers {
-        Covers { all: HashMap::new(), asker: None, timer: 0, every: 0, pressed: None, pointer, recipes: &RECIPES, coloured: false }
+        Covers { all: HashMap::new(), asker: None, timer: 0, every: 0, pressed: None, pointer, recipes: &RECIPES, coloured: false, theme, themed: None }
     }
 
     pub fn windows(&self) -> impl Iterator<Item = Win> + '_ {
@@ -435,6 +501,17 @@ impl Covers {
     pub fn look_again(&mut self) {
         for c in self.all.values_mut() {
             (c.ask_at, c.soon, c.colours, c.painted) = (Instant::now(), 3, [None; 2], None);
+        }
+    }
+
+    /// A new title may come with another title bar, or reach in to the buttons.
+    pub fn renamed(&mut self, windows: &[Win]) {
+        let now = Instant::now();
+        for w in windows {
+            if let Some(c) = self.all.get_mut(w) {
+                let at = c.looked.map_or(now, |l| (l + TITLES).max(now + SETTLED));
+                c.ask_at = c.ask_at.min(at);
+            }
         }
     }
 
@@ -464,11 +541,21 @@ impl Covers {
             if !self.all.contains_key(w) {
                 let (Ok(overlay), Some(at)) = (Overlay::new(), frame(*w)) else { continue };
                 let now = Instant::now();
-                let cover = Cover { overlay, owner: owner(*w), exe: exe.clone(), key: key(*w), found: None, colours: [None; 2], active: *w == front, left: None, ask_at: now, soon: 1, asked: None, at, moved: now - STILL, fast: false, alpha: 0.0, states: [State::Rest; 3], painted: None, changed: true };
+                let cover = Cover { overlay, owner: owner(*w), exe: exe.clone(), key: key(*w), found: None, colours: [None; 2], active: *w == front, left: None, ask_at: now, soon: 2, asked: false, looked: None, #[cfg(test)] looks: 0, at, moved: now - STILL, fast: false, alpha: 0.0, states: [State::Rest; 3], painted: None, changed: true };
                 self.all.insert(*w, cover);
             }
         }
+        // Programs take a moment to follow, so more than one look.
+        let theme = ((self.theme)(), accent);
+        if self.themed.replace(theme).is_some_and(|t| t != theme) {
+            self.all.values_mut().for_each(|c| (c.ask_at, c.soon) = (Instant::now(), 3));
+        }
         for (w, c) in self.all.iter_mut() {
+            // Known without asking the program.
+            let why = Self::ruled_out(*w, coloured);
+            if why.is_some() != c.left.is_some_and(|l| [SEE_THROUGH, GLASS].contains(&l)) {
+                c.ask_at = Instant::now();
+            }
             let (now, active) = (key(*w), *w == front);
             if now != c.key {
                 (c.key, c.found, c.colours, c.painted) = (now, None, [None; 2], None);
@@ -494,11 +581,12 @@ impl Covers {
 
     fn show(&mut self, look: &Buttons, w: Win, accent: [u8; 3]) {
         let Some(c) = self.all.get_mut(&w) else { return };
-        let (Some((found, behind)), Some(f), true) = (c.usable(), frame(w), shown(w)) else {
+        let Some(f) = frame(w).filter(|_| shown(w)) else {
             c.overlay.hide();
             return;
         };
         if f != c.at {
+            c.ask_at = Instant::now() + SETTLED;
             // From one place to the next, however long ago the last was: a pause makes it slow.
             let (far, long) = ((((f.2 - c.at.2) as f32).hypot((f.1 - c.at.1) as f32)), c.moved.elapsed().as_secs_f32().max(0.001));
             if long < 0.25 && far / long > FAST * scale(w) {
@@ -506,6 +594,10 @@ impl Covers {
             }
             (c.at, c.moved) = (f, Instant::now());
         }
+        let Some((found, behind)) = c.usable() else {
+            c.overlay.hide();
+            return;
+        };
         let Some(r) = c.strip(&found, f).filter(|r| r.2 > r.0 && r.3 > r.1) else {
             c.overlay.hide();
             return;
@@ -564,16 +656,14 @@ impl Covers {
         let answers: Vec<Answer> = self.asker.iter().flat_map(|a| a.answers.try_iter()).collect();
         for a in answers {
             let Some(c) = self.all.get_mut(&a.window) else { continue };
-            c.asked = None;
-            if a.key != c.key {
-                continue;
-            }
+            c.asked = false;
+            let Some(found) = a.found.filter(|_| a.key == c.key) else { continue };
             // One that was in use when it was asked and is not now says nothing about now.
             if a.active != c.active {
-                c.soon = c.soon.max(1);
+                (c.ask_at, c.soon) = (Instant::now(), c.soon.max(1));
                 continue;
             }
-            match a.found {
+            match found {
                 Ok(f) => {
                     c.found = Some(f);
                     c.colours[c.active as usize] = a.colour;
@@ -590,14 +680,18 @@ impl Covers {
     }
 
     fn ask(&mut self, now: Instant) {
-        let recipes = self.recipes;
+        let (recipes, mut ended) = (self.recipes, false);
         for (w, c) in self.all.iter_mut() {
-            // A stuck program never answers. It is asked again after a while.
-            if c.asked.is_some_and(|t| now - t < Duration::from_secs(8)) || (now < c.ask_at) {
+            if c.asked || now < c.ask_at {
+                continue;
+            }
+            // Its last question, or too many of other windows, still wait for an answer.
+            if !may_ask(*w) {
+                c.ask_at = now + BUSY;
                 continue;
             }
             c.soon = c.soon.saturating_sub(1);
-            c.ask_at = now + if c.soon > 0 { Duration::from_millis(180) } else if c.active { AGAIN_ACTIVE } else { AGAIN };
+            c.ask_at = now + if c.soon > 0 { Duration::from_millis(180) } else { AGAIN };
             if let Some(why) = Self::ruled_out(*w, self.coloured) {
                 c.changed |= c.left != Some(why);
                 c.left = Some(why);
@@ -606,9 +700,18 @@ impl Covers {
             let recipe = recipes.iter().find(|r| r.exes.contains(&c.exe.as_str())).and_then(|r| r.ids);
             let touched = c.states.iter().any(|s| matches!(s, State::Hover | State::Down));
             let job = Job { window: *w, key: c.key, active: c.active, touched, recipe };
-            if self.asker.get_or_insert_with(Asker::new).jobs.send(job).is_ok() {
-                c.asked = Some(now);
+            c.asked = self.asker.get_or_insert_with(Asker::new).jobs.send(job).is_ok();
+            c.looked = Some(now);
+            #[cfg(test)]
+            {
+                c.looks += 1;
             }
+            ended |= !c.asked;
+        }
+        if ended {
+            // The asking thread is gone, which it never should be, and its answers with it.
+            self.asker = None;
+            self.all.values_mut().for_each(|c| c.asked = false);
         }
     }
 

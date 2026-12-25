@@ -549,7 +549,7 @@ fn the_thread_starts_answers_and_ends() {
         start_with(Config::default(), muted_file(), |_, _| {});
         let mut c = Config::default();
         c.change("gap", &json!(3)).unwrap();
-        apply(c).unwrap();
+        apply(c, Config::default()).unwrap();
         assert!(problems().is_empty());
         assert!(run("pin").unwrap_err().contains("Turn on"));
         let t = Instant::now();
@@ -557,6 +557,30 @@ fn the_thread_starts_answers_and_ends() {
         stop();
         assert!(t.elapsed() < Duration::from_secs(1));
         assert!(run("pin").is_err());
+    });
+}
+
+/// The page says that a setting was not changed. Then it must not change a little later either.
+#[test]
+fn a_setting_that_came_too_late_is_taken_back() {
+    private(|| {
+        let (hold, held) = channel::<()>();
+        // The thread is kept busy by what it does after a shortcut.
+        start_with(Config::default(), muted_file(), move |_, _| {
+            let _ = held.recv_timeout(Duration::from_secs(5));
+        });
+        let thread = LINK.lock().unwrap().as_ref().unwrap().thread;
+        assert!(unsafe { PostThreadMessageW(thread, WM_HOTKEY, 1, 0) } != 0);
+        let mut new = Config::default();
+        new.change("pin", &json!(true)).unwrap();
+        let answer = change_over(Duration::from_millis(200), new.clone(), Config::default(), Work::Apply);
+        assert!(answer.unwrap_err().contains("too long"));
+        hold.send(()).unwrap();
+        // Behind both in the queue.
+        assert!(run("pin").unwrap_err().contains("Turn on"), "still off");
+        apply(new, Config::default()).unwrap();
+        assert!(!run("pin").is_err_and(|e| e.contains("Turn on")), "in time it goes on");
+        stop();
     });
 }
 
@@ -577,7 +601,7 @@ fn the_eyedropper_opens_answers_and_goes() {
             ("a key that means nothing, then Escape", WM_KEYDOWN, 0x41, false),
         ];
         for (what, message, key, answers) in ways {
-            let picking = std::thread::spawn(move || crate::eyedropper::pick_after(join_desktop, Some(pretend)));
+            let picking = std::thread::spawn(move || crate::eyedropper::pick_after(join_desktop, Some(pretend), crate::eyedropper::LONGEST));
             // Our own window has to answer meanwhile, as that of any program does.
             let asked = Instant::now();
             while !shown(find("AceRigMagnifier")) {
@@ -594,7 +618,9 @@ fn the_eyedropper_opens_answers_and_goes() {
                 GetWindowDisplayAffinity(glass as HWND, &mut kept_out[1]);
             }
             println!("{what}: open after {:?}, left out of pictures of the screen: {kept_out:?}", asked.elapsed());
-            assert!(crate::eyedropper::pick_after(join_desktop, Some(pretend)).is_err(), "one at a time");
+            assert!(asked.elapsed() < Duration::from_millis(1500), "{what}: not held up by text input");
+            assert!(crate::eyedropper::pick_after(join_desktop, Some(pretend), crate::eyedropper::LONGEST).is_err(), "one at a time");
+            assert!(matches!(fade_now(cover), Ok(Some((_, 1, LWA_ALPHA)))), "and it takes the press");
             unsafe { PostMessageW(cover as HWND, message, key, 0) };
             if key == 0x41 {
                 std::thread::sleep(Duration::from_millis(150));
@@ -608,12 +634,32 @@ fn the_eyedropper_opens_answers_and_goes() {
             assert!(!alive(cover) && !alive(glass), "{what}");
         }
         // A screen that cannot be read is said, not taken for a change of mind.
-        let refused = std::thread::spawn(|| crate::eyedropper::pick_after(join_desktop, Some(|_, _| Err("no".into()))));
+        let refused = std::thread::spawn(|| crate::eyedropper::pick_after(join_desktop, Some(|_, _| Err("no".into())), crate::eyedropper::LONGEST));
         while !refused.is_finished() {
             pump(10, || {});
         }
         assert_eq!(refused.join().unwrap(), Err("no".into()));
         assert_eq!(find("AceRigEyedropper"), 0);
+        // Forgotten, it goes by itself.
+        let asked = Instant::now();
+        let forgotten = std::thread::spawn(move || crate::eyedropper::pick_after(join_desktop, Some(pretend), Duration::from_millis(400)));
+        while !forgotten.is_finished() {
+            assert!(asked.elapsed() < Duration::from_secs(4), "it stayed");
+            pump(10, || {});
+        }
+        assert!(asked.elapsed() >= Duration::from_millis(400));
+        assert_eq!((forgotten.join().unwrap(), find("AceRigEyedropper")), (Ok(None), 0));
         assert!(alive(own.w));
     });
+}
+
+#[test]
+fn the_eyedropper_does_not_stay_behind_or_for_long() {
+    use crate::eyedropper::{over, LONGEST};
+    let now = Instant::now();
+    let until = now + LONGEST;
+    assert_eq!(LONGEST, Duration::from_secs(60));
+    assert!(!over(true, true, now, until) && !over(false, false, now, until), "it may still be on its way to the front");
+    assert!(over(true, false, now, until), "another window is in front");
+    assert!(over(true, true, until, until) && over(false, false, until, until));
 }

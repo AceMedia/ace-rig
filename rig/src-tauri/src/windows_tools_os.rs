@@ -750,6 +750,8 @@ thread_local! {
     /// Windows that moved since the last round, and whether to look at all of them.
     static MOVED: RefCell<Vec<Win>> = const { RefCell::new(Vec::new()) };
     static ALL: Cell<bool> = const { Cell::new(true) };
+    /// Windows with a new title since the last round.
+    static RENAMED: RefCell<Vec<Win>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The hooks for windows of any program that appear. Not numbers a thread can have.
@@ -762,12 +764,14 @@ unsafe extern "system" fn noticed(_: HWINEVENTHOOK, event: u32, w: HWND, object:
     let appeared = || object == OBJID_WINDOW && child == 0 && [EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED].contains(&event) && style(w as Win).0 & WS_CHILD == 0 && style(w as Win).0 & (WS_CAPTION | WS_THICKFRAME) != 0;
     let ours = event == EVENT_SYSTEM_FOREGROUND || followed || appeared();
     if ours {
+        let add = |list: &RefCell<Vec<Win>>| {
+            if !list.borrow().contains(&(w as Win)) {
+                list.borrow_mut().push(w as Win);
+            }
+        };
         match event {
-            EVENT_OBJECT_LOCATIONCHANGE => MOVED.with(|m| {
-                if !m.borrow().contains(&(w as Win)) {
-                    m.borrow_mut().push(w as Win);
-                }
-            }),
+            EVENT_OBJECT_LOCATIONCHANGE => MOVED.with(add),
+            EVENT_OBJECT_NAMECHANGE => RENAMED.with(add),
             EVENT_SYSTEM_FOREGROUND | EVENT_OBJECT_DESTROY | EVENT_OBJECT_SHOW | EVENT_OBJECT_HIDE | EVENT_OBJECT_REORDER | EVENT_OBJECT_CLOAKED | EVENT_OBJECT_UNCLOAKED => ALL.set(true),
             _ => {}
         }
@@ -1114,6 +1118,7 @@ impl Engine {
         let colour = accent();
         // The frame first: the outline goes by the corners it has. A window that the look has
         // no outline for still gets the border tool's.
+        self.style.covers.renamed(&RENAMED.take());
         self.style.sync(front, quiet, ALL.replace(false), &MOVED.take(), colour);
         let line = self.style.active_line(front, colour).or_else(|| {
             border.then(|| Line { from: colour, to: colour, width: self.config.border_width, glow: if self.config.border_glow { 14 } else { 0 }, radius: style::radius(front) })
@@ -1353,6 +1358,7 @@ fn engine(config: Config, muted_file: PathBuf, inbox: Receiver<Work>, ready: Sen
         let _ = ready.send(GetCurrentThreadId());
 
         let mut e = Engine::new(muted_file);
+        *TROUBLE.lock().unwrap_or_else(|e| e.into_inner()) = e.style.trouble();
         if let Ok(p) = e.apply(config, true) {
             *PROBLEMS.lock().unwrap_or_else(|e| e.into_inner()) = p;
         }
@@ -1409,20 +1415,38 @@ fn ask(link: &Link, w: Work) -> bool {
 }
 
 fn wait(make: impl FnOnce(Sender<Result<(), String>>) -> Work) -> Result<(), String> {
+    wait_for(Duration::from_secs(15), make).unwrap_or(Err("The window tools took too long.".into()))
+}
+
+/// None when there was no answer in time. The work is still in the queue then.
+fn wait_for(limit: Duration, make: impl FnOnce(Sender<Result<(), String>>) -> Work) -> Option<Result<(), String>> {
     let (back, answer) = channel();
     let sent = LINK.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|l| ask(l, make(back)));
     if !sent {
-        return Err("The window tools are not running.".into());
+        return Some(Err("The window tools are not running.".into()));
     }
-    answer.recv_timeout(Duration::from_secs(15)).unwrap_or(Err("The window tools took too long.".into()))
+    answer.recv_timeout(limit).ok()
 }
 
-pub fn apply(c: Config) -> Result<(), String> {
-    wait(|back| Work::Apply(c, back))
+/// Changes over from `old`, which is what stays when this fails.
+pub fn apply(new: Config, old: Config) -> Result<(), String> {
+    change_over(Duration::from_secs(15), new, old, Work::Apply)
 }
 
-pub fn dress(d: Dress) -> Result<(), String> {
-    wait(|back| Work::Dress(d, back))
+/// The same for the look.
+pub fn dress(new: Dress, old: Dress) -> Result<(), String> {
+    change_over(Duration::from_secs(15), new, old, Work::Dress)
+}
+
+fn change_over<T>(limit: Duration, new: T, old: T, work: fn(T, Sender<Result<(), String>>) -> Work) -> Result<(), String> {
+    wait_for(limit, |back| work(new, back)).unwrap_or_else(|| {
+        // The new one is still in the queue. With the old one behind it, that is what windows
+        // end up with. Nobody waits for the answer.
+        if let Some(link) = LINK.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            ask(link, work(old, channel().0));
+        }
+        Err("The window tools took too long, so nothing was changed.".into())
+    })
 }
 
 pub fn run(action: &str) -> Result<(), String> {

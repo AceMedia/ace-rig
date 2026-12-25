@@ -34,6 +34,7 @@ fn rig() -> Engine {
     point(-1, -1, false);
     let mut e = engine_with(&[]);
     e.style.covers.pointer = stand_in;
+    e.style.covers.theme = || (None, None, 0);
     e
 }
 
@@ -132,6 +133,46 @@ fn covers_what_it_is_sure_of_and_leaves_the_rest() {
         e.undo_all();
         assert!(overlays.iter().all(|o| !alive(*o)) && e.hooks.is_empty() && e.timer == 0 && e.style.covers.timer == 0);
         assert!(e.style.covers.left().is_empty());
+    });
+}
+
+/// Programs that never answer: each holds one thread at most, and all together no more than a few.
+#[test]
+fn stuck_programs_do_not_pile_up_threads() {
+    private(|| {
+        let none_open = || OPEN.lock().unwrap().is_empty();
+        assert!(soon(none_open));
+        let mut other = Other::new();
+        let stuck: Vec<Win> = (0..MOST_OPEN + 2).map(|_| other.open("stuck")).collect();
+        let job = |w: Win| Job { window: w, key: key(w), active: false, touched: false, recipe: None };
+        let count = |w: Win| OPEN.lock().unwrap().iter().filter(|o| **o == w).count();
+        for w in stuck.iter().cycle().take(stuck.len() * 3) {
+            // Held for good by a program that does not answer, as its picture or its buttons would be.
+            question(*w, 5, || {
+                std::thread::sleep(Duration::from_millis(3000));
+                Ok(())
+            });
+            assert!(count(*w) <= 1);
+            assert!(OPEN.lock().unwrap().len() <= MOST_OPEN);
+        }
+        assert_eq!(OPEN.lock().unwrap().len(), MOST_OPEN);
+        assert!(!may_ask(stuck[0]) && !may_ask(stuck[MOST_OPEN]));
+        assert!(look_at(&job(stuck[0])).found.is_none(), "nothing is asked, and nothing new is known");
+
+        // Meanwhile what is known about other windows stays, and nothing waits.
+        let own = Own::plain();
+        let mut e = rig();
+        put_on(&mut e, dress(Kind::Cassette), own.w);
+        assert!(!cover(&e, own.w).asked && !covered(&e, own.w));
+        std::thread::sleep(Duration::from_millis(2500));
+        assert!(soon(none_open), "each lets go once it is answered");
+        e.style.covers.look_again();
+        live_on(&mut e, 900, own.w);
+        assert!(covered(&e, own.w));
+        e.undo_all();
+        // Even a question that breaks down lets go.
+        assert_eq!(question::<()>(own.w, 500, || panic!("as meant")), None);
+        assert!(soon(|| may_ask(own.w)));
     });
 }
 
@@ -251,6 +292,63 @@ fn keeps_step_and_steps_aside() {
 
 fn cover_or_none(e: &Engine, w: Win) -> Option<Win> {
     e.style.covers.all.get(&w).map(|c| c.overlay.0)
+}
+
+/// A look makes the program draw its whole window, so there has to be a reason for one.
+#[test]
+fn a_title_bar_is_looked_at_again_only_after_a_change() {
+    static DARK: AtomicI32 = AtomicI32::new(0);
+    private(|| {
+        let own = Own::plain();
+        let mut e = rig();
+        e.style.covers.theme = || (Some(DARK.load(Ordering::SeqCst) as u32), None, 0);
+        put_on(&mut e, dress(Kind::Cassette), own.w);
+        live_on(&mut e, 600, own.w);
+        assert!(covered(&e, own.w));
+        // Rounds as the engine has them every second, and nothing to look for.
+        let looks = |e: &mut Engine, what: &str, ms: u64, front: Win| {
+            let before = cover(e, own.w).looks;
+            for _ in 0..3 {
+                ALL.set(true);
+                e.sync(front);
+                live_on(e, ms / 3, front);
+            }
+            let n = cover(e, own.w).looks - before;
+            println!("{what}: {n} looks");
+            n
+        };
+        assert_eq!(looks(&mut e, "nothing", 5000, own.w), 0);
+        // One move of many steps is one look, at its end.
+        for _ in 0..20 {
+            place(own.w, None, bounds(own.w).map(|r| (r.0 + 3, r.1, r.2 + 3, r.3))).unwrap();
+            live_on(&mut e, 30, own.w);
+        }
+        assert_eq!(looks(&mut e, "a move", 900, own.w), 1);
+        place(own.w, None, bounds(own.w).map(|r| (r.0, r.1, r.2 + 50, r.3))).unwrap();
+        assert_eq!(looks(&mut e, "another size", 900, own.w), 1);
+        assert!((1..=2).contains(&looks(&mut e, "not in front any more", 900, 0)));
+        assert!((1..=2).contains(&looks(&mut e, "in front again", 900, own.w)));
+        DARK.store(1, Ordering::SeqCst);
+        assert_eq!(looks(&mut e, "another theme", 1200, own.w), 3);
+        // A title that changes all the time does not count each time.
+        for n in 0..10 {
+            unsafe { SetWindowTextW(own.w as HWND, wide(&format!("Title {n}")).as_ptr()) };
+            live_on(&mut e, 50, own.w);
+        }
+        assert_eq!(looks(&mut e, "titles, soon after a look", 900, own.w), 0);
+        let c = e.style.covers.all.get_mut(&own.w).unwrap();
+        assert!(c.ask_at < Instant::now() + TITLES, "but it will be");
+        c.looked = Some(Instant::now() - TITLES);
+        c.ask_at = Instant::now() + AGAIN;
+        unsafe { SetWindowTextW(own.w as HWND, wide("Another title").as_ptr()) };
+        assert_eq!(looks(&mut e, "a title after a while", 900, own.w), 1);
+        // The slow look, once a minute.
+        assert_eq!(AGAIN, Duration::from_secs(60));
+        e.style.covers.all.get_mut(&own.w).unwrap().ask_at = Instant::now();
+        assert_eq!(looks(&mut e, "a minute later", 900, own.w), 1);
+        assert!(covered(&e, own.w));
+        e.undo_all();
+    });
 }
 
 #[test]
@@ -459,7 +557,7 @@ fn pictures_and_cost() {
         // The whole engine, on its own thread and timers.
         start_with(Config::default(), muted_file(), |_, _| {});
         for (name, d) in [("off", Dress::default()), ("buttons on 20 windows", dress(Kind::Cassette))] {
-            super::super::dress(d).unwrap();
+            super::super::dress(d, Dress::default()).unwrap();
             std::thread::sleep(Duration::from_secs(3));
             let from = spent();
             std::thread::sleep(Duration::from_secs(30));

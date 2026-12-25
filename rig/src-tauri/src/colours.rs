@@ -2,8 +2,11 @@
 //! Windows that one user can set.
 //!
 //! Before a colour of Windows is changed for the first time, what was there is written down,
-//! including "nothing", and undo puts exactly that back. If someone else changed it in the
-//! meantime, theirs is what counts as "before" from then on.
+//! including "nothing", and undo puts exactly that back. The note stays until everything in it
+//! has been put back. A place that no longer holds what was set here is left alone.
+//!
+//! When the colour is no longer the one set here at the next change, undo goes back to the one
+//! found then. What was there before Ace Rig is kept as well, as a second choice.
 
 use crate::colour::{contrast, Colour, Fill};
 use crate::controls::{Choice, Control, Kind};
@@ -67,6 +70,8 @@ const DWM: &str = r"Software\Microsoft\Windows\DWM";
 const DESKTOP: &str = r"Control Panel\Desktop";
 const COLOURS: &str = r"Control Panel\Colors";
 const AUTO: (&str, &str) = (DESKTOP, "AutoColorization");
+/// Everywhere Windows keeps the accent.
+const ACCENT_PLACES: [(&str, &str); 7] = [AUTO, (ACCENT, "AccentPalette"), (ACCENT, "AccentColorMenu"), (ACCENT, "StartColorMenu"), (DWM, "AccentColor"), (DWM, "ColorizationColor"), (DWM, "ColorizationAfterglow")];
 
 const ODD: &str = "Windows keeps this colour in a way Ace Rig does not know, so it was left alone.";
 
@@ -94,10 +99,73 @@ enum Place {
     System(i32, [u8; 3]),
 }
 
+impl Place {
+    /// The same place, whatever is in it.
+    fn is(&self, other: &Place) -> bool {
+        match (self, other) {
+            (Place::Value { key: k, name: n, .. }, Place::Value { key, name, .. }) => k == key && n == name,
+            (Place::System(a, _), Place::System(b, _)) => a == b,
+            (a, b) => matches!((a, b), (Place::Desktop(_), Place::Desktop(_))),
+        }
+    }
+
+    /// One that is only different when somebody chose another colour. Windows may rewrite the
+    /// other places in its own way at any time.
+    fn tells(&self) -> bool {
+        matches!(self, Place::Value { name, .. } if ["AccentColor", AUTO.1, "Hilight", "HotTrackingColor"].contains(&name.as_str())) || matches!(self, Place::Desktop(_))
+    }
+
+    fn is_known(&self) -> bool {
+        !matches!(self, Place::Value { data: Some(Data::Other), .. })
+    }
+
+    fn is_auto(&self) -> bool {
+        matches!(self, Place::Value { name, data: Some(Data::Num(1)), .. } if name == AUTO.1)
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 struct Change {
+    /// What undo goes back to: what was there before Ace Rig's first change, or what somebody
+    /// chose since.
     was: Vec<Place>,
     ours: Vec<Place>,
+    /// Also from here: what the places held while they were being written, or what Windows made
+    /// of it once it was told.
+    #[serde(default)]
+    also: Vec<Place>,
+    /// What was there before Ace Rig's first change, when `was` is something later.
+    #[serde(default)]
+    first: Vec<Place>,
+}
+
+impl Change {
+    /// Whether `p`, one of the places as they are `now`, holds what came from here.
+    fn is_ours(&self, p: &Place, now: &[Place]) -> bool {
+        let from_here = |p: &Place| self.ours.contains(p) || self.also.contains(p);
+        // Left to Windows, it writes the other places by itself.
+        from_here(p) || (p.is_known() && now.iter().any(|a| a.is_auto() && from_here(a)))
+    }
+
+    /// Whether the colour is neither the one set here nor the one to go back to. `now` is what is
+    /// in the places of `was`, here and below.
+    fn another_was_chosen(&self, now: &[Place]) -> bool {
+        now.iter().zip(&self.was).any(|(p, was)| p != was && p.tells() && !self.is_ours(p, now))
+    }
+
+    /// What to put back: nothing when another colour was chosen since, and otherwise every place
+    /// that still holds what came from here.
+    fn to_put_back(&self, now: &[Place]) -> Vec<Place> {
+        if self.another_was_chosen(now) {
+            return Vec::new();
+        }
+        now.iter().zip(&self.was).filter(|(p, was)| p != was && self.is_ours(p, now)).map(|(_, was)| was.clone()).collect()
+    }
+
+    /// What was there before Ace Rig.
+    fn before_us(&self) -> &[Place] {
+        if self.first.is_empty() { &self.was } else { &self.first }
+    }
 }
 
 type Memory = BTreeMap<String, Change>;
@@ -228,59 +296,139 @@ impl Colours<'_> {
         })
     }
 
+    /// Puts each back that it can, even when Windows refuses another.
+    fn put_all(&self, places: &[Place]) -> Result<(), String> {
+        let (system, others): (Vec<Place>, Vec<Place>) = places.iter().cloned().partition(|p| matches!(p, Place::System(..)));
+        let mut answers: Vec<Result<(), String>> = others.iter().map(|p| self.put(std::slice::from_ref(p))).collect();
+        answers.push(self.put(&system));
+        answers.into_iter().collect()
+    }
+
     fn set(&self, id: &str, v: &str) -> Result<(), String> {
         let want = self.wanted(id, v)?;
-        let mut memory = self.memory()?;
-        let earlier = memory.get(id).filter(|c| self.now(&c.ours) == c.ours).cloned();
-        let before = self.now(&want);
-        if before.iter().any(|p| matches!(p, Place::Value { data: Some(Data::Other), .. })) {
+        let old = self.memory()?;
+        let mut memory = old.clone();
+        let all: Vec<Place> = match id {
+            // All of them, also when only one is written: Windows then writes the others.
+            "accent" => ACCENT_PLACES.map(|(key, name)| Place::Value { key: key.into(), name: name.into(), data: None }).into(),
+            _ => want.clone(),
+        };
+        let before = self.now(&all);
+        if !before.iter().all(Place::is_known) {
             return Err(ODD.into());
         }
+        let earlier = memory.remove(id);
+        let still_ours = earlier.as_ref().is_some_and(|c| !c.to_put_back(&self.now(&c.was)).is_empty());
         // The first change is the one to go back to. A place that is new to it is added.
-        let mut was = earlier.map(|c| c.was).unwrap_or_default();
-        let same = |a: &Place, b: &Place| match (a, b) {
-            (Place::Value { key: k, name: n, .. }, Place::Value { key, name, .. }) => k == key && n == name,
-            (Place::System(a, _), Place::System(b, _)) => a == b,
-            (a, b) => matches!((a, b), (Place::Desktop(_), Place::Desktop(_))),
+        // Another one that was chosen since, by whomever, takes its place, and the first is kept
+        // beside it.
+        let (mut was, mut first) = match earlier {
+            Some(c) if c.another_was_chosen(&self.now(&c.was)) => (self.now(&c.was), c.before_us().to_vec()),
+            Some(c) => (c.was, c.first),
+            None => (Vec::new(), Vec::new()),
         };
+        let keep_first = !first.is_empty();
         for p in &before {
-            if !was.iter().any(|w| same(w, p)) {
+            if !was.iter().any(|w| w.is(p)) {
                 was.push(p.clone());
             }
+            if keep_first && !first.iter().any(|w| w.is(p)) {
+                first.push(p.clone());
+            }
         }
-        // Written down before anything changes. If that fails, nothing has.
-        memory.insert(id.into(), Change { was: was.clone(), ours: want.clone() });
-        let old = self.memory()?;
+        if first == was {
+            first.clear();
+        }
+        // Written down before anything changes. If that fails, nothing has. Should Ace Rig end
+        // halfway, some places hold the new colour and some still what they held before.
+        let also = if still_ours { before.clone() } else { Vec::new() };
+        memory.insert(id.into(), Change { was: was.clone(), ours: want.clone(), also, first: first.clone() });
         write_saved(&self.file, &memory)?;
-        let done = self.put(&want);
-        if let Err(e) = done {
-            let _ = self.put(&before);
-            let _ = write_saved(&self.file, &old);
+        if let Err(e) = self.put(&want) {
+            let _ = self.put_all(&before);
+            // The new note stays for as long as anything of it is left to put back.
+            if self.now(&all) == before {
+                let _ = write_saved(&self.file, &old);
+            }
             self.live.announce();
             return Err(e);
         }
         // Windows may round a colour. What it says now is what "ours" looks like.
         let ours = self.now(&was);
-        memory.insert(id.into(), Change { was, ours });
+        memory.insert(id.into(), Change { was: was.clone(), ours: ours.clone(), also: Vec::new(), first: first.clone() });
         write_saved(&self.file, &memory)?;
         self.live.announce();
+        // Told of the colour, Windows may write some of the places again in its own way.
+        let after = self.now(&was);
+        if after != ours && after.iter().zip(&ours).all(|(a, o)| a == o || !a.tells()) {
+            let also = after.into_iter().filter(Place::is_known).collect();
+            memory.insert(id.into(), Change { was, ours, also, first });
+            write_saved(&self.file, &memory)?;
+        }
         Ok(())
     }
 
     fn undo(&self, id: &str) -> Result<(), String> {
         let mut memory = self.memory()?;
-        let Some(c) = memory.get(id).cloned() else { return Ok(()) };
-        if self.now(&c.ours) == c.ours {
-            self.put(&c.was)?;
+        let Some(c) = memory.get(id) else { return Ok(()) };
+        let back = c.to_put_back(&self.now(&c.was));
+        let done = self.put_all(&back);
+        // Before Windows is told, which may make it write some of them again.
+        let all_back = self.now(&c.was) == c.was;
+        if !back.is_empty() {
             self.live.announce();
         }
-        memory.remove(id);
-        write_saved(&self.file, &memory)
+        done?;
+        // While there is something older to go back to, the note stays.
+        if all_back && c.first.is_empty() {
+            memory.remove(id);
+            write_saved(&self.file, &memory)?;
+        }
+        Ok(())
     }
 
+    /// Back to what was there before Ace Rig, whatever is there now.
+    fn undo_all(&self, id: &str) -> Result<(), String> {
+        let mut memory = self.memory()?;
+        let Some(c) = memory.get(id) else { return Ok(()) };
+        let first = c.before_us();
+        let done = self.put_all(first);
+        let all_back = self.now(first) == first;
+        self.live.announce();
+        done?;
+        if all_back {
+            memory.remove(id);
+            write_saved(&self.file, &memory)?;
+        }
+        Ok(())
+    }
+
+    /// The colours from before Ace Rig that undo does not go back to, by id: "auto", a colour, or
+    /// null for none.
+    fn older(&self) -> Result<BTreeMap<String, Value>, String> {
+        let is_older = |c: &Change| {
+            let first = c.before_us();
+            // Undo does the same as long as there is only one to go back to.
+            self.now(first) != first && (!c.first.is_empty() || c.to_put_back(&self.now(&c.was)).is_empty())
+        };
+        let colour = |c: &Change| {
+            let first = c.before_us();
+            if first.iter().any(Place::is_auto) {
+                return json!("auto");
+            }
+            let rgb = first.iter().find_map(|p| match p {
+                Place::Value { name, data: Some(Data::Num(n)), .. } if name == "AccentColor" => Some(from_bgr(*n)),
+                Place::Desktop(c) => Some(*c),
+                Place::System(which, c) if *which != HIGHLIGHT_TEXT => Some(*c),
+                _ => None,
+            });
+            rgb.map_or(Value::Null, |c| json!(Colour::rgb(c).write()))
+        };
+        Ok(self.memory()?.into_iter().filter(|(_, c)| is_older(c)).map(|(id, c)| (id, colour(&c))).collect())
+    }
     /// Those that can be put back: changed here, and not changed by anyone since.
     fn changed(&self) -> Result<Vec<String>, String> {
-        Ok(self.memory()?.into_iter().filter(|(_, c)| self.now(&c.ours) == c.ours && c.was != c.ours).map(|(id, _)| id).collect())
+        Ok(self.memory()?.into_iter().filter(|(_, c)| !c.to_put_back(&self.now(&c.was)).is_empty()).map(|(id, _)| id).collect())
     }
 
     fn board(&self) -> Vec<Control> {
@@ -310,6 +458,7 @@ impl Colours<'_> {
 pub struct WindowsColours {
     controls: Vec<Control>,
     changed: Vec<String>,
+    older: BTreeMap<String, Value>,
     cannot: [&'static str; 5],
 }
 
@@ -339,25 +488,29 @@ fn keep(path: &Path, f: impl FnOnce(&mut Kept) -> Result<(), String>) -> Result<
 }
 
 #[tauri::command]
-pub async fn colours_kept() -> Result<Kept, String> {
+pub async fn colours_kept(window: tauri::WebviewWindow) -> Result<Kept, String> {
+    crate::only_main(&window)?;
     later(|| read_saved(&file())).await
 }
 
 /// The whole list of saved colours, in order.
 #[tauri::command]
-pub async fn colours_save(saved: Vec<Value>) -> Result<Kept, String> {
+pub async fn colours_save(window: tauri::WebviewWindow, saved: Vec<Value>) -> Result<Kept, String> {
+    crate::only_main(&window)?;
     later(move || keep(&file(), |k| k.save(&saved))).await
 }
 
 /// A colour was chosen, so it goes to the front of the recent ones.
 #[tauri::command]
-pub async fn colours_used(value: Value) -> Result<Kept, String> {
+pub async fn colours_used(window: tauri::WebviewWindow, value: Value) -> Result<Kept, String> {
+    crate::only_main(&window)?;
     later(move || keep(&file(), |k| k.used(&value))).await
 }
 
 /// Lets the user point at a colour on the screen. None when they changed their mind.
 #[tauri::command]
-pub async fn colour_pick() -> Result<Option<String>, String> {
+pub async fn colour_pick(window: tauri::WebviewWindow) -> Result<Option<String>, String> {
+    crate::only_main(&window)?;
     let c = tauri::async_runtime::spawn_blocking(crate::eyedropper::pick).await.map_err(|e| e.to_string())??;
     Ok(c.map(|c| Colour::rgb(c).write()))
 }
@@ -403,22 +556,32 @@ fn with<T>(_f: impl FnOnce(&Colours) -> Result<T, String>) -> Result<T, String> 
 }
 
 fn show(c: &Colours) -> Result<WindowsColours, String> {
-    Ok(WindowsColours { controls: c.board(), changed: c.changed()?, cannot: CANNOT })
+    Ok(WindowsColours { controls: c.board(), changed: c.changed()?, older: c.older()?, cannot: CANNOT })
 }
 
 #[tauri::command]
-pub async fn colours_windows() -> Result<WindowsColours, String> {
+pub async fn colours_windows(window: tauri::WebviewWindow) -> Result<WindowsColours, String> {
+    crate::only_main(&window)?;
     later(|| with(show)).await
 }
 
 #[tauri::command]
-pub async fn colours_windows_set(id: String, value: String) -> Result<WindowsColours, String> {
+pub async fn colours_windows_set(window: tauri::WebviewWindow, id: String, value: String) -> Result<WindowsColours, String> {
+    crate::only_main(&window)?;
     later(move || with(|c| c.set(&id, &value).and_then(|_| show(c)))).await
 }
 
 #[tauri::command]
-pub async fn colours_windows_undo(id: String) -> Result<WindowsColours, String> {
+pub async fn colours_windows_undo(window: tauri::WebviewWindow, id: String) -> Result<WindowsColours, String> {
+    crate::only_main(&window)?;
     later(move || with(|c| c.undo(&id).and_then(|_| show(c)))).await
+}
+
+/// Back to the colour from before Ace Rig.
+#[tauri::command]
+pub async fn colours_windows_undo_all(window: tauri::WebviewWindow, id: String) -> Result<WindowsColours, String> {
+    crate::only_main(&window)?;
+    later(move || with(|c| c.undo_all(&id).and_then(|_| show(c)))).await
 }
 
 #[cfg(windows)]
@@ -478,20 +641,22 @@ mod tests {
     use crate::reg::fake::Fake;
     use std::cell::{Cell, RefCell};
 
-    struct Pretend {
+    struct Pretend<'a> {
+        /// What Windows does once it is told of a colour.
+        then: Option<&'a dyn Fn()>,
         desktop: Cell<[u8; 3]>,
         system: RefCell<BTreeMap<i32, [u8; 3]>>,
         refuse: bool,
         told: Cell<u32>,
     }
 
-    impl Pretend {
-        fn new() -> Pretend {
-            Pretend { desktop: Cell::new([1, 2, 3]), system: RefCell::new([(HIGHLIGHT, [0, 120, 212]), (HIGHLIGHT_TEXT, [255; 3]), (HOT, [0, 102, 204])].into()), refuse: false, told: Cell::new(0) }
+    impl Pretend<'_> {
+        fn new() -> Self {
+            Pretend { then: None, desktop: Cell::new([1, 2, 3]), system: RefCell::new([(HIGHLIGHT, [0, 120, 212]), (HIGHLIGHT_TEXT, [255; 3]), (HOT, [0, 102, 204])].into()), refuse: false, told: Cell::new(0) }
         }
     }
 
-    impl Live for Pretend {
+    impl Live for Pretend<'_> {
         fn desktop(&self) -> Option<[u8; 3]> {
             Some(self.desktop.get())
         }
@@ -511,6 +676,32 @@ mod tests {
         }
         fn announce(&self) {
             self.told.set(self.told.get() + 1);
+            if let Some(then) = self.then {
+                then();
+            }
+        }
+    }
+
+    /// The registry of an Ace Rig that ends after so many writes.
+    struct Dies<'a>(&'a Fake, Cell<usize>);
+
+    impl Reg for Dies<'_> {
+        fn get(&self, root: Root, key: &str, name: &str) -> Option<Data> {
+            self.0.get(root, key, name)
+        }
+        fn values(&self, root: Root, key: &str) -> Vec<(String, Data)> {
+            self.0.values(root, key)
+        }
+        fn set(&self, key: &str, name: &str, data: &Data) -> Result<(), String> {
+            assert!(self.1.get() > 0, "the end, as meant");
+            self.1.set(self.1.get() - 1);
+            self.0.set(key, name, data)
+        }
+        fn remove(&self, key: &str, name: &str) -> Result<(), String> {
+            self.0.remove(key, name)
+        }
+        fn remove_empty_key(&self, key: &str) -> Result<(), String> {
+            self.0.remove_empty_key(key)
         }
     }
 
@@ -596,8 +787,153 @@ mod tests {
         c.set("desktop", "#ffffff").unwrap();
         live.desktop.set([8, 8, 8]);
         c.set("desktop", "#000000").unwrap();
+        c.set("desktop", "#010101").unwrap();
+        assert_eq!(c.older().unwrap(), BTreeMap::from([("desktop".to_string(), json!("#010203"))]));
         c.undo("desktop").unwrap();
-        assert_eq!(live.desktop.get(), [8, 8, 8]);
+        assert_eq!(live.desktop.get(), [8, 8, 8], "what they chose last");
+        assert!(c.changed().unwrap().is_empty() && c.older().unwrap().contains_key("desktop"));
+        c.undo_all("desktop").unwrap();
+        assert_eq!(live.desktop.get(), [1, 2, 3], "what was there first is never forgotten");
+        assert!(c.older().unwrap().is_empty() && c.memory().unwrap().is_empty());
+        // An accent chosen in Windows Settings: all of it stays, and so does the note.
+        c.set("accent", "#ff4fd8").unwrap();
+        assert!(c.older().unwrap().is_empty(), "undo does the same");
+        reg.put(Root::User, DWM, "AccentColor", Data::Num(7));
+        let theirs = reg.all();
+        assert!(c.changed().unwrap().is_empty());
+        c.undo("accent").unwrap();
+        assert_eq!(reg.all(), theirs);
+        assert_eq!(c.older().unwrap(), BTreeMap::from([("accent".to_string(), json!("auto"))]));
+        c.set("accent", "#102030").unwrap();
+        c.set("accent", "#405060").unwrap();
+        assert_eq!(c.changed().unwrap(), ["accent"]);
+        c.undo("accent").unwrap();
+        assert_eq!(reg.all(), theirs, "what they had just before");
+        // Again, over another choice: the first stays the first.
+        c.set("accent", "#102030").unwrap();
+        reg.put(Root::User, DWM, "AccentColor", Data::Num(8));
+        c.set("accent", "#405060").unwrap();
+        c.undo("accent").unwrap();
+        assert_eq!(reg.num(Root::User, DWM, "AccentColor"), Some(8));
+        c.undo_all("accent").unwrap();
+        assert_eq!(reg.all(), registry().all());
+        assert!(c.older().unwrap().is_empty() && c.changed().unwrap().is_empty());
+    }
+
+    #[test]
+    fn nothing_is_lost_when_windows_writes_the_accent_itself() {
+        let folder = Folder::new("itself");
+        let (reg, live) = (registry(), Pretend::new());
+        let c = Colours { reg: &reg, live: &live, file: folder.file() };
+        c.set("accent", "#ff4fd8").unwrap();
+        reg.put(Root::User, DWM, "AccentColor", Data::Num(0xffd8_4ffe));
+        assert!(c.changed().unwrap().is_empty());
+        assert_eq!(c.older().unwrap(), BTreeMap::from([("accent".to_string(), json!("auto"))]), "at once");
+        let rewritten = reg.all();
+        c.set("accent", "#102030").unwrap();
+        c.undo("accent").unwrap();
+        assert_eq!(reg.all(), rewritten);
+        c.set("accent", "#102030").unwrap();
+        c.undo_all("accent").unwrap();
+        assert_eq!(reg.all(), registry().all());
+    }
+
+    #[test]
+    fn a_note_from_before_there_was_a_second_choice_is_read() {
+        let old: Change = serde_json::from_value(json!({ "was": [{ "Desktop": [1, 2, 3] }], "ours": [{ "Desktop": [4, 5, 6] }] })).unwrap();
+        assert_eq!((old.before_us(), old.also.len()), (&[Place::Desktop([1, 2, 3])][..], 0));
+    }
+
+    #[test]
+    fn an_end_halfway_over_their_choice_loses_neither() {
+        for writes in 0..7 {
+            let folder = Folder::new("theirs");
+            let (reg, live) = (registry(), Pretend::new());
+            let c = Colours { reg: &reg, live: &live, file: folder.file() };
+            c.set("accent", "#102030").unwrap();
+            reg.put(Root::User, DWM, "AccentColor", Data::Num(9));
+            let theirs = reg.all();
+            let dies = Dies(&reg, Cell::new(writes));
+            let dying = Colours { reg: &dies, live: &live, file: folder.file() };
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dying.set("accent", "#ff4fd8"))).is_err());
+            c.undo("accent").unwrap();
+            assert_eq!(reg.all(), theirs, "{writes} written");
+            c.undo_all("accent").unwrap();
+            assert_eq!(reg.all(), registry().all(), "{writes} written");
+        }
+    }
+
+    #[test]
+    fn windows_may_write_a_place_again_in_its_own_way() {
+        let folder = Folder::new("rewrites");
+        let reg = registry();
+        let own_way = || reg.put(Root::User, DWM, "ColorizationColor", Data::Num(0xc4ff_ffff));
+        // While it is told: that is known to come from here, so all of it goes back.
+        let live = Pretend { then: Some(&own_way), ..Pretend::new() };
+        let c = Colours { reg: &reg, live: &live, file: folder.file() };
+        c.set("accent", "#ff4fd8").unwrap();
+        assert_eq!(reg.num(Root::User, DWM, "ColorizationColor"), Some(0xc4ff_ffff));
+        let quiet = Pretend::new();
+        let c = Colours { reg: &reg, live: &quiet, file: folder.file() };
+        assert_eq!(c.changed().unwrap(), ["accent"]);
+        c.undo("accent").unwrap();
+        assert_eq!(reg.all(), registry().all());
+        // Later: that one place is left alone, the rest goes back and nothing is forgotten.
+        c.set("accent", "#ff4fd8").unwrap();
+        own_way();
+        assert_eq!(c.changed().unwrap(), ["accent"]);
+        c.undo("accent").unwrap();
+        assert_eq!(reg.num(Root::User, DWM, "ColorizationColor"), Some(0xc4ff_ffff));
+        assert_eq!((reg.num(Root::User, DWM, "AccentColor"), c.read("accent")), (Some(0xffd4_7800), json!("auto")));
+        assert!(c.changed().unwrap().is_empty());
+        c.set("accent", "#102030").unwrap();
+        c.undo("accent").unwrap();
+        assert_eq!(reg.all(), registry().all());
+    }
+
+    #[test]
+    fn from_the_wallpaper_and_back_to_the_old_shades() {
+        let folder = Folder::new("wallpaper");
+        let (reg, live) = (registry(), Pretend::new());
+        reg.put(Root::User, AUTO.0, AUTO.1, Data::Num(0));
+        let before = reg.all();
+        let c = Colours { reg: &reg, live: &live, file: folder.file() };
+        c.set("accent", "auto").unwrap();
+        // Windows chooses, a while later, and again with the next wallpaper.
+        for n in [5, 6] {
+            reg.put(Root::User, DWM, "AccentColor", Data::Num(n));
+            reg.put(Root::User, ACCENT, "AccentPalette", Data::Bytes(vec![n as u8; 32]));
+            reg.put(Root::User, ACCENT, "StartColorMenu", Data::Num(n));
+            assert_eq!(c.changed().unwrap(), ["accent"]);
+        }
+        c.undo("accent").unwrap();
+        assert_eq!(reg.all(), before);
+        assert!(c.changed().unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_end_halfway_through_can_be_undone() {
+        for first in [None, Some("#102030"), Some("auto")] {
+            for writes in 0..7 {
+                let folder = Folder::new("halfway");
+                let (reg, live) = (registry(), Pretend::new());
+                let c = Colours { reg: &reg, live: &live, file: folder.file() };
+                if let Some(v) = first {
+                    c.set("accent", v).unwrap();
+                }
+                if first == Some("auto") {
+                    reg.put(Root::User, DWM, "AccentColor", Data::Num(5));
+                }
+                let dies = Dies(&reg, Cell::new(writes));
+                let dying = Colours { reg: &dies, live: &live, file: folder.file() };
+                assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dying.set("accent", "#ff4fd8"))).is_err());
+                let anything = reg.all() != registry().all();
+                assert_eq!(!c.changed().unwrap().is_empty(), anything, "{first:?}, {writes} written");
+                c.undo("accent").unwrap();
+                assert_eq!(reg.all(), registry().all(), "{first:?}, {writes} written");
+                assert!(c.changed().unwrap().is_empty());
+            }
+        }
     }
 
     #[test]

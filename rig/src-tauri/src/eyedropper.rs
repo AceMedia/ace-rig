@@ -77,13 +77,14 @@ pub fn pick() -> Result<Option<Rgb>, String> {
 #[cfg(windows)]
 pub use os::pick;
 #[cfg(all(test, windows))]
-pub use os::pick_after;
+pub use os::{over, pick_after, LONGEST};
 
 #[cfg(windows)]
 mod os {
     use super::*;
     use std::cell::RefCell;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
     use windows_sys::Win32::Graphics::Dwm::DwmFlush;
     use windows_sys::Win32::Graphics::Gdi::*;
@@ -93,6 +94,12 @@ mod os {
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
     static OPEN: AtomicBool = AtomicBool::new(false);
+    /// Nobody takes this long. It covers the whole screen, so it must not stay by mistake.
+    pub const LONGEST: Duration = Duration::from_secs(60);
+    /// Opening is said in the notes when it takes longer than this, step by step.
+    const SLOW: Duration = Duration::from_millis(500);
+    /// Shows the windows, once messages are being answered.
+    const WM_OPEN: u32 = WM_APP + 1;
 
     /// A square of the screen, so many pixels across, with this point in the middle.
     pub type Screen = fn((i32, i32), i32) -> Result<Vec<Rgb>, String>;
@@ -103,11 +110,21 @@ mod os {
         glass: HWND,
         /// Our windows are left out of what is read, so the colours are exact.
         unseen: bool,
+        /// Not on a desktop that is not shown, where nothing can be in front.
+        real: bool,
+        /// Up, and in front if it can be.
+        open: bool,
+        until: Instant,
         /// Some(Ok(None)): the user changed their mind.
         done: Option<Result<Option<Rgb>, String>>,
     }
 
     thread_local!(static NOW: RefCell<Option<Picking>> = const { RefCell::new(None) });
+
+    #[link(name = "imm32")]
+    extern "system" {
+        fn ImmDisableIME(thread: u32) -> i32;
+    }
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(Some(0)).collect()
@@ -166,6 +183,66 @@ mod os {
         end(read(at, 1).map(|c| c.first().copied()));
     }
 
+    /// Whether to go away: the time is up, or another window is in front and has the keyboard.
+    pub fn over(open: bool, in_front: bool, now: Instant, until: Instant) -> bool {
+        now >= until || (open && !in_front)
+    }
+
+    /// Brings the windows up. Coming to the front can take seconds, so until that is done the
+    /// cover is quite clear and presses go through it to what is there.
+    fn show(cover: HWND) {
+        let Some((glass, real)) = NOW.with_borrow(|n| n.as_ref().filter(|n| n.done.is_none()).map(|n| (n.glass, n.real))) else { return };
+        let (mut last, mut steps) = (Instant::now(), Vec::new());
+        let mut step = |what: &'static str| {
+            steps.push((what, last.elapsed()));
+            last = Instant::now();
+        };
+        unsafe {
+            follow();
+            step("draw");
+            if NOW.with_borrow(|n| n.as_ref().is_none_or(|n| n.done.is_some())) {
+                // The screen could not be read.
+                return;
+            }
+            ShowWindow(cover, SW_SHOWNOACTIVATE);
+            step("show");
+            let front = SetForegroundWindow(cover) != 0 || !real;
+            step("come to the front");
+            SetFocus(cover);
+            step("take the keyboard");
+            if !front {
+                // Without the keyboard there would be no Escape.
+                return end(Err("Windows did not let Ace Rig come to the front. Try again.".into()));
+            }
+            // All but clear: a window that is quite clear lets the press through.
+            SetLayeredWindowAttributes(cover, 0, 1, LWA_ALPHA);
+            step("cover");
+            follow();
+            ShowWindow(glass, SW_SHOWNOACTIVATE);
+            step("magnifier");
+        }
+        NOW.with_borrow_mut(|n| n.iter_mut().for_each(|n| n.open = true));
+        if steps.iter().map(|s| s.1).sum::<Duration>() > SLOW {
+            let steps: Vec<String> = steps.iter().map(|(what, t)| format!("{what} {} ms", t.as_millis())).collect();
+            let line = format!("the eyedropper was slow to open: {}", steps.join(", "));
+            #[cfg(test)]
+            println!("{line}");
+            #[cfg(not(test))]
+            crate::windows_tools::note(&line);
+        }
+    }
+
+    fn tick(cover: HWND) {
+        let Some((real, open, until)) = NOW.with_borrow(|n| n.as_ref().map(|n| (n.real, n.open, n.until))) else { return };
+        let in_front = !real || unsafe { GetForegroundWindow() } == cover;
+        if over(open, in_front, Instant::now(), until) {
+            end(Ok(None));
+        } else if open {
+            // The screen may change under a pointer that is still.
+            follow();
+        }
+    }
+
     /// Moves the magnifier to the pointer and draws what is there now.
     fn follow() {
         let Some((glass, read)) = NOW.with_borrow(|n| n.as_ref().map(|n| (n.glass, n.screen))) else { return };
@@ -209,7 +286,9 @@ mod os {
             WM_LBUTTONUP => take(),
             WM_RBUTTONUP | WM_CLOSE => end(Ok(None)),
             WM_ACTIVATE if a & 0xffff == WA_INACTIVE as usize => end(Ok(None)),
-            WM_TIMER | WM_MOUSEMOVE => follow(),
+            WM_OPEN => show(w),
+            WM_TIMER => tick(w),
+            WM_MOUSEMOVE => follow(),
             WM_KEYDOWN => {
                 let step = if GetKeyState(VK_SHIFT as i32) < 0 { 10 } else { 1 };
                 let by = |x: i32, y: i32| {
@@ -233,10 +312,13 @@ mod os {
     }
 
     /// `pretend` stands in for the screen in tests. Out of sight there is no keyboard either.
-    fn run(pretend: Option<Screen>) -> Result<Option<Rgb>, String> {
+    fn run(pretend: Option<Screen>, longest: Duration) -> Result<Option<Rgb>, String> {
         let failed = |what: &str| format!("Windows did not make the {what}: {}", std::io::Error::last_os_error());
         unsafe {
             SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            // No text is typed here. Setting up text input can hold the first window that gets the
+            // keyboard for two seconds. Only this thread, and only before it has a window.
+            ImmDisableIME(0);
             let here = GetModuleHandleW(std::ptr::null());
             let (name, plain) = (wide("AceRigEyedropper"), wide("AceRigMagnifier"));
             let mut c: WNDCLASSW = std::mem::zeroed();
@@ -264,44 +346,38 @@ mod os {
             }
             // Stops the taskbar taking the cover for a full-screen app and stepping aside.
             SetPropW(over, wide("NonRudeHWND").as_ptr(), 1 as _);
-            // All but clear: a window that is quite clear would let the press through.
-            SetLayeredWindowAttributes(over, 0, 1, LWA_ALPHA);
+            // Quite clear until it can answer: see `show`.
+            SetLayeredWindowAttributes(over, 0, 0, LWA_ALPHA);
             let unseen = SetWindowDisplayAffinity(over, WDA_EXCLUDEFROMCAPTURE) != 0 && SetWindowDisplayAffinity(glass, WDA_EXCLUDEFROMCAPTURE) != 0;
-            NOW.set(Some(Picking { screen: pretend.unwrap_or(read), cover: over, glass, unseen, done: None }));
-            ShowWindow(over, SW_SHOW);
-            let front = SetForegroundWindow(over) != 0 || pretend.is_some();
-            SetFocus(over);
-            follow();
-            ShowWindow(glass, SW_SHOWNOACTIVATE);
-            // The screen may change under a pointer that is still.
-            SetTimer(over, 1, 50, None);
+            NOW.set(Some(Picking { screen: pretend.unwrap_or(read), cover: over, glass, unseen, real: pretend.is_none(), open: false, until: Instant::now() + longest, done: None }));
+            // Shown from the loop, so that messages are answered from the first moment.
+            let ready = SetTimer(over, 1, 50, None) != 0 && PostMessageW(over, WM_OPEN, 0, 0) != 0;
             let mut msg: MSG = std::mem::zeroed();
-            if front {
+            if ready {
                 while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
                     DispatchMessageW(&msg);
                 }
             }
-            let answer = NOW.take().and_then(|n| n.done).unwrap_or(Ok(None));
+            let answer = NOW.take().and_then(|n| n.done);
             DestroyWindow(over);
-            // Without the keyboard there would be no Escape.
-            if front { answer } else { Err("Windows did not let Ace Rig come to the front. Try again.".into()) }
+            if ready { answer.unwrap_or(Ok(None)) } else { Err(failed("eyedropper")) }
         }
     }
 
     /// Waits until the user has picked a colour or changed their mind.
     pub fn pick() -> Result<Option<Rgb>, String> {
-        pick_after(|| {}, None)
+        pick_after(|| {}, None, LONGEST)
     }
 
     /// `first` runs on the thread of the windows, before they are made.
-    pub fn pick_after(first: fn(), pretend: Option<Screen>) -> Result<Option<Rgb>, String> {
+    pub fn pick_after(first: fn(), pretend: Option<Screen>, longest: Duration) -> Result<Option<Rgb>, String> {
         if OPEN.swap(true, Ordering::SeqCst) {
             return Err("The eyedropper is already open.".into());
         }
         // A thread of its own: its windows and their messages end with it.
         let done = std::thread::spawn(move || {
             first();
-            run(pretend)
+            run(pretend, longest)
         })
         .join().unwrap_or_else(|_| Err("The eyedropper stopped unexpectedly.".into()));
         OPEN.store(false, Ordering::SeqCst);
