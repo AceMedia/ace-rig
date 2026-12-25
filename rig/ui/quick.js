@@ -37,8 +37,8 @@ function pickMode(m, v) {
   if (next?.wsl === 'pause' && canPause() && snap?.wsl_running && !quick.paused?.on) ask('mode', { mode: next, back: 'mode-' + v, go }); else go();
 }
 
-// A row of keys to choose one from, under a small label.
-function chooser(id, label, opts, value, pick, disabled) {
+// A row of keys to choose one from, beside its label. `short` is the label where there is little room.
+function chooser(id, label, opts, value, pick, disabled, short = label) {
   const group = cassette(opts.map(([v, t, title]) => {
     const b = key(t, () => pick(v));
     b.dataset.k = `${id}-${v}`; b.disabled = !!disabled;
@@ -47,7 +47,7 @@ function chooser(id, label, opts, value, pick, disabled) {
     return b;
   }));
   group.setAttribute('aria-label', label);
-  return el('div', { class: 'bar-row' }, el('span', { class: 'pixel muted', 'aria-hidden': 'true' }, label), group);
+  return el('div', { class: 'bar-row slim-row' }, el('span', { 'aria-hidden': 'true', title: label }, short), group);
 }
 const small = (text, attrs = {}) => el('p', { class: 'muted bar-why', ...attrs }, text);
 const forLong = (secs) => (secs < 60 ? 'less than a minute' : secs < 7200 ? Math.round(secs / 60) + ' min' : Math.round(secs / 3600) + ' hours');
@@ -58,9 +58,9 @@ function powerPart(q) {
   plan.value = p.plans.find((x) => x.active)?.guid ?? '';
   plan.onchange = () => quickDo('Changing the power plan...', 'quick_power_plan', { guid: plan.value });
   return el('section', { class: 'quick-part' },
-    chooser('power', p.battery ? 'Power mode on battery' : 'Power mode', [['efficiency', 'Efficiency', 'Best power efficiency'], ['balanced', 'Balanced'], ['performance', 'Performance', 'Best performance']], p.mode_off ? null : p.mode, (v) => quickDo('Changing the power mode...', 'quick_power_mode', { mode: v }), !!p.mode_off || !!quickWait),
+    chooser('power', p.battery ? 'Power mode on battery' : 'Power mode', [['efficiency', 'Efficiency', 'Best power efficiency'], ['balanced', 'Balanced'], ['performance', 'Performance', 'Best performance']], p.mode_off ? null : p.mode, (v) => quickDo('Changing the power mode...', 'quick_power_mode', { mode: v }), !!p.mode_off || !!quickWait, p.battery ? 'On battery' : 'Power mode'),
     p.mode_off ? small(p.mode_off) : held ? small(`Windows is working with ${held} for now, for example to save the battery.`) : null,
-    p.plans.length ? el('label', { class: 'mode-line' }, el('span', {}, 'Power plan'), plan) : null,
+    p.plans.length ? el('label', { class: 'mode-line slim-row' }, el('span', {}, 'Power plan'), plan) : null,
     p.plan_off && p.plan_off !== p.mode_off ? small(p.plan_off) : null);
 }
 
@@ -70,12 +70,13 @@ function modePart(q, wsl) {
   return el('section', { class: 'quick-part' },
     chooser('mode', 'Gaming mode', [['', 'Off'], ...m.modes.map((x) => [x.id, x.name, sentence(modeSays(x, wsl))])], m.active, (v) => pickMode(m, v), !!quickWait || m.busy),
     el('div', { class: 'mode-says' },
-      small(on ? sentence(modeSays(on, wsl)) + (m.by ? ` On while ${m.by} runs.` : '') + ' Off puts back what it changed.' : 'Off. Nothing is changed for games.', { role: 'status' }), edit),
-    m.notes.length ? el('ul', { class: 'bar-why mode-notes' }, m.notes.map((n) => el('li', {}, n))) : null,
-    open ? el('div', { class: 'mode-open' },
-      chooser('which', 'Change what a mode does', m.modes.map((x) => [x.id, x.name]), open.id, (v) => { editing = v; build(); }),
-      modeEditor(open, settings?.presets, wsl, (next) => quickDo('Saving...', 'quick_mode_edit', { mode: next }), agreeToPause),
-      el('div', { class: 'mode-says' }, small('Windows has no supported way for an app to silence notifications. It can do so by itself while you play.'),
+      small(open ? 'Changes are saved at once.' : on ? sentence(modeSays(on, wsl)) + (m.by ? ` On while ${m.by} runs.` : '') + ' Off puts it all back.' : 'Off. Nothing is changed for games.', { role: 'status' }), edit),
+    m.notes.length && !open ? el('ul', { class: 'bar-why mode-notes' }, m.notes.map((n) => el('li', {}, n))) : null,
+    // The question stands in for the settings it is about, so that both fit.
+    open && !asking ? el('div', { class: 'mode-open' },
+      chooser('which', 'Settings of', m.modes.map((x) => [x.id, x.name]), open.id, (v) => { editing = v; build(); }),
+      modeEditor(open, settings?.presets, wsl && (m.active === open.id ? true : 'later'), (next) => quickDo('Saving...', 'quick_mode_edit', { mode: next }), agreeToPause),
+      el('div', { class: 'mode-says' }, small('Windows itself silences notifications.'),
         el('button', { type: 'button', class: 'settings-link', 'data-k': 'dnd', onclick: () => invoke('open_settings', { id: 'focus' }).then(() => invoke('hide_popup')).catch((e) => toast(e, true)) }, 'Settings'))) : null);
 }
 
@@ -120,7 +121,7 @@ function linuxPart(s, q) {
   }
   const keys = cassette(s.wsl_running ? [paused ? does('resume', 'Resume') : canPause() ? does('pause', 'Pause') : null, does('restart', 'Restart'), does('stop', 'Stop')].filter(Boolean) : [does('start', 'Start')]);
   keys.setAttribute('aria-label', 'Linux (WSL)');
-  return el('section', { class: 'quick-part' }, el('div', { class: 'bar-row' }, el('span', { class: 'pixel muted', 'aria-hidden': 'true' }, 'Linux (WSL)'), keys), small(state, { role: 'status' }));
+  return el('section', { class: 'quick-part' }, el('div', { class: 'bar-row slim-row' }, el('span', { 'aria-hidden': 'true' }, 'Linux (WSL)'), keys), small(state, { role: 'status' }));
 }
 
 function actionPart(q) {
@@ -140,13 +141,23 @@ function actionPart(q) {
   if (q.muted == null) mute.title = 'Nothing here plays sound';
   const row = (...b) => { const c = cassette(b); c.setAttribute('aria-label', 'Quick actions'); return el('div', { class: 'bar-row' }, c); };
   const leave = (cmd) => () => invoke(cmd).then(() => invoke('hide_popup')).catch((e) => toast(e, true));
-  return el('section', { class: 'quick-part' }, el('span', { class: 'pixel muted', 'aria-hidden': 'true' }, 'Quick actions'),
+  return el('section', { class: 'quick-part' },
     row(flip('keep_awake', 'Keep awake'), flip('dark', 'Dark mode'), flip('taskbar_hide', 'Hide taskbar')),
-    row(mute, run('lock', 'Lock', leave('quick_lock')), run('taskmgr', 'Task Manager', leave('open_task_manager'))));
+    row(flip('transparency', 'Transparency'), mute, run('lock', 'Lock', leave('quick_lock'))));
 }
 
 const quickPanel = (s) => (quick
-  ? el('div', { class: 'ace-controls pop-limits pop-quick', role: 'tabpanel', 'aria-label': 'Quick' }, powerPart(quick), modePart(quick, hasWsl(s)), hasWsl(s) ? linuxPart(s, quick) : null, actionPart(quick))
+  ? el('div', { class: 'ace-controls pop-limits pop-quick', role: 'tabpanel', 'aria-label': 'Quick' }, powerPart(quick), modePart(quick, hasWsl(s)), hasWsl(s) && (asking || !editing) ? linuxPart(s, quick) : null, screensPart(), actionPart(quick), liveTiles(s))
   : el('div', { class: 'pop-quick', role: 'tabpanel' }, el('p', { class: 'muted' }, 'Reading Windows settings...')));
+// The room that is left shows how the PC is doing. It gives way to a question or a mode's settings.
+const tileMetrics = (s) => ['cpu', 'mem', 'gpu', 'net'].filter((k) => !METRICS[k].seen || METRICS[k].seen(s));
+const liveTiles = (s) => el('div', { class: 'live-room' }, el('div', { class: 'live-tiles', role: 'group', 'aria-label': 'This PC now' }, tileMetrics(s).map((k) => el('button', { type: 'button', class: 'live-tile', 'data-k': 'tile-' + k, title: 'Open This PC', onclick: () => showTab('pc') },
+  el('span', {}, METRICS[k].title), el('b', { id: 'tile-' + k }), el('canvas', { id: 'tile-chart-' + k, 'data-span': 'grow', 'aria-hidden': 'true' })))));
+function drawTiles(s) {
+  for (const k of tileMetrics(s)) {
+    const b = $('#tile-' + k);
+    if (b) { b.textContent = METRICS[k].big(s); drawChart($('#tile-chart-' + k), k); }
+  }
+}
 // What the drawing depends on. The minutes of a pause count, its seconds do not.
-const quickSig = () => JSON.stringify([quick && { ...quick, paused: quick.paused && { ...quick.paused, secs: Math.floor(quick.paused.secs / 60) } }, quickWait, asking, editing]);
+const quickSig = () => JSON.stringify([quick && { ...quick, paused: quick.paused && { ...quick.paused, secs: Math.floor(quick.paused.secs / 60) } }, quickWait, asking, editing]) + screensSig();

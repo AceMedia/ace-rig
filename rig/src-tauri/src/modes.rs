@@ -8,11 +8,11 @@
 //! The game watch may lower WSL's limits as well. Its change lies on top of ours: while it is
 //! there, a mode reads and changes what the watch will put back, not what is in force.
 
-use crate::{data_dir, game, pause, power, switches, AppState};
+use crate::{data_dir, game, monitors, pause, power, switches, AppState};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
 /// What one mode does. Anything left out is left alone.
@@ -26,6 +26,8 @@ pub struct Mode {
     pub game_mode: bool,
     pub keep_awake: bool,
     pub hold_wallpaper: bool,
+    /// Brightness of every screen that lets Windows set it, in percent. None leaves it alone.
+    pub brightness: Option<u32>,
     /// "profile" (the limits of `profile`, without a restart), "pause", or empty.
     pub wsl: String,
     pub profile: String,
@@ -57,6 +59,7 @@ fn clean_with(mut m: Mode, like: &Mode, can_pause: bool) -> Mode {
     if m.wsl != "profile" && !(m.wsl == "pause" && can_pause) {
         m.wsl.clear();
     }
+    m.brightness = m.brightness.map(|b| b.min(100));
     m
 }
 
@@ -65,6 +68,9 @@ pub struct Entry {
     pub item: String,
     pub before: String,
     pub set: String,
+    /// When it was noted. None for one from before a restart.
+    #[serde(skip)]
+    pub at: Option<Instant>,
 }
 
 /// What is in force, as it is saved.
@@ -101,6 +107,7 @@ pub fn item_name(item: &str) -> &str {
         "wallpaper" => "Live wallpaper",
         "wsl_limits" => "WSL limits",
         "wsl_pause" => "WSL pause",
+        _ if item.starts_with(monitors::ITEM) => "Screen brightness",
         _ => item,
     }
 }
@@ -201,7 +208,7 @@ fn begin(b: &dyn Bench, j: &mut Journal, id: &str, by: &str, steps: &[(String, S
             continue;
         }
         let before = old.as_ref().filter(|o| o.set == now).map_or(now.clone(), |o| o.before.clone());
-        j.entries.push(Entry { item: item.clone(), before: before.clone(), set: want.clone() });
+        j.entries.push(Entry { item: item.clone(), before: before.clone(), set: want.clone(), at: Some(Instant::now()) });
         if let Err(e) = b.save(j) {
             j.entries.pop();
             notes.push(format!("{name} was left alone: {e}"));
@@ -223,10 +230,27 @@ fn begin(b: &dyn Bench, j: &mut Journal, id: &str, by: &str, steps: &[(String, S
     Ok(notes)
 }
 
-/// The user has changed this by hand, so leaving the mode must not touch it.
-pub fn forget(b: &dyn Bench, j: &mut Journal, item: &str) {
+fn is_screen(item: &str) -> bool {
+    item.starts_with(monitors::ITEM)
+}
+
+/// The same on the way out, where time is short: a screen that does not answer must not keep the
+/// power mode and the rest from going back, so the screens come last.
+pub fn leave_in_a_hurry(b: &dyn Bench, j: &mut Journal) {
+    leave_but(b, j, &is_screen);
+    leave(b, j);
+}
+
+/// No mode is on, but a screen has not gone back to its brightness.
+fn owed(j: &Journal) -> Vec<String> {
+    if j.mode.is_empty() { j.entries.iter().filter_map(|e| e.item.strip_prefix(monitors::ITEM)).map(String::from).collect() } else { Vec::new() }
+}
+
+/// The user has changed this by hand, so leaving the mode must not touch it. A mode may have come
+/// in between, and what it noted after that stays.
+pub fn forget(b: &dyn Bench, j: &mut Journal, item: &str, at: Instant) {
     let n = j.entries.len();
-    j.entries.retain(|e| e.item != item);
+    j.entries.retain(|e| e.item != item || e.at.is_some_and(|t| t > at));
     if j.entries.len() != n {
         let _ = b.save(j);
     }
@@ -303,6 +327,7 @@ impl Bench for Pc<'_> {
             "wsl_limits" => crate::base_caps(&st).map(|c| Some(caps_text(c))),
             "wsl_pause" if running() == Some(false) => Ok(None),
             "wsl_pause" => Ok(Some(on_off(locked(&PAUSE).on()))),
+            _ if item.starts_with(monitors::ITEM) => monitors::mode_read(&item[monitors::ITEM.len()..]),
             _ => Err("unknown item".into()),
         }
     }
@@ -321,6 +346,7 @@ impl Bench for Pc<'_> {
             "wsl_limits" => crate::set_base_caps(&st, parse_caps(value).ok_or("unreadable limits")?),
             "wsl_pause" if value == "on" => pause_now(self.0),
             "wsl_pause" => resume_now(self.0),
+            _ if item.starts_with(monitors::ITEM) => monitors::mode_write(&item[monitors::ITEM.len()..], value),
             _ => Err("unknown item".into()),
         }
     }
@@ -366,6 +392,18 @@ fn plan_of(m: &Mode, power: &power::PowerState, wsl_running: bool, caps: Option<
     (steps, notes)
 }
 
+/// Adds the brightness of the screens that are here now. Asked last, as screens are slow.
+fn with_screens(m: &Mode, (mut steps, mut notes): (Vec<(String, String)>, Vec<String>)) -> (Vec<(String, String)>, Vec<String>) {
+    if let Some(b) = m.brightness {
+        let screens = monitors::mode_steps(b);
+        if screens.is_empty() {
+            notes.push("Screen brightness was left alone: none of the screens lets Windows set it.".into());
+        }
+        steps.extend(screens);
+    }
+    (steps, notes)
+}
+
 fn find(app: &AppHandle, id: &str) -> Option<Mode> {
     app.state::<AppState>().settings.lock().unwrap().modes.iter().find(|m| m.id == id).cloned()
 }
@@ -391,7 +429,7 @@ fn change(app: &AppHandle, id: &str, by: &str, edited: bool) -> Result<(), Strin
     let result = match mode {
         // Turned off or changed for another in the meantime.
         Some(_) if edited && j.mode != id => return Ok(()),
-        Some(m) if edited => redo(&pc, &mut j, &|| plan_of(&m, &power::state(), false, None)),
+        Some(m) if edited => redo(&pc, &mut j, &|| with_screens(&m, plan_of(&m, &power::state(), false, None))),
         None => Ok(leave(&pc, &mut j)),
         Some(m) => {
             // What it takes is worked out after the old mode is gone, as the PC is by then.
@@ -399,7 +437,7 @@ fn change(app: &AppHandle, id: &str, by: &str, edited: bool) -> Result<(), Strin
             let st = app.state::<AppState>();
             let running = crate::wsl_up(&st);
             let caps = if m.wsl == "profile" && running { crate::profile_caps(&st, &m.profile) } else { None };
-            let (steps, skipped) = plan_of(&m, &power::state(), running, caps);
+            let (steps, skipped) = with_screens(&m, plan_of(&m, &power::state(), running, caps));
             notes.extend(skipped);
             enter(&pc, &mut j, id, by, &steps).map(|n| {
                 notes.extend(n);
@@ -419,14 +457,69 @@ fn change(app: &AppHandle, id: &str, by: &str, edited: bool) -> Result<(), Strin
     }
     *locked(&NOTES) = told;
     let _ = app.emit("modes", ());
+    keep_trying(app);
     result.map(|_| ())
 }
 
-/// The user changed this from Ace Rig, outside the modes.
+static TRYING: AtomicBool = AtomicBool::new(false);
+const LOOK: Duration = Duration::from_secs(5);
+const TRY_AGAIN: Duration = Duration::from_secs(60);
+
+/// A screen that was off, unplugged or silent goes back to its brightness once it answers. Runs
+/// only while one is owed that: it tries when the screens change, and once a minute.
+fn keep_trying(app: &AppHandle) {
+    if owed(&locked(&JOURNAL)).is_empty() || TRYING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let mut tried = Instant::now();
+        loop {
+            std::thread::sleep(LOOK);
+            let ids = {
+                let j = locked(&JOURNAL);
+                let ids = owed(&j);
+                if ids.is_empty() || QUITTING.load(Ordering::SeqCst) {
+                    // While the notes are held, so that whoever adds one starts this again.
+                    TRYING.store(false, Ordering::SeqCst);
+                    return;
+                }
+                ids
+            };
+            if !monitors::changed() && tried.elapsed() < TRY_AGAIN {
+                continue;
+            }
+            // Without the notes, or a mode could not be chosen meanwhile.
+            monitors::wake(&ids);
+            tried = Instant::now();
+            let mut j = locked(&JOURNAL);
+            if owed(&j).is_empty() || QUITTING.load(Ordering::SeqCst) {
+                continue;
+            }
+            let notes = leave_but(&Pc(&app), &mut j, &|i| !is_screen(i));
+            let done = owed(&j).len() < ids.len();
+            drop(j);
+            if done {
+                log("a screen has its own brightness back");
+            }
+            let mut shown = locked(&NOTES);
+            shown.retain(|n| !n.starts_with(item_name(monitors::ITEM)));
+            shown.extend(notes);
+            drop(shown);
+            let _ = app.emit("modes", ());
+        }
+    });
+}
+
+/// The user changed this from Ace Rig just now, outside the modes.
 pub fn by_hand(app: &AppHandle, items: &[&str]) {
+    by_hand_at(app, items, Instant::now());
+}
+
+pub fn by_hand_at(app: &AppHandle, items: &[&str], at: Instant) {
     let mut j = locked(&JOURNAL);
     for i in items {
-        forget(&Pc(app), &mut j, i);
+        forget(&Pc(app), &mut j, i, at);
     }
 }
 
@@ -489,6 +582,7 @@ pub fn start(app: &AppHandle) {
         drop(j);
         *locked(&NOTES) = notes;
         let _ = app.emit("modes", ());
+        keep_trying(&app);
     });
 }
 
@@ -502,7 +596,7 @@ pub fn stop(app: &AppHandle) {
         let first = !QUITTING.swap(true, Ordering::SeqCst);
         let _ = resume_now(&app);
         if first {
-            leave(&Pc(&app), &mut locked(&JOURNAL));
+            leave_in_a_hurry(&Pc(&app), &mut locked(&JOURNAL));
         }
         let _ = send.send(());
     });
@@ -642,8 +736,8 @@ pub fn wsl_pause(app: &AppHandle, on: bool) -> Result<(), String> {
     }
     // Chosen by hand, so a mode that did the same no longer undoes it. The notes may be in use by
     // a mode that is changing, which is no reason to keep the answer waiting.
-    let app = app.clone();
-    std::thread::spawn(move || by_hand(&app, &["wsl_pause"]));
+    let (app, at) = (app.clone(), Instant::now());
+    std::thread::spawn(move || by_hand_at(&app, &["wsl_pause"], at));
     Ok(())
 }
 
@@ -804,7 +898,7 @@ mod tests {
         enter(&f, &mut j, "gaming", "", &steps(&GAMING)).unwrap();
         // One in Windows Settings, one from Ace Rig that ends up where the mode had it.
         f.set("mode@ac", "efficiency");
-        forget(&f, &mut j, "game_mode");
+        forget(&f, &mut j, "game_mode", Instant::now());
         let notes = leave(&f, &mut j);
         assert_eq!((f.get("mode@ac").as_str(), f.get("game_mode").as_str(), f.get("keep_awake").as_str()), ("efficiency", "on", "off"));
         assert_eq!(notes, ["Power mode: changed since, so it stays as it is."]);
@@ -930,6 +1024,71 @@ mod tests {
     }
 
     #[test]
+    fn each_screen_goes_back_to_its_own_brightness() {
+        let (f, mut j) = (Fake::new(), Journal::default());
+        f.set("screen:a", "100");
+        f.set("screen:b", "62");
+        enter(&f, &mut j, "quiet", "", &steps(&[("screen:a", "40"), ("screen:b", "52")])).unwrap();
+        // One is unplugged when the mode goes. It waits, and is put back when it is there again.
+        f.gone.borrow_mut().push("screen:b".into());
+        let notes = leave(&f, &mut j);
+        assert!(notes[0].starts_with("Screen brightness is not back yet"));
+        assert_eq!((f.get("screen:a").as_str(), j.entries.len()), ("100", 1));
+        f.gone.borrow_mut().clear();
+        leave(&f, &mut j);
+        assert_eq!((f.get("screen:b").as_str(), j.entries.len()), ("62", 0));
+        assert!(defaults().iter().all(|m| m.brightness.is_none()), "left alone unless chosen");
+        assert_eq!(clean(Mode { brightness: Some(400), ..Mode::default() }, &defaults()[0]).brightness, Some(100));
+    }
+
+    #[test]
+    fn a_change_by_hand_forgets_only_what_was_noted_before_it() {
+        let (f, mut j) = (Fake::new(), Journal::default());
+        f.set("screen:a", "70");
+        // The slider, then a mode right after it. The word of the slider comes last.
+        let slid = Instant::now();
+        std::thread::sleep(Duration::from_millis(2));
+        enter(&f, &mut j, "quiet", "", &steps(&[("screen:a", "20")])).unwrap();
+        forget(&f, &mut j, "screen:a", slid);
+        assert_eq!(j.entries.len(), 1);
+        leave(&f, &mut j);
+        assert_eq!(f.get("screen:a"), "70");
+        // Moved while the mode is on, or after a restart, it is the user's.
+        enter(&f, &mut j, "quiet", "", &steps(&[("screen:a", "20")])).unwrap();
+        forget(&f, &mut j, "screen:a", Instant::now());
+        assert!(j.entries.is_empty());
+        j.entries.push(Entry { item: "screen:a".into(), before: "70".into(), set: "20".into(), at: None });
+        forget(&f, &mut j, "screen:a", slid);
+        assert!(j.entries.is_empty());
+    }
+
+    #[test]
+    fn a_silent_screen_is_owed_its_brightness_and_nothing_else_waits_for_it() {
+        let (f, mut j) = (Fake::new(), Journal::default());
+        f.set("screen:a", "100");
+        let mut all = steps(&GAMING);
+        all.push(("screen:a".into(), "30".into()));
+        enter(&f, &mut j, "gaming", "", &all).unwrap();
+        assert!(owed(&j).is_empty(), "not while a mode is on");
+        // Ace Rig is stopped right when the screen's turn comes: the rest is back.
+        *f.dies_after.borrow_mut() = Some(GAMING.len() as u32);
+        leave_in_a_hurry(&f, &mut j);
+        assert_eq!((f.get("mode@ac").as_str(), f.get("game_mode").as_str(), f.get("screen:a").as_str()), ("balanced", "off", "30"));
+        *f.dies_after.borrow_mut() = None;
+        let mut j = f.disk.borrow().clone().unwrap();
+        j.entries.retain(|e| is_screen(&e.item));
+        assert_eq!((owed(&j), j.entries.len()), (vec!["a".to_string()], 1));
+        // It does not answer, then it does. What else is noted is not touched by that.
+        j.entries.push(Entry { item: "game_mode".into(), before: "on".into(), set: "off".into(), at: None });
+        f.gone.borrow_mut().push("screen:a".into());
+        leave_but(&f, &mut j, &|i| !is_screen(i));
+        assert_eq!((owed(&j).len(), j.entries.len()), (1, 2));
+        f.gone.borrow_mut().clear();
+        assert!(leave_but(&f, &mut j, &|i| !is_screen(i)).is_empty());
+        assert_eq!((f.get("screen:a").as_str(), f.get("game_mode").as_str(), owed(&j).len(), j.entries.len()), ("100", "off", 0, 1));
+    }
+
+    #[test]
     fn a_pause_is_only_kept_while_it_is_offered() {
         let like = &defaults()[0];
         let m = Mode { wsl: "pause".into(), ..like.clone() };
@@ -1009,7 +1168,7 @@ mod tests {
     #[test]
     fn the_note_file_comes_and_goes() {
         let path = std::env::temp_dir().join(format!("acerig-mode-{}", std::process::id())).join("mode.json");
-        let j = Journal { mode: "gaming".into(), by: String::new(), entries: vec![Entry { item: "plan".into(), before: "a".into(), set: "b".into() }] };
+        let j = Journal { mode: "gaming".into(), by: String::new(), entries: vec![Entry { item: "plan".into(), before: "a".into(), set: "b".into(), at: None }] };
         save_file(&path, &j).unwrap();
         assert_eq!(load_file(&path), j);
         save_file(&path, &Journal::default()).unwrap();

@@ -25,7 +25,7 @@ fn state(app: &AppHandle) -> Quick {
 }
 
 /// The wallpaper may play a video or a scene from elsewhere, and has no business here.
-fn from_our_controls(label: &str) -> Result<(), String> {
+pub(crate) fn from_our_controls(label: &str) -> Result<(), String> {
     if ["popup", "main"].contains(&label) {
         Ok(())
     } else {

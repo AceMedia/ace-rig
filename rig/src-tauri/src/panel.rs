@@ -111,8 +111,11 @@ const MARGIN: i32 = 8;
 /// The size a view of the panel would like, at 100% scaling.
 fn wanted(mode: &str) -> (i32, i32) {
     match mode {
-        "cpu" | "mem" | "game" => (340, 590),
-        _ => (380, 760),
+        "game" => (340, 400),
+        "cpu" | "mem" => (340, 440),
+        "taskbar" => (380, 350),
+        // What a 1080 high screen has room for at 150%, or nearly.
+        _ => (380, 680),
     }
 }
 
@@ -223,9 +226,9 @@ mod tests {
         let screen = (0, 0, 2560, 1440);
         let r = room((0, 0, 2560, 1392), screen, Some((Edge::Bottom, 48)));
         assert_eq!(r, (0, 0, 2560, 1392));
-        assert_eq!(size("menu", r, 1.0), (380, 760));
-        assert_eq!(size("menu", r, 1.5), (570, 1140));
-        assert_eq!(size("menu", (0, 0, 1366, 720), 1.0), (380, 704));
+        assert_eq!(size("menu", r, 1.0), (380, 680));
+        assert_eq!(size("menu", r, 1.5), (570, 1020));
+        assert_eq!(size("menu", (0, 0, 1366, 690), 1.0), (380, 674));
         // A toolbar docked elsewhere counts too.
         assert_eq!(room((0, 100, 2560, 1440), screen, Some((Edge::Left, 60))), (60, 100, 2560, 1440));
     }

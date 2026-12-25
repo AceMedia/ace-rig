@@ -1005,6 +1005,10 @@ impl Engine {
         if !self.config.has(tool) {
             return Err(format!("Turn on \"{}\" first.", tool_name(tool)));
         }
+        if tool == "screens" {
+            // About the screens, not the window in front.
+            return crate::monitors::step(action == "brighter");
+        }
         if !is_app(w) {
             return Err("There is no app window in front.".into());
         }
@@ -1204,10 +1208,10 @@ impl Engine {
             d.aim(1.0, now);
             d.step(now, fade, full);
             // Moved in one step, never hidden and shown again.
-            if d.over.put(after, whole) {
-                after = d.over.0;
-            } else {
-                self.again = after != NOTOPMOST && !alive(after);
+            match calm::set_down(|| d.over.put(after, whole), || after != NOTOPMOST && !alive(after)) {
+                calm::Set::There => after = d.over.0,
+                calm::Set::Later => self.again = true,
+                calm::Set::Refused => d.clear(),
             }
         }
     }

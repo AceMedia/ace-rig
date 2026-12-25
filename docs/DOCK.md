@@ -74,18 +74,19 @@ It is away only while the dock has something to click on a screen that is there.
 
 ### Ways back
 
-- **Ctrl+Alt+Shift+D** turns the dock off and shows the taskbar. It stays so until the dock is turned on again. It needs neither the taskbar nor a window, and is there only while the dock is on. If another program has the shortcut, the page says so.
+- **Ctrl+Alt+Shift+D** turns the dock off and shows the taskbar. It stays so until the dock is turned on again. It needs neither the taskbar nor a window, and is there only while the dock is on. Three others can be chosen on the page. If another program has it, the page and both questions say so, and a dock that starts in the background gives one notice.
+- **With the user's own hiding on**, "the taskbar is back" means here and below that it comes out when its edge is touched, as without a dock.
 - **The first time**, turning the dock on names the shortcut and asks. Then "Keep this dock?" counts 20 seconds; without a yes the dock goes. If Ace Rig ends before the answer, the dock is off at the next start. After one yes neither is asked again.
 - **A hang.** The keeper looks once a second. The drawing thread may be silent for 5 seconds and the worker for 15; two such looks in a row count, so waking from sleep does not. The taskbar comes back, and what the dock leaves on the screen is hidden and lets clicks through. No new dock starts while a thread of the old one still runs.
 - **Falls.** After a fall it is tried again two seconds later. The third turns it off. Ten good minutes clear the count.
-- **A crash of Ace Rig.** `dock-trying` in the data folder is written before a start and removed after 60 seconds, or when the dock is turned off. If it is there at the next start, the dock stays off and the page says why. Losing power within that minute looks the same.
+- **A crash of Ace Rig.** `dock-trying` in the data folder is written before a start and removed after 60 seconds, or when the dock is turned off. If it is there at the next start, the dock stays off and the page says why. Signing out, restarting or shutting Windows down removes it too. Losing power within that minute looks like a crash.
 - **A lost graphics device** is looked for once a second, and everything is drawn anew.
 
 Notifications that Ace Rig places keep clear of dock groups in view, as of the taskbar.
 
 If Ace Rig runs as administrator, apps are started through Explorer without those rights, or not at all.
 
-While tucked away it does not come out at a touch of its edge. It comes for Win+T and Win+B, for a visit to the tray, and with Start if the user wants that. Its size and look from inside Explorer are set aside, as with hiding. If this Explorer has already had a size from Ace Rig, the taskbar cannot be hidden until the next sign-in, and the page says so. The dock works all the same until then. It does not move out of the taskbar's way: on the same edge a group lies over the taskbar while it shows, and the rest of the taskbar can be used. With groups that always show, that part of the taskbar stays covered.
+While tucked away it does not come out at a touch of its edge. It comes for Win+T and Win+B, for a visit to the tray, and with Start if the user wants that. Its size and look from inside Explorer are set aside, as with hiding. The dock never loads the part inside Explorer; it only changes one that is at work, so a dock at sign-in does not disturb a busy Explorer. If this Explorer has already had a size from Ace Rig, the taskbar cannot be hidden until the next sign-in, and the page says so. The dock works all the same until then. It does not move out of the taskbar's way: on the same edge a group lies over the taskbar while it shows, and the rest of the taskbar can be used. With groups that always show, that part of the taskbar stays covered.
 
 **Room for windows.** An app bar is not used. Explorer would count its own tucked-away taskbar in and give it its strip back. The taskbar code already keeps the work area, so the dock's room is added there. What is taken is written to `dock-room.json` first, so the guard can give it back after a crash.
 
@@ -152,7 +153,7 @@ One failure is unexplained: `quitting_midway_leaves_a_taskbar_in_its_place` fail
 
 ### Shortest live check
 
-Only with the owner's yes, as it is his desktop. Save open work first.
+Only with the owner's yes, as it is his desktop. Save open work first. With his own hiding on, "the taskbar is back" means that it comes out when its edge is touched. Start with the page: if it says that another program has the shortcut, choose another there and use that one below.
 
 1. Turn the dock on. The question must name Ctrl+Alt+Shift+D. Press "Turn it on", then leave "Keep this dock?" alone: after 20 seconds the dock is gone and the taskbar is back.
 2. Turn it on again and, before answering, press Ctrl+Alt+Shift+D. The taskbar is back at once and the page says why.
@@ -160,10 +161,11 @@ Only with the owner's yes, as it is his desktop. Save open work first.
 4. Press Win, Win+1, Win+T, Alt+Tab, Win+A and Win+N. Right-click a tray icon. Start a full-screen video.
 5. Remove all pieces of every group: the taskbar comes back. Choose the layout again: it goes.
 6. Click into another app and press Ctrl+Alt+Shift+D there. Then turn the dock on once more; no question comes this time.
-7. After more than a minute, end Ace Rig in Task Manager. The taskbar has to be back within a few seconds.
-8. Start Ace Rig: the dock comes. End it within a minute and start it again: the dock is off and the page says why.
+7. After more than a minute, end Ace Rig in Task Manager with End task, not End process tree, which would end the guard too. The taskbar has to be back within a few seconds.
+8. Start Ace Rig: the dock comes. End it within a minute, again with End task, and start it again: the dock is off and the page says why.
+9. Only if a restart suits him: with the dock on, restart Windows within a minute of its start. The dock has to be there after signing in.
 
-If anything goes wrong: Ctrl+Alt+Shift+D, then end Ace Rig in Task Manager (Ctrl+Shift+Esc).
+If anything goes wrong: Ctrl+Alt+Shift+D, then End task on Ace Rig in Task Manager (Ctrl+Shift+Esc).
 ## Licences
 
 No code was copied. The four layouts follow the general arrangement of macOS, KDE Plasma and GNOME. The growth formula, the shadow and the Start sign were made here.

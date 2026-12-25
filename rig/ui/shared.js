@@ -151,7 +151,9 @@ function plot(canvas, lines, max, words) {
   for (let i = 1; i < 4; i++) { const y = Math.round((h * i) / 4) + 0.5; c.beginPath(); c.moveTo(0, y); c.lineTo(w, y); c.stroke(); }
   const n = lines[0].values.length;
   if (!n) return;
-  const step = w / (HISTORY - 1);
+  // In the tray panel a short history takes the whole width: the span grows as it fills up.
+  const span = canvas.dataset.span === 'grow' ? Math.min(HISTORY, Math.max(15, n)) : HISTORY;
+  const step = w / (span - 1);
   const x = (i) => w - (n - 1 - i) * step;
   const y = (v) => h - 2 - Math.min(1, Math.max(0, v / (max || 1))) * (h - 6);
   for (const line of lines) {
