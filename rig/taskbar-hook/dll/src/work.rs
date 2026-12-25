@@ -33,14 +33,18 @@ pub struct Wanted {
     tries: AtomicU32,
     tried: AtomicU64,
     said: AtomicBool,
+    /// Where the taskbar was before it last changed its edge (its number + 1, 0 for nowhere),
+    /// and the two thicknesses its strip there may have.
+    old: AtomicU32,
+    old_px: [AtomicI32; 2],
     /// During this load the taskbar had space of its own, so it is not one that hides itself.
     strip: AtomicBool,
     /// The last thickness of ours. Explorer may take the space for it at any time.
     pub ours: AtomicI32,
 }
 
-fn edge_of(w: &Wanted) -> Edge {
-    match w.edge.load(SeqCst) {
+fn edge_of(number: u32) -> Edge {
+    match number {
         0 => Edge::Left,
         1 => Edge::Top,
         2 => Edge::Right,
@@ -52,7 +56,13 @@ impl Wanted {
     /// True when something is different from last time.
     pub fn publish(&self, edge: Edge, px: i32, native: i32, shown: bool) -> bool {
         let e = edge as u32;
-        let mut new = self.edge.swap(e, SeqCst) != e;
+        let was = self.edge.swap(e, SeqCst);
+        let mut new = was != e;
+        if new && self.native.load(SeqCst) > 0 {
+            self.old_px[0].store(self.px.load(SeqCst), SeqCst);
+            self.old_px[1].store(self.set.load(SeqCst), SeqCst);
+            self.old.store(was + 1, SeqCst);
+        }
         new |= self.px.swap(px, SeqCst) != px;
         new |= self.shown.swap(shown, SeqCst) != shown;
         new |= self.native.swap(native, SeqCst) != native;
@@ -88,14 +98,23 @@ fn set(c: &Core, r: Rect, announce: bool) {
 
 pub fn settle(c: &Core, leaving: bool) {
     let w = &c.work;
-    let edge = edge_of(w);
+    let edge = edge_of(w.edge.load(SeqCst));
     let (native, mine) = (w.native.load(SeqCst), w.set.load(SeqCst));
     if native <= 0 || !(w.shown.load(SeqCst) || leaving) {
         return;
     }
     let px = w.px.load(SeqCst);
     let want = if leaving { native } else { px };
-    let (work, screen) = (current(c), c.bar.screen());
+    let (mut work, screen) = (current(c), c.bar.screen());
+    // A strip of ours on the edge that the taskbar has left. Explorer knows only its own.
+    if let Some(old) = w.old.load(SeqCst).checked_sub(1).map(edge_of).filter(|o| *o != edge) {
+        let left = geom::inset(work, screen, old);
+        if work.is_sane() && left > 0 && w.old_px.iter().any(|px| px.load(SeqCst) == left) {
+            work = geom::with_inset(work, screen, old, 0);
+            set(c, work, true);
+            w.old.store(0, SeqCst);
+        }
+    }
     let now = geom::inset(work, screen, edge);
     let known = now == native || (now != 0 && (now == mine || now == w.ours.load(SeqCst)));
     if known {

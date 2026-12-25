@@ -108,6 +108,7 @@ fn band(at: Rect) -> HRGN {
 
 const LATE_SHAPE: usize = 2;
 const LAY_OUT: usize = 3;
+const FIT: usize = 4;
 
 /// The window has the size it believes in, but what is inside has its real one. Then it does not
 /// let anyone move or hide the bar.
@@ -239,6 +240,11 @@ unsafe extern "system" fn tray_proc(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
             if BELIEF.get() != 0 {
                 lay_out(w);
             }
+            return 0;
+        }
+        WM_TIMER if wp == FIT => {
+            let r = rect_of(BRIDGE.load(Relaxed) as HWND);
+            let _ = island::fit(r.w(), r.h());
             return 0;
         }
         WM_TIMER => {
@@ -491,11 +497,15 @@ fn window(name: &str, parent: HWND, r: Rect) -> HWND {
 
 fn bar(name: &str, edge: &str) {
     let s = SCREEN;
+    let args: Vec<String> = std::env::args().collect();
+    // Its scaling: everything is that much larger, also what is inside.
+    let dpi = args.iter().position(|a| a == "--dpi").map_or(96, |i| args[i + 1].parse().unwrap());
+    let own = 48 * dpi / 96;
     let native = match edge {
-        "left" => Rect { r: s.l + 48, ..s },
-        "top" => Rect { b: s.t + 48, ..s },
-        "bottom" => Rect { t: s.b - 48, ..s },
-        _ => Rect { l: s.r - 48, ..s },
+        "left" => Rect { r: s.l + own, ..s },
+        "top" => Rect { b: s.t + own, ..s },
+        "bottom" => Rect { t: s.b - own, ..s },
+        _ => Rect { l: s.r - own, ..s },
     };
     NATIVE.set(native);
     class(name, tray_proc);
@@ -503,10 +513,11 @@ fn bar(name: &str, edge: &str) {
         class(&format!("AceRigTest.{c}"), plain);
     }
     let w = window(name, std::ptr::null_mut(), native);
+    unsafe { SetPropW(w, wide(taskbar_hook::proto::STAND_IN_DPI).as_ptr(), dpi as usize as HANDLE) };
     let (cx, cy) = (native.w(), native.h());
     let at = |t: i32, len: i32| if cx < cy { Rect::new(0, t, cx, t + len) } else { Rect::new(t, 0, t + len, cy) };
     let bridge = if std::env::args().any(|a| a == "--xaml") {
-        let b = island::start(w, cx < cy).expect("no XAML island");
+        let b = island::start(w, cx < cy, dpi as f64 / 96.0).expect("no XAML island");
         unsafe { SetWindowPos(b, std::ptr::null_mut(), 0, 0, cx, cy, SWP_SHOWWINDOW) };
         b
     } else {
@@ -521,6 +532,9 @@ fn bar(name: &str, edge: &str) {
     unsafe {
         ShowWindow(w, SW_SHOWNA);
         SetTimer(w, 1, 300, None);
+        if dpi != 96 {
+            SetTimer(w, FIT, 30, None);
+        }
     }
     for (how, flag) in (0..).zip(["--die-on-attach", "--die-slowly", "--hang-on-attach"]) {
         if std::env::args().any(|a| a == flag) {

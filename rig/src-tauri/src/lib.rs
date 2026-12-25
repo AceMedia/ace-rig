@@ -1604,7 +1604,7 @@ pub fn run() {
             bar::taskbar_state,
             bar::taskbar_change,
             bar::taskbar_reset,
-            bar::taskbar_restart_explorer,
+            bar::taskbar_sign_out,
             bar::open_task_manager,
             gpu::gpu_state,
             gpu::gpu_set,

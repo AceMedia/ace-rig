@@ -511,7 +511,6 @@ pub fn ran_as_guard() -> bool {
         see_off();
         // Explorer had some seconds to undo that, and the library may have been late.
         recover();
-        crate::hook::finish_restart(pid);
     }
     true
 }
@@ -611,6 +610,14 @@ mod os {
         }
         fn win_key_down(&self) -> bool {
             [VK_LWIN, VK_RWIN].iter().any(|k| (unsafe { GetAsyncKeyState(*k as i32) }) < 0)
+        }
+        /// How long this taskbar must have answered steadily before anything is done to it (ms).
+        /// One of an Explorer that has only just started was seen to hang when it was slid away.
+        fn trial_ms(&self, w: HWND) -> u64 {
+            match taskbar_hook::guard::age(pid_of(w)) {
+                Some(age) if age >= Duration::from_secs(60) => 0,
+                _ => 5_000,
+            }
         }
         /// Windows' own "animation effects" setting.
         fn animations(&self) -> bool {
@@ -891,6 +898,12 @@ mod os {
 
     #[derive(Default)]
     struct Track {
+        /// It has passed its trial. Until then: how long that is, since when it has answered
+        /// every time, and when to ask again.
+        steady: bool,
+        trial: Option<u64>,
+        since: Option<u64>,
+        ask_at: u64,
         claiming: Patience,
         reveal: Reveal,
         /// The share of the slide done: 0 away, 1 in view.
@@ -903,6 +916,17 @@ mod os {
     }
 
     impl Track {
+        fn is_steady(&mut self, desk: &dyn Desk, w: HWND, now: u64) -> bool {
+            const ASK_MS: u64 = 500;
+            if !self.steady && now >= self.ask_at {
+                self.ask_at = now + ASK_MS;
+                let trial = *self.trial.get_or_insert_with(|| desk.trial_ms(w));
+                self.since = if window_answers(w) { self.since.or(Some(now)) } else { None };
+                self.steady = self.since.is_some_and(|s| now >= s + trial);
+            }
+            self.steady
+        }
+
         /// Brings the taskbar one frame closer to being in view, or away.
         fn drive(&mut self, bar: &Bar, now: u64, want: bool, slide_ms: u32) {
             /// The first frame moves at once instead of waiting for time to pass.
@@ -1095,6 +1119,9 @@ mod os {
             for found in &bars {
                 let id = found.window as isize;
                 let track = self.tracks.entry(id).or_default();
+                if !track.is_steady(desk, found.window, now) {
+                    continue;
+                }
                 // Midway, its position does not say where it belongs.
                 let bar = &Bar { visible: found.visible, ..track.slide.as_ref().map_or(*found, |s| s.bar) };
                 let screen = bar.monitor.rect;
@@ -1250,9 +1277,14 @@ mod os {
     }
 
     pub fn answers_as(class: &str) -> bool {
-        const PATIENCE_MS: u32 = 250;
         let w = unsafe { FindWindowW(wide(class).as_ptr(), null()) };
-        !w.is_null() && unsafe { SendMessageTimeoutW(w, WM_NULL, 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, PATIENCE_MS, null_mut()) } != 0
+        !w.is_null() && window_answers(w)
+    }
+
+    fn window_answers(w: HWND) -> bool {
+        const PATIENCE_MS: u32 = 250;
+        let answer = unsafe { SendMessageTimeoutW(w, WM_NULL, 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, PATIENCE_MS, null_mut()) };
+        answer != 0
     }
 
     pub fn save_edge(edge: Edge) -> Result<(), String> {
@@ -1282,7 +1314,6 @@ mod os {
         }
     }
 
-
     pub fn marked() -> bool {
         let h = unsafe { OpenMutexW(SYNCHRONIZE, 0, wide(MARK).as_ptr()) };
         if h.is_null() {
@@ -1310,8 +1341,16 @@ mod os {
         const START: &str = "Windows.UI.Core.CoreWindow";
         const GENERIC_ALL: u32 = 0x1000_0000;
 
+        /// What stand-in taskbars went through: the window, its left side, whether it shows, and
+        /// whether ShowWindow told it. Noted by the window itself, so nothing is missed.
+        static NOTED: Mutex<Vec<(isize, i32, bool, bool)>> = Mutex::new(Vec::new());
+
         /// Refuses to be moved or resized, as Explorer's taskbar does.
         unsafe extern "system" fn bar_proc(w: HWND, msg: u32, wp: usize, lp: isize) -> isize {
+            if msg == WM_WINDOWPOSCHANGED || (msg == WM_SHOWWINDOW && lp == 0) {
+                let shown = if msg == WM_SHOWWINDOW { wp != 0 } else { visible(w) };
+                NOTED.lock().unwrap().push((w as isize, rect_of(w).unwrap().0, shown, msg == WM_SHOWWINDOW));
+            }
             if msg == WM_WINDOWPOSCHANGING {
                 (*(lp as *mut WINDOWPOS)).flags |= SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER;
                 return 0;
@@ -1421,11 +1460,12 @@ mod os {
             front: Cell<HWND>,
             announced: Cell<u32>,
             nudged: Cell<u32>,
+            trial: Cell<u64>,
         }
 
         impl FakeDesk {
             fn new(monitors: Vec<Monitor>) -> Self {
-                FakeDesk { monitors: RefCell::new(monitors), pointer: Cell::new((400, 400)), script: RefCell::new(None), win_key: Cell::new(false), down: Cell::new(false), front: Cell::new(null_mut()), announced: Cell::new(0), nudged: Cell::new(0) }
+                FakeDesk { monitors: RefCell::new(monitors), pointer: Cell::new((400, 400)), script: RefCell::new(None), win_key: Cell::new(false), down: Cell::new(false), front: Cell::new(null_mut()), announced: Cell::new(0), nudged: Cell::new(0), trial: Cell::new(0) }
             }
             fn work(&self, i: usize) -> Rect {
                 self.monitors.borrow()[i].work
@@ -1433,6 +1473,9 @@ mod os {
         }
 
         impl Desk for FakeDesk {
+            fn trial_ms(&self, _: HWND) -> u64 {
+                self.trial.get()
+            }
             fn classes(&self) -> [&'static str; 2] {
                 [BAR, BAR_2]
             }
@@ -1670,13 +1713,17 @@ mod os {
                 w.step(&desk, 250, false, 0, o);
                 let bar = all.bar(BAR, (s.0, s.3 - 80, s.2, s.3));
                 desk.set_work((s.0, s.1, s.2, s.3 - 80));
+                desk.trial.set(300);
                 w.step(&desk, 500, false, 0, o);
+                std::thread::sleep(Duration::from_millis(100));
+                assert_eq!((visible(bar), desk.work(0).3), (true, s.3 - 80), "left alone at first");
+                w.step(&desk, 1000, false, 0, o);
                 soon("the new one hides", || !visible(bar));
                 assert_eq!(desk.work(0), s);
 
                 // The old edge is dead, the new one works, unless a game fills the screen.
                 desk.pointer.set((s.2 - 1, s.1 + 200));
-                w.step(&desk, 1000, false, 0, o);
+                w.step(&desk, 1500, false, 0, o);
                 assert!(w.tracks.values().all(|t| t.reveal.touched.is_none()));
                 let game = all.window(APP, WS_POPUP, s, SW_SHOWNOACTIVATE, true);
                 desk.pointer.set((s.0 + 200, s.3 - 1));
@@ -1769,6 +1816,71 @@ mod os {
             });
         }
 
+        /// Told by ShowWindow, Explorer takes its strip back, and so does this bar.
+        #[test]
+        fn hiding_is_one_step_that_explorer_is_not_asked_about() {
+            on_private_desktop("one-step", |all| {
+                let s = real_screen();
+                let (home, less) = (s.2 - 48, (s.0, s.1, s.2 - 48, s.3));
+                let desk = FakeDesk::new(vec![Monitor { rect: s, work: less, primary: true }]);
+                let bar = all.bar(BAR, (home, s.1, s.2, s.3));
+                let max = all.maximised(grow(less, 8));
+                let (mut w, mut now) = (Watcher::default(), 1000);
+                for slide_ms in [100, 0] {
+                    let o = HideOptions { reveal_ms: 0, linger_ms: 0, slide_ms };
+                    desk.pointer.set((s.2 - 1, s.1 + 300));
+                    pass(&mut w, &desk, &mut now, 400, o);
+                    assert!(visible(bar) && rect_of(bar).unwrap().0 == home);
+                    fits(max, less, s, || pass(&mut w, &desk, &mut now, 1000, o));
+                    NOTED.lock().unwrap().retain(|n| n.0 != bar as isize);
+                    desk.pointer.set((s.0 + 300, s.1 + 300));
+                    for _ in 0..100 {
+                        pass(&mut w, &desk, &mut now, 10, o);
+                        let told = NOTED.lock().unwrap().iter().any(|n| n.0 == bar as isize && !n.2 && n.3);
+                        if told {
+                            desk.set_work(less);
+                        }
+                        assert_eq!(desk.work(0), s, "the strip came back, sliding for {slide_ms} ms");
+                    }
+                    assert_eq!((visible(bar), rect_of(bar).unwrap().0, rect_of(max)), (false, home, Some(grow(s, 8))));
+                    let seen: Vec<_> = NOTED.lock().unwrap().iter().filter(|n| n.0 == bar as isize).map(|n| (n.1, n.2)).collect();
+                    let left = seen.iter().position(|n| n.0 != home).unwrap_or(0);
+                    assert!(!seen[left..].contains(&(home, true)), "seen at home while leaving: {seen:?}");
+                    assert_eq!(left > 0 || seen[0].0 != home, slide_ms > 0, "{seen:?}");
+                }
+            });
+        }
+
+        /// Explorer insists on its strip, so Ace Rig waits. Windows must not go back and forth.
+        #[test]
+        fn windows_keep_their_size_while_explorer_holds_the_strip() {
+            on_private_desktop("holds", |all| {
+                let s = real_screen();
+                let less = (s.0, s.1, s.2 - 48, s.3);
+                let desk = FakeDesk::new(vec![Monitor { rect: s, work: less, primary: true }]);
+                desk.pointer.set((s.0 + 300, s.1 + 300));
+                let bar = all.bar(BAR, (s.2 - 48, s.1, s.2, s.3));
+                let max = all.maximised(grow(less, 8));
+                let (mut w, mut now) = (Watcher::default(), 1000);
+                let o = HideOptions { reveal_ms: 0, linger_ms: 0, slide_ms: 0 };
+                pass(&mut w, &desk, &mut now, 400, o);
+                assert!(!visible(bar));
+                fits(max, less, s, || pass(&mut w, &desk, &mut now, 1000, o));
+                let mut held = 0;
+                for _ in 0..40 {
+                    desk.set_work(less);
+                    pass(&mut w, &desk, &mut now, 300, o);
+                    held += (desk.work(0) == less) as u32;
+                    assert_eq!(rect_of(max), Some(grow(s, 8)), "after {held} looks with the strip held");
+                }
+                assert!(held > 20, "{held}");
+                // Explorer lets go, and all is as it was.
+                desk.set_work(s);
+                pass(&mut w, &desk, &mut now, 1500, o);
+                assert_eq!((desk.work(0), rect_of(max)), (s, Some(grow(s, 8))));
+            });
+        }
+
         #[test]
         fn being_in_front_does_not_keep_it() {
             on_private_desktop("front", |all| {
@@ -1825,7 +1937,12 @@ mod os {
                 let r = taskbar_hook::proto::stand_in_work(self.window as usize).unwrap();
                 (r.l, r.t, r.r, r.b)
             }
-        }        impl Desk for Both {
+        }
+
+        impl Desk for Both {
+            fn trial_ms(&self, w: HWND) -> u64 {
+                self.desk.trial_ms(w)
+            }
             fn classes(&self) -> [&'static str; 2] {
                 [self.class, "AceRigTest.None"]
             }
@@ -1995,13 +2112,13 @@ mod os {
             p.live(2500);
             assert_eq!((visible(p.window), p.both.work(), p.host.ask("belief"), hook::used()), (false, FAR, "0".into(), false));
             // The kill switch shows it in case nobody is there. Ace Rig is, and hides it again.
-            hook::off_file(true);
+            hook::set_off(true);
             let start = Instant::now();
             while p.host.ask("hooked") == "true" {
                 assert!(start.elapsed() < Duration::from_secs(8));
                 p.live(50);
             }
-            hook::off_file(false);
+            hook::set_off(false);
             p.live(1200);
             assert_eq!((visible(p.window), p.both.work()), (false, FAR));
             p.quit();
@@ -2027,23 +2144,46 @@ mod os {
             p.quit();
             p.is_windows_own("quit");
             assert!(hook::used() && hook::stays());
-            assert!(hook::enable(&p.choice.config(Edge::Right)).unwrap_err().contains("has restarted"));
+            assert!(hook::enable(&p.choice.config(Edge::Right)).unwrap_err().contains("next time you sign in"));
             assert_eq!(hook::status(), hook::HookStatus::Off, "no trip");
             p.live(500);
             p.is_windows_own("the next Ace Rig");
-            // The user restarts Explorer with the button.
-            *hook::shell::NEXT.lock().unwrap() = Some("restarted");
-            hook::restart_explorer().unwrap();
-            assert!(unsafe { IsWindow(p.window) } == 0);
+            // The user signs out and in.
+            p.host.say("exit 0");
+            soon("closed", || unsafe { IsWindow(p.window) } == 0);
             drop(p);
-            hook::shell::CAME.lock().unwrap().clear();
             std::thread::sleep(Duration::from_millis(300));
-            assert_eq!(hook::status(), hook::HookStatus::Off, "an ordinary restart");
+            assert_eq!(hook::status(), hook::HookStatus::Off, "an ordinary end");
             let mut p = Pair::new("after", Choice { hide: true, ..sized() });
             p.live(1200);
             assert_eq!((visible(p.window), p.both.work()), (false, FAR));
             p.quit();
             p.is_windows_own("in the end");
+        }
+
+        /// An Explorer that has only just started may hang if its taskbar is moved at once.
+        #[test]
+        fn hiding_leaves_a_new_taskbar_alone_until_it_answers_steadily() {
+            let _alone = hook::ALONE.lock().unwrap_or_else(|e| e.into_inner());
+            let _px = RealPixels::new();
+            let mut p = Pair::beside(hook::Host::new("young", &[]), hiding());
+            assert!(Live.trial_ms(p.window) >= 5_000, "its process is young");
+            p.both.desk.trial.set(2_000);
+            let untouched = |p: &mut Pair, ms: u64| {
+                let until = Instant::now() + Duration::from_millis(ms);
+                while Instant::now() < until {
+                    p.live(20);
+                    assert_eq!((p.at(), visible(p.window), p.both.work()), ((48, 48), true, OWN_WORK));
+                }
+            };
+            untouched(&mut p, 1_200);
+            // Silent for a moment, so it all starts again.
+            p.host.say("hang 900");
+            untouched(&mut p, 2_300);
+            p.live(1_800);
+            assert_eq!((visible(p.window), p.both.work()), (false, FAR));
+            p.quit();
+            p.is_windows_own("quit");
         }
 
         #[test]
@@ -2189,6 +2329,10 @@ mod os {
                 [BAR, BAR_2]
             }
             fn set_work(&self, _: Rect) {}
+            /// While a new taskbar is on trial it shows, and that is no rest.
+            fn trial_ms(&self, _: HWND) -> u64 {
+                0
+            }
         }
 
         #[test]

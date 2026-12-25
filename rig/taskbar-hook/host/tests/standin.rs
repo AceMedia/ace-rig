@@ -1,6 +1,6 @@
 //! The library at work on the stand-in taskbar. Nothing here can reach the real one: the
-//! stand-in has its own window class, and the library refuses Explorer without a consent
-//! that only a file in the real state folder can give.
+//! stand-in has its own window class, and only `ace-rig.exe` can get the consent without which
+//! the library refuses Explorer.
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
@@ -190,7 +190,7 @@ fn loads_changes_and_puts_everything_back() {
     assert!(!h.has_file("tripped"));
     // Explorer has seen a size of ours, so what is in there has to stay, and is all there may be.
     let Err(Refusal::Failed(why)) = Session::start(&h.target(), &h.options(), thick(100), |_| {}) else { panic!() };
-    assert!(why.contains("has restarted") && !h.has_file("attempt"), "{why}");
+    assert!(why.contains("next time you sign in") && !h.has_file("attempt"), "{why}");
 }
 
 /// Without a size of ours it leaves Explorer for good, and can come back.
@@ -1635,6 +1635,156 @@ fn another_edge_leaves_nothing_of_the_old_direction() {
     }
     s.stop().unwrap();
     assert_eq!((h.rect(), h.ask("fixed"), h.ask("region")), (NATIVE, fixed, was));
+}
+
+/// 100, 125 and 150 percent.
+const SCALINGS: [u32; 3] = [96, 120, 144];
+
+/// What Ace Rig asks for with the dock on this edge: each way round has a size of its own.
+fn dock_for(edge: &str) -> Config {
+    Config { dock: true, align: 1, gap: 8, radius: 18, ..thick(dock_size(edge)) }
+}
+fn dock_size(edge: &str) -> u32 {
+    if matches!(edge, "left" | "right") { 64 } else { 40 }
+}
+
+fn number_of(edge: &str) -> geom::Edge {
+    geom::edge_of(at_edge(edge, 48), Rect::new(0, 0, 2560, 1440)).unwrap()
+}
+
+/// A dock `size` thick at 100 percent, `align`ed on a taskbar this long: what shows is where it
+/// should be, its contents reach across it, and windows keep clear of it and of nothing else.
+fn is_dock_at(h: &mut Host, dpi: u32, edge: &str, size: u32, length: i32, align: u32) -> bool {
+    let px = |v: i32| geom::scale(v as u32, dpi);
+    let (thick, gap) = (px(size as i32 + 8), px(8));
+    let side = matches!(edge, "left" | "right");
+    // Five icons of 44, a tray of 200, and 8 around each.
+    let need = px(444);
+    let a = match align {
+        0 => gap,
+        2 => length - gap - need,
+        _ => (length - need) / 2,
+    };
+    let across = if matches!(edge, "left" | "top") { (gap, thick) } else { (0, thick - gap) };
+    let want = if side { Rect::new(across.0, a, across.1, a + need) } else { Rect::new(a, across.0, a + need, across.1) };
+    let r = at_edge(edge, thick);
+    let r = if side { Rect { b: length, ..r } } else { Rect { r: length, ..r } };
+    let s = h.seen();
+    let near = |a: Rect, b: Rect| [a.l - b.l, a.t - b.t, a.r - b.r, a.b - b.b].iter().all(|d| d.abs() <= 2);
+    let icons = h.look("TaskbarFrameRepeater").0;
+    let inside = near(s, want) && icons[0] >= s.l - 1 && icons[1] >= s.t - 1 && icons[2] <= s.r + 1 && icons[3] <= s.b + 1;
+    let filled = h.look("BackgroundFill").0;
+    let work = stand_in_work(h.window() as usize).unwrap();
+    h.rect() == r && inside && near(Rect::new(filled[0], filled[1], filled[2], filled[3]), Rect::new(0, 0, r.w(), r.h())) && work == geom::with_inset(SCREEN, SCREEN, number_of(edge), thick)
+}
+
+fn at_every_scaling(f: impl Fn(u32) + Sync) {
+    std::thread::scope(|s| {
+        for dpi in SCALINGS {
+            let f = &f;
+            s.spawn(move || f(dpi));
+        }
+    });
+}
+
+#[test]
+fn no_test_gets_the_consent_for_the_real_taskbar() {
+    assert!(taskbar_hook::control::LiveConsent::given().is_none());
+}
+
+#[test]
+fn a_dock_works_on_every_edge_at_every_scaling() {
+    at_every_scaling(|dpi| {
+        for edge in EDGES {
+            let what = format!("{edge} at {dpi}");
+            let own = geom::scale(48, dpi);
+            let mut h = Host::new(edge, &["--xaml", "--dpi", &dpi.to_string()]);
+            let (fixed, was) = (h.ask("fixed"), h.ask("region"));
+            let (s, rx) = h.load(dock_for(edge));
+            let strip = geom::with_inset(SCREEN, SCREEN, number_of(edge), own);
+            s.set_work_area(strip);
+            let (size, side) = (dock_size(edge), matches!(edge, "left" | "right"));
+            let long = if side { 1440 } else { 2560 };
+            h.until(&what, |h| is_dock_at(h, dpi, edge, size, long, 1));
+            for align in [0, 2, 1] {
+                s.apply(Config { align, ..dock_for(edge) }).unwrap();
+                h.until(&format!("{what}, aligned {align}"), |h| is_dock_at(h, dpi, edge, size, long, align));
+            }
+            // Dragged by its inner edge, 20 thicker.
+            let w = h.window();
+            let deep_px = |v: i32| deep(edge, geom::scale(v as u32, dpi) - 2);
+            let (x, y) = deep_px(size as i32 + 8);
+            let code = match edge {
+                "left" => HTRIGHT,
+                "top" => HTBOTTOM,
+                "bottom" => HTTOP,
+                _ => HTLEFT,
+            };
+            assert_eq!(hit(w, SCREEN.l + x, SCREEN.t + y), code as isize, "{what}");
+            unsafe { SendMessageW(w, WM_NCLBUTTONDOWN, code as WPARAM, point(SCREEN.l + x, SCREEN.t + y)) };
+            let (x, y) = deep_px(size as i32 + 28);
+            for m in [WM_MOUSEMOVE, WM_LBUTTONUP] {
+                drag(&mut h, m, x, y);
+            }
+            let Event::Resized(new) = wait_for(&rx, |e| *e != Event::Healthy) else { panic!("{what}") };
+            assert!(new.abs_diff(size + 20) <= 1, "{what}: {new}");
+            // Along the bottom the taskbar gets shorter, as on another screen.
+            h.until(&format!("{what}, dragged"), |h| is_dock_at(h, dpi, edge, new, long, 1));
+            let full = at_edge(edge, own);
+            let short = if side { Rect { b: 1080, ..full } } else { Rect { r: 1920, ..full } };
+            h.ask(&format!("native {} {} {} {}", short.l, short.t, short.r, short.b));
+            h.until(&format!("{what}, shorter"), |h| is_dock_at(h, dpi, edge, new, long * 3 / 4, 1));
+            h.ask(&format!("native {} {} {} {}", full.l, full.t, full.r, full.b));
+            h.until(&format!("{what}, as long as before"), |h| is_dock_at(h, dpi, edge, new, long, 1));
+            // A bar again, and in the end as Windows has it.
+            s.apply(Config { dock: false, ..dock_for(edge) }).unwrap();
+            h.until(&format!("{what}, a bar"), |h| h.rect() == at_edge(edge, geom::scale(size, dpi)) && h.is_whole());
+            s.apply(dock_for(edge)).unwrap();
+            h.until(&format!("{what}, again"), |h| is_dock_at(h, dpi, edge, size, long, 1));
+            s.stop().unwrap();
+            h.until("Windows' own", |h| h.rect() == at_edge(edge, own) && stand_in_work(h.window() as usize) == Some(strip));
+            assert_eq!((h.ask("fixed"), h.ask("region")), (fixed, was), "{what}");
+        }
+    });
+}
+
+/// Each of the twelve ways, with the new size asked for just before the move, as Ace Rig does it.
+/// The taskbar makes its new strip, but leaves the old one, whose thickness is not its own.
+#[test]
+fn a_dock_goes_from_any_edge_to_any_other() {
+    at_every_scaling(|dpi| {
+        let own = geom::scale(48, dpi);
+        let args = ["--xaml", "--dpi", &dpi.to_string()];
+        let long = |edge| if matches!(edge, "left" | "right") { 1440 } else { 2560 };
+        for from in EDGES {
+            for to in EDGES.into_iter().filter(|e| *e != from) {
+                let what = format!("{from} to {to} at {dpi}");
+                let fresh = {
+                    let mut h = Host::new(to, &args);
+                    std::thread::sleep(Duration::from_millis(200));
+                    (h.rect(), h.ask("fixed"), h.ask("region"), PARTS.map(|p| h.look(p)))
+                };
+                let mut h = Host::new(from, &args);
+                let (s, rx) = h.load(dock_for(from));
+                s.set_work_area(geom::with_inset(SCREEN, SCREEN, number_of(from), own));
+                h.until(&what, |h| is_dock_at(h, dpi, from, dock_size(from), long(from), 1));
+                s.apply(dock_for(to)).unwrap();
+                let r = at_edge(to, own);
+                h.ask(&format!("native {} {} {} {}", r.l, r.t, r.r, r.b));
+                let w = h.window() as usize;
+                set_stand_in_work(w, geom::with_inset(stand_in_work(w).unwrap(), SCREEN, number_of(to), own), false);
+                assert_eq!(h.ask("turn"), "ok");
+                h.until(&format!("{what}, there"), |h| is_dock_at(h, dpi, to, dock_size(to), long(to), 1));
+                std::thread::sleep(Duration::from_millis(700));
+                assert!(is_dock_at(&mut h, dpi, to, dock_size(to), long(to), 1), "{what}, and it stays so");
+                no_trouble(&rx);
+                s.stop().unwrap();
+                h.until(&format!("{what}, Windows' own"), |h| stand_in_work(h.window() as usize) == Some(geom::with_inset(SCREEN, SCREEN, number_of(to), own)));
+                std::thread::sleep(Duration::from_millis(300));
+                assert_eq!((h.rect(), h.ask("fixed"), h.ask("region"), PARTS.map(|p| h.look(p))), fresh, "{what}");
+            }
+        }
+    });
 }
 
 #[test]

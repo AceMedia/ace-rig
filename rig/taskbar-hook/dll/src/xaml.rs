@@ -572,14 +572,19 @@ impl Xaml {
     }
 
     /// The elements that have to be as thick as the bar, outermost first: those around the
-    /// taskbar's frame, the frame, and those from there to the background.
+    /// taskbar's frame, the frame, and those from there to the background. The outermost ones
+    /// have both a width and a height set: XAML keeps those the size of its window by itself, and
+    /// a value put back there would be from before the taskbar moved to another edge.
     fn layers(&self) -> Vec<FrameworkElement> {
         let mut all = Vec::new();
         let mut at = self.background.clone().unwrap_or_else(|| self.frame.clone());
+        let mut around = false;
+        let xamls = |e: &FrameworkElement| e.Width().is_ok_and(f64::is_finite) && e.Height().is_ok_and(f64::is_finite);
         loop {
             all.push(at.clone());
+            around |= at == self.frame;
             match VisualTreeHelper::GetParent(&at).and_then(|p| p.cast()) {
-                Ok(up) if all.len() < 100 => at = up,
+                Ok(up) if all.len() < 100 && !(around && xamls(&up)) => at = up,
                 _ => break,
             }
         }

@@ -61,8 +61,20 @@ impl Guard {
 
     /// The same, in words for the user.
     pub fn kept_off(&self) -> Option<String> {
-        let file = OFF_FILES.iter().map(|f| self.dir.join(f)).find(|f| f.exists())?;
-        Some(format!("The file {} keeps it off. Delete that file to use this again.", file.display()))
+        self.off_file().map(|f| format!("The emergency switch, the file {}, keeps it off.", f.display()))
+    }
+
+    pub fn off_file(&self) -> Option<PathBuf> {
+        OFF_FILES.iter().map(|f| self.dir.join(f)).find(|f| f.exists())
+    }
+
+    /// Takes the kill switch file away, for the user who has just been told about it.
+    pub fn clear_off(&self) -> Result<(), String> {
+        while let Some(f) = self.off_file() {
+            // It may be a folder, too.
+            fs::remove_file(&f).or_else(|_| fs::remove_dir(&f)).map_err(|e| format!("{} could not be removed: {e}", f.display()))?;
+        }
+        Ok(())
     }
 
     /// Why it is staying off, if it is. Notices a marker left by an earlier run.
@@ -210,27 +222,8 @@ pub fn age(pid: u32) -> Option<std::time::Duration> {
     started(pid).map(|s| std::time::Duration::from_nanos(now().saturating_sub(s).saturating_mul(100)))
 }
 
-/// Whether a process of this name runs for the same user session, apart from `except`.
-pub fn runs_here(name: &str, except: u32) -> bool {
-    let (mut all, mut n) = (std::ptr::null_mut(), 0);
-    unsafe {
-        if WTSEnumerateProcessesW(WTS_CURRENT_SERVER_HANDLE, 0, 1, &mut all, &mut n) == 0 {
-            return false;
-        }
-        let list = std::slice::from_raw_parts(all, n as usize);
-        let here = list.iter().find(|p| p.ProcessId == std::process::id()).map(|p| p.SessionId);
-        let same = |p: &WTS_PROCESS_INFOW| {
-            let is = (0..).map(|i| *p.pProcessName.add(i)).take_while(|c| *c != 0);
-            String::from_utf16_lossy(&is.collect::<Vec<_>>()).eq_ignore_ascii_case(name)
-        };
-        let found = list.iter().any(|p| Some(p.SessionId) == here && p.ProcessId != except && !p.pProcessName.is_null() && same(p));
-        WTSFreeMemory(all.cast());
-        found
-    }
-}
-
 /// When a running process started. None when it is not running.
-pub fn started(pid: u32) -> Option<u64> {
+fn started(pid: u32) -> Option<u64> {
     unsafe {
         let h = Handle(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid));
         if h.0.is_null() {
@@ -275,13 +268,6 @@ mod tests {
         fs::write(dir.join("attempt"), format!("{me} {} 5 loading", started(me).unwrap())).unwrap();
         assert_eq!((g.tripped(), g.attempting()), (None, false));
         fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn finds_a_process_of_this_session_by_name() {
-        let own = std::env::current_exe().unwrap().file_name().unwrap().to_string_lossy().to_uppercase();
-        assert!(runs_here(&own, 0));
-        assert!(!runs_here("ace-rig-no-such.exe", 0));
     }
 
     #[test]
@@ -338,7 +324,9 @@ mod tests {
         let (g, dir) = fresh("off");
         assert!(!g.switched_off());
         fs::write(dir.join("OFF.txt"), "").unwrap();
+        fs::create_dir(dir.join("OFF")).unwrap();
         assert!(g.switched_off());
+        assert_eq!((g.clear_off(), g.switched_off()), (Ok(()), false));
         fs::remove_dir_all(dir).unwrap();
     }
 }
