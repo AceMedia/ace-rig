@@ -102,7 +102,7 @@ function limitsPanel(s) {
   const memIn = el('input', { type: 'range', 'data-ace': true, min: 1, max: memMax, value: Math.min(Math.round(s.limit_mem_gb || totalGb / 2), memMax), 'aria-label': 'Memory limit in GB' });
   const cpuIn = el('input', { type: 'range', 'data-ace': true, min: 1, max: cores, value: Math.min(s.limit_cpus || cores, cores), 'aria-label': 'Processor limit' });
   const memOut = el('b'), cpuOut = el('b');
-  const status = el('p', { class: 'muted live-note', id: 'p-live', role: 'status' }, liveNote || (s.wsl_running ? 'Changes apply to the running WSL at once where they can.' : 'WSL is stopped. Changes apply when it next starts.'));
+  const status = el('p', { class: 'muted live-note', id: 'p-live', role: 'status' }, liveNote || (s.wsl_running ? 'Applies at once, except memory for programs started from a terminal: that needs a WSL restart.' : 'WSL is stopped. Changes apply when it next starts.'));
   const presets = (settings?.presets || []).map((p) => {
     const k = key(p.name, () => apply(p.memory_gb, p.processors));
     k.title = `${p.memory_gb} GB / ${p.processors} threads`;
@@ -202,9 +202,9 @@ function build() {
         el('header', {}, wordmark(), el('span', { class: 'muted' }, 'Game started')),
         el('div', { class: 'game-msg' },
           el('p', {}, el('b', {}, n.game), ` has started and WSL is running, using ${n.used_gb.toFixed(1)} GB (limit ${n.limit}).`),
-          el('p', { class: 'muted' }, 'Capping keeps everything in WSL running and squeezes its memory. Shutting down or restarting stops what is running inside. Either way it is put back when the game closes.')),
+          el('p', { class: 'muted' }, 'Capping squeezes the memory of WSL services and keeps everything running, but does not touch programs started from a terminal. Shutting down or restarting stops what is running inside. Either way it is put back when the game closes.')),
         el('div', { class: 'menu', role: 'menu' },
-          item(`Cap at ${n.low_gb} GB now`, () => answer('live'), 'no restart'),
+          item(`Cap services at ${n.low_gb} GB now`, () => answer('live'), 'no restart'),
           item('Shut down WSL', () => answer('shutdown'), 'frees it all'),
           item(`Limit to ${n.low_gb} GB`, () => answer('lower'), 'restarts WSL'),
           item('Leave it', () => answer('leave'), 'Esc')));

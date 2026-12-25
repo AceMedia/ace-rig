@@ -273,7 +273,7 @@ const pages = {
         if (await confirmBox('Limit applied', r.message + '\nRestart WSL now for the rest? ' + runningList(), 'Restart now', true)) act(invoke('wsl_restart'), 'WSL restarting');
       } else toast(r.message);
     };
-    const liveOut = el('p', { class: 'muted', role: 'status' }, 'Processors and a soft memory cap change at once while WSL runs. Going above what WSL started with, and the hard memory limit, need a restart.');
+    const liveOut = el('p', { class: 'muted', role: 'status' }, 'While WSL runs, the processor limit takes hold at once, separately for terminal programs, user services and system services. A soft memory cap takes hold at once for services only: programs started from a terminal keep their memory until WSL restarts. Going above what WSL started with, and the hard memory limit, need a restart.');
     page.replaceChildren(
       el('header', {}, el('div', {}, el('h1', {}, 'Limits'), el('p', {}, 'How much of this PC WSL may use.'))),
       el('div', { class: 'card' },
@@ -385,7 +385,7 @@ const pages = {
             el('div', { class: 'cell end' }, remove(s.rules, i)));
         }),
         el('div', { class: 'actions', style: 'margin-top:10px' }, key('Add a rule', () => { s.rules.push({ process: '', action: 'ask', profile: s.presets[0]?.name || '', enabled: true }); redraw(); })),
-        el('p', { class: 'muted' }, 'A program is named as Task Manager shows it, with or without .exe. Applying a profile without a restart takes WSL processors offline and caps its memory; it cannot raise WSL above what it started with.')));
+        el('p', { class: 'muted' }, 'A program is named as Task Manager shows it, with or without .exe. Applying a profile without a restart limits processor time, and memory for services but not for programs started from a terminal. It cannot raise WSL above what it started with.')));
   },
 
   options() {
@@ -439,7 +439,7 @@ const pages = {
       el('h2', { class: 'group' }, 'Behaviour'),
       el('div', { class: 'card' },
         sw('close_to_tray', 'Close button keeps Ace Rig in the tray', 'Off: the close button quits Ace Rig.'),
-        sw('click_sounds', 'Click sounds', 'A soft click when you press a key in any Ace Rig window. Only your own presses make it.'),
+        sw('click_sounds', 'Click sounds', 'A soft click when you press a key, a switch or a choice in any Ace Rig window. Only your own presses make it.'),
         sw('hover_open', 'Open the tray menu on hover', 'Resting the pointer on a tray icon opens the menu. Off: it opens on a click only.'),
         sw('match_taskbar', 'Tray menu matches the taskbar', 'The tray menu takes the taskbar\'s colour, transparency, corners and outline. Off: it uses the Ace Rig theme.')),
       ...(hasWsl(snap) ? [
