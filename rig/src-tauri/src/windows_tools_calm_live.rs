@@ -229,14 +229,15 @@ fn the_shade_stays_for_menus_and_the_taskbar_and_fades_for_the_desktop() {
         let app = Own::plain();
         let at = (420, 420, 560, 520);
         let make = |class: &str, behind: Win, ex: u32| Own::of(class, behind, 0, ex, WS_POPUP, at, true);
-        let over = [
+        let mut over: Vec<Own> = crate::dock::host::CLASSES.iter().map(|c| make(c, 0, WS_EX_TOPMOST)).collect();
+        assert!(over.iter().all(|w| !is_app(w.w) && kind(w.w) == Kind::Over), "the dock is known by its own names");
+        over.extend([
             make("ForegroundStaging", 0, WS_EX_TOPMOST),
-            make("AceRigDockTouch", 0, WS_EX_TOPMOST),
             // Our pop-up, a tool window, and a drop-down of the app.
             make("AceRigToolsTest", 0, WS_EX_TOPMOST),
             make("AceRigToolsTest", 0, WS_EX_TOOLWINDOW),
             make("AceRigToolsTest", app.w, 0),
-        ];
+        ]);
         unsafe { SetWindowPos(app.w as HWND, std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
         let mut e = rig(&["border", "dim"]);
         live_on(&mut e, 300, app.w);
