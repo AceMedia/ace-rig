@@ -559,3 +559,61 @@ fn the_thread_starts_answers_and_ends() {
         assert!(run("pin").is_err());
     });
 }
+
+/// The eyedropper, told what to do by messages to its own window. The screen is made up: a
+/// desktop that is not shown cannot be read.
+#[test]
+fn the_eyedropper_opens_answers_and_goes() {
+    private(|| {
+        let find = |c: &str| unsafe { FindWindowW(wide(c).as_ptr(), std::ptr::null()) } as Win;
+        let pretend: fn((i32, i32), i32) -> Result<Vec<[u8; 3]>, String> = |_, across| Ok(vec![[255, 79, 216]; (across * across) as usize]);
+        let own = Own::plain();
+        let ways: [(&str, u32, WPARAM, bool); 6] = [
+            ("Escape", WM_KEYDOWN, 0x1b, false),
+            ("the right button", WM_RBUTTONUP, 0, false),
+            ("another window coming to the front", WM_ACTIVATE, 0, false),
+            ("a press", WM_LBUTTONUP, 0, true),
+            ("Enter", WM_KEYDOWN, 0x0d, true),
+            ("a key that means nothing, then Escape", WM_KEYDOWN, 0x41, false),
+        ];
+        for (what, message, key, answers) in ways {
+            let picking = std::thread::spawn(move || crate::eyedropper::pick_after(join_desktop, Some(pretend)));
+            // Our own window has to answer meanwhile, as that of any program does.
+            let asked = Instant::now();
+            while !shown(find("AceRigMagnifier")) {
+                assert!(asked.elapsed() < Duration::from_secs(3), "{what}: it did not open");
+                pump(10, || {});
+            }
+            let (cover, glass) = (find("AceRigEyedropper"), find("AceRigMagnifier"));
+            let ex = |w: Win| unsafe { GetWindowLongPtrW(w as HWND, GWL_EXSTYLE) } as u32;
+            assert!(ex(cover) & WS_EX_TRANSPARENT == 0, "a press must not reach what is under it");
+            assert!(ex(glass) & (WS_EX_TRANSPARENT | WS_EX_NOACTIVATE) == WS_EX_TRANSPARENT | WS_EX_NOACTIVATE);
+            let mut kept_out = [0u32; 2];
+            unsafe {
+                GetWindowDisplayAffinity(cover as HWND, &mut kept_out[0]);
+                GetWindowDisplayAffinity(glass as HWND, &mut kept_out[1]);
+            }
+            println!("{what}: open after {:?}, left out of pictures of the screen: {kept_out:?}", asked.elapsed());
+            assert!(crate::eyedropper::pick_after(join_desktop, Some(pretend)).is_err(), "one at a time");
+            unsafe { PostMessageW(cover as HWND, message, key, 0) };
+            if key == 0x41 {
+                std::thread::sleep(Duration::from_millis(150));
+                assert!(alive(cover), "still there");
+                unsafe { PostMessageW(cover as HWND, WM_KEYDOWN, 0x1b, 0) };
+            }
+            while !picking.is_finished() {
+                pump(10, || {});
+            }
+            assert_eq!(picking.join().unwrap().unwrap(), answers.then_some([255, 79, 216]), "{what}");
+            assert!(!alive(cover) && !alive(glass), "{what}");
+        }
+        // A screen that cannot be read is said, not taken for a change of mind.
+        let refused = std::thread::spawn(|| crate::eyedropper::pick_after(join_desktop, Some(|_, _| Err("no".into()))));
+        while !refused.is_finished() {
+            pump(10, || {});
+        }
+        assert_eq!(refused.join().unwrap(), Err("no".into()));
+        assert_eq!(find("AceRigEyedropper"), 0);
+        assert!(alive(own.w));
+    });
+}

@@ -369,6 +369,12 @@ impl Styler {
         }
     }
 
+    /// Nothing about any window itself was changed.
+    #[cfg(test)]
+    pub fn touched_nothing(&self) -> bool {
+        self.worn.is_empty() && !self.file.exists()
+    }
+
     pub fn beat(&mut self, accent: [u8; 3]) {
         if let Some(look) = self.want.buttons {
             self.covers.beat(&look, accent);

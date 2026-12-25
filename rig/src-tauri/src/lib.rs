@@ -1550,6 +1550,7 @@ fn sampler(app: AppHandle) {
             let rules = effective_rules(&settings);
             let names: Vec<String> = rules.iter().map(|r| r.process.clone()).collect();
             let rule_now = game::find(sys.processes().values().filter_map(|p| p.name().to_str()), &names).and_then(|g| rules.iter().find(|r| r.process == g).cloned());
+            game::set_running(rule_now.as_ref().map(|r| r.process.clone()));
             game_watch(&app, &st, rule_now, &game_cfg, running, wsl_mem, settings.game_watch);
             // The VM is a protected process: its CPU time comes from performance counters.
             if running {

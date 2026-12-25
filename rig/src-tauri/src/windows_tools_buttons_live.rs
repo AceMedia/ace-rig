@@ -106,7 +106,7 @@ fn covers_what_it_is_sure_of_and_leaves_the_rest() {
         }
         assert!(!e.style.covers.has(popup) && !e.style.covers.has(tool));
         assert_eq!(cover(&e, own_frame).left, Some(OWN_BAR));
-        assert!(buttons_left().iter().any(|l| l.1 == OWN_BAR));
+        assert!(e.style.covers.left().iter().any(|l| l.1 == OWN_BAR));
 
         let found = |w: Win| cover(&e, w).found.unwrap();
         assert_eq!(found(plain).places.map(|p| p.is_some()), [true; 3]);
@@ -126,12 +126,12 @@ fn covers_what_it_is_sure_of_and_leaves_the_rest() {
         assert_eq!(before.2[edge] & 0xff_ffff, (behind[0] as u32) << 16 | (behind[1] as u32) << 8 | behind[2] as u32, "the exact colour beside it");
 
         // The real window is not touched at all.
-        assert!(!e.style.file.exists() && e.style.worn.is_empty());
+        assert!(e.style.touched_nothing());
         assert_eq!(whole(plain).2, before.2);
         let overlays: Vec<Win> = e.style.covers.all.values().map(|c| c.overlay.0).collect();
         e.undo_all();
         assert!(overlays.iter().all(|o| !alive(*o)) && e.hooks.is_empty() && e.timer == 0 && e.style.covers.timer == 0);
-        assert!(buttons_left().is_empty());
+        assert!(e.style.covers.left().is_empty());
     });
 }
 
@@ -145,7 +145,7 @@ fn the_pointer_is_seen_on_the_right_button() {
         let places = c.found.unwrap().places.map(|p| p.unwrap());
         let (right, top) = (c.at.2, c.at.1);
         let middle = |i: usize| ((places[i].0 + places[i].2) / 2 + right, (places[i].1 + places[i].3) / 2 + top);
-        let mut states = |e: &mut Engine, x: i32, y: i32, down: bool| {
+        let states = |e: &mut Engine, x: i32, y: i32, down: bool| {
             point(x, y, down);
             e.style.beat([0; 3]);
             cover(e, own.w).states

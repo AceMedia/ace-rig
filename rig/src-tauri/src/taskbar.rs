@@ -607,9 +607,14 @@ pub fn bars_now() -> Vec<BarNow> {
     os::bars_now(&os::Live)
 }
 
-/// Whether the app in front fills its screen, as a game does.
-pub fn full_screen_in_front() -> bool {
+/// The screen that the app in front fills, as a game does.
+pub fn full_screen_in_front() -> Option<Rect> {
     os::full_screen_in_front()
+}
+
+/// Every window that fills its screen, in front or not.
+pub fn full_screen_windows() -> Vec<isize> {
+    os::full_screen_windows()
 }
 
 /// Moves the taskbar to another edge of the screen.
@@ -987,18 +992,33 @@ mod os {
             .collect()
     }
 
-    pub fn full_screen_in_front() -> bool {
+    /// The screen an app's window fills. The desktop and the taskbar's own windows do not count.
+    fn fills(w: HWND, monitors: &[Monitor]) -> Option<Rect> {
+        let r = rect_of(w)?;
+        let screen = monitor_of(r, monitors)?.rect;
+        // The cheap part first: most windows are smaller.
+        if !is_full_screen(r, screen, false, false) {
+            return None;
+        }
+        let (class, t) = (class_of(w), traits_of(w));
+        let shell = is_bar(&class) || keeps_bar(&class) || matches!(class.as_str(), "Progman" | "WorkerW");
+        (!shell && is_full_screen(r, screen, t.maximised, t.framed)).then_some(screen)
+    }
+
+    pub fn full_screen_in_front() -> Option<Rect> {
         let _px = RealPixels::new();
         let front = unsafe { GetForegroundWindow() };
         if front.is_null() {
-            return false;
+            return None;
         }
-        let class = class_of(front);
-        if is_bar(&class) || keeps_bar(&class) || matches!(class.as_str(), "Progman" | "WorkerW") {
-            return false;
-        }
-        let (Some(r), t) = (rect_of(front), traits_of(front)) else { return false };
-        monitor_of(r, &monitors()).is_some_and(|m| is_full_screen(r, m.rect, t.maximised, t.framed))
+        fills(front, &monitors())
+    }
+
+    pub fn full_screen_windows() -> Vec<isize> {
+        let _px = RealPixels::new();
+        let monitors = monitors();
+        let there = |w: &HWND| visible(*w) && fills(*w, &monitors).is_some() && !traits_of(*w).cloaked;
+        top_windows().into_iter().filter(there).map(|w| w as isize).collect()
     }
 
     /// A taskbar on its way in or out.
@@ -1428,7 +1448,7 @@ mod os {
             if sliding {
                 self.settled_at = now + 600;
             }
-            self.resting = !sliding && now >= self.settled_at && bars.iter().all(|b| !b.visible) && self.tracks.values().all(|t| t.reveal.touched.is_none());
+            self.resting = !sliding && now >= self.settled_at && bars.iter().all(|b| !b.visible) && self.tracks.values().all(|t| t.reveal.touched.is_none() && t.held.is_none());
             match (sliding, self.resting) {
                 (true, _) => Pace::Frame,
                 (_, false) => Pace::Quick,
@@ -2764,6 +2784,95 @@ mod os {
             }
         }
 
+        /// A taskbar that waits for a notification to make room must not go back to resting: its
+        /// next look would come a fifth of a second later.
+        #[test]
+        fn a_bar_that_waits_for_a_notification_looks_again_soon() {
+            use crate::notify::{followers, Choice};
+            on_private_desktop("notify-wait", |all| {
+                let s = followers::main_screen().rect;
+                let desk = FakeDesk::new(vec![Monitor { rect: s, work: s, primary: true }]);
+                desk.pointer.set(((s.0 + s.2) / 2, (s.1 + s.3) / 2));
+                let home = (s.2 - 48, s.1, s.2, s.3);
+                let bar = all.bar(BAR, home);
+                let (mut w, mut now) = (Watcher::default(), 1000);
+                let o = HideOptions { reveal_ms: 0, linger_ms: 0, slide_ms: 0 };
+                pass(&mut w, &desk, &mut now, 2000, o);
+                assert!(!visible(bar) && w.resting);
+                // Its program sleeps, so it stays where it is.
+                let note = all.window(APP, WS_POPUP, (s.2 - 396, s.3 - 200, s.2, s.3), SW_SHOWNA, false);
+                let sight = followers::Shadow { popups: vec![note as isize], bars: Box::new(|| super::bars_now(&ReadOnly)), game: Arc::default(), full: None };
+                followers::with_follower(all, sight, Choice::default(), |_| {
+                    soon("it is followed", || crate::notify::in_the_way(home));
+                    // The tray menu brings the bar, with the pointer far from every edge.
+                    now += 1000;
+                    let pace = w.step(&desk, now, true, 0, o);
+                    assert!(!visible(bar), "it waits");
+                    assert_eq!((pace, w.resting), (Pace::Quick, false));
+                    // Well before the next regular look, and past the longest wait.
+                    w.step(&desk, now + 70, true, 0, o);
+                    soon("in view", || visible(bar));
+                });
+            });
+        }
+
+        /// Hiding is off and the taskbar always shows, so no watcher runs: the follower alone has
+        /// to keep notifications off it, wherever Windows puts them.
+        #[test]
+        fn a_taskbar_that_always_shows_is_never_covered() {
+            use crate::notify::{followers, Choice, Spot};
+            on_private_desktop("notify-shown", |all| {
+                assert!(!super::super::hidden(), "nothing hides the taskbar here");
+                let s = followers::main_screen().rect;
+                // The follower may be quicker than a second look, so this does not check the place.
+                let windows_puts = |w: HWND, r: Rect| unsafe { SetWindowPos(w, null_mut(), r.0, r.1, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSENDCHANGING) };
+                let docked = (s.2 - 48, s.1, s.2, s.3);
+                let bar = all.bar(BAR, docked);
+                // Over the bar, and beside it without a gap, as when Windows knows its strip.
+                let (over, beside) = ((s.2 - 396, s.3 - 200, s.2, s.3), (s.2 - 444, s.3 - 200, s.2 - 48, s.3));
+                let top = (s.2 - 396, s.1, s.2, s.1 + 200);
+                for (own, spot, at_top) in [(over, Spot::Auto, false), (beside, Spot::Auto, false), (top, Spot::Auto, true), (over, Spot::TopRight, true), (beside, Spot::TopRight, true)] {
+                    let what = format!("{own:?}, {spot:?}");
+                    let note = all.window(APP, WS_POPUP, own, SW_HIDE, true);
+                    let sight = followers::Shadow { popups: vec![note as isize], bars: Box::new(|| super::bars_now(&ReadOnly)), game: Arc::default(), full: None };
+                    followers::with_follower(all, sight, Choice { spot, ..Choice::default() }, |_| {
+                        let clear = || {
+                            let r = rect_of(note).unwrap();
+                            // Some padding, on this side and at the top or bottom.
+                            let (side, end) = (docked.0 - r.2, if at_top { r.1 - s.1 } else { s.3 - r.3 });
+                            overlap(r, docked) == 0 && side == end && (8..=48).contains(&side)
+                        };
+                        // Twice, since Windows uses one window for all of them.
+                        for _ in 0..2 {
+                            unsafe { ShowWindow(note, SW_SHOWNA) };
+                            soon(&what, clear);
+                            // It stays there, and again after Windows has put it back once.
+                            std::thread::sleep(Duration::from_millis(300));
+                            assert!(clear(), "{what}");
+                            windows_puts(note, own);
+                            soon(&what, clear);
+                            unsafe { ShowWindow(note, SW_HIDE) };
+                            std::thread::sleep(Duration::from_millis(50));
+                            windows_puts(note, own);
+                        }
+                    });
+                    assert_eq!((rect_of(bar), visible(bar)), (Some(docked), true), "the taskbar is left alone");
+                    all.close(note);
+                }
+            });
+        }
+        #[test]
+        fn finds_full_screen_windows_behind_others() {
+            on_private_desktop("full", |all| {
+                let s = crate::notify::followers::main_screen().rect;
+                let game = all.window(APP, WS_POPUP, s, SW_SHOWNOACTIVATE, true) as isize;
+                let small = all.window(APP, WS_POPUP, (s.0, s.1, s.2, s.3 - 48), SW_SHOWNOACTIVATE, true) as isize;
+                let hidden = all.window(APP, WS_POPUP, s, SW_HIDE, true) as isize;
+                let found = super::full_screen_windows();
+                assert!(found.contains(&game) && !found.contains(&small) && !found.contains(&hidden));
+            });
+        }
+
         /// How often a notification and a bar lay over each other after a finished move, for how
         /// long in all, and how deep at most.
         fn overlaps_in_order(bar: HWND, note: HWND) -> (usize, Duration, i32) {
@@ -2831,7 +2940,7 @@ mod os {
                     };
                     run(400);
                     assert!(!visible(bar), "{what}");
-                    let sight = followers::Shadow { popups: vec![note as isize], bars: Box::new(|| super::bars_now(&ReadOnly)), game: Arc::default() };
+                    let sight = followers::Shadow { popups: vec![note as isize], bars: Box::new(|| super::bars_now(&ReadOnly)), game: Arc::default(), full: None };
                     followers::with_follower(all, sight, Choice::default(), |_| {
                         unsafe { ShowWindow(note, SW_SHOWNA) };
                         run(150);
@@ -2890,8 +2999,11 @@ mod os {
     pub fn bars_now(_desk: &Live) -> Vec<BarNow> {
         Vec::new()
     }
-    pub fn full_screen_in_front() -> bool {
-        false
+    pub fn full_screen_in_front() -> Option<Rect> {
+        None
+    }
+    pub fn full_screen_windows() -> Vec<isize> {
+        Vec::new()
     }
     pub fn save_edge(_edge: Edge) -> Result<(), String> {
         Err("Only Windows has this taskbar.".into())

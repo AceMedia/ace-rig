@@ -76,6 +76,8 @@ pub fn pick() -> Result<Option<Rgb>, String> {
 
 #[cfg(windows)]
 pub use os::pick;
+#[cfg(all(test, windows))]
+pub use os::pick_after;
 
 #[cfg(windows)]
 mod os {
@@ -92,13 +94,17 @@ mod os {
 
     static OPEN: AtomicBool = AtomicBool::new(false);
 
+    /// A square of the screen, so many pixels across, with this point in the middle.
+    pub type Screen = fn((i32, i32), i32) -> Result<Vec<Rgb>, String>;
+
     struct Picking {
+        screen: Screen,
         cover: HWND,
         glass: HWND,
         /// Our windows are left out of what is read, so the colours are exact.
         unseen: bool,
-        /// Some(None): the user changed their mind.
-        done: Option<Option<Rgb>>,
+        /// Some(Ok(None)): the user changed their mind.
+        done: Option<Result<Option<Rgb>, String>>,
     }
 
     thread_local!(static NOW: RefCell<Option<Picking>> = const { RefCell::new(None) });
@@ -136,7 +142,7 @@ mod os {
         Ok(px.into_iter().map(|c| [(c >> 16) as u8, (c >> 8) as u8, c as u8]).collect())
     }
 
-    fn end(answer: Option<Rgb>) {
+    fn end(answer: Result<Option<Rgb>, String>) {
         NOW.with_borrow_mut(|n| {
             if let Some(n) = n.as_mut().filter(|n| n.done.is_none()) {
                 n.done = Some(answer);
@@ -146,7 +152,7 @@ mod os {
     }
 
     fn take() {
-        let Some((cover, glass, unseen)) = NOW.with_borrow(|n| n.as_ref().map(|n| (n.cover, n.glass, n.unseen))) else { return };
+        let Some((cover, glass, unseen, read)) = NOW.with_borrow(|n| n.as_ref().map(|n| (n.cover, n.glass, n.unseen, n.screen))) else { return };
         let at = pointer();
         if !unseen {
             // The cover dims by one part in 255. Without it the colour is the real one.
@@ -157,12 +163,12 @@ mod os {
                 DwmFlush();
             }
         }
-        end(read(at, 1).ok().map(|c| c[0]));
+        end(read(at, 1).map(|c| c.first().copied()));
     }
 
     /// Moves the magnifier to the pointer and draws what is there now.
     fn follow() {
-        let Some(glass) = NOW.with_borrow(|n| n.as_ref().map(|n| n.glass)) else { return };
+        let Some((glass, read)) = NOW.with_borrow(|n| n.as_ref().map(|n| (n.glass, n.screen))) else { return };
         let p = pointer();
         unsafe {
             let monitor = MonitorFromPoint(POINT { x: p.0, y: p.1 }, MONITOR_DEFAULTTONEAREST);
@@ -172,7 +178,10 @@ mod os {
             let (mut dpi, mut other) = (96, 96);
             GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut other);
             let zoom = (10 * dpi as i32 / 96).max(6);
-            let Ok(square) = read(p, ACROSS) else { return };
+            let square = match read(p, ACROSS) {
+                Ok(s) => s,
+                Err(e) => return end(Err(e)),
+            };
             let (w, h, px) = magnifier(&square, zoom);
             let r: RECT = m.rcMonitor;
             let to = beside(p, (w, h), (r.left, r.top, r.right, r.bottom), ACROSS + zoom);
@@ -198,18 +207,18 @@ mod os {
         match m {
             // On release, so that nothing under it gets half a click.
             WM_LBUTTONUP => take(),
-            WM_RBUTTONUP | WM_CLOSE => end(None),
-            WM_ACTIVATE if a & 0xffff == WA_INACTIVE as usize => end(None),
+            WM_RBUTTONUP | WM_CLOSE => end(Ok(None)),
+            WM_ACTIVATE if a & 0xffff == WA_INACTIVE as usize => end(Ok(None)),
             WM_TIMER | WM_MOUSEMOVE => follow(),
             WM_KEYDOWN => {
                 let step = if GetKeyState(VK_SHIFT as i32) < 0 { 10 } else { 1 };
-                let mut by = |x: i32, y: i32| {
+                let by = |x: i32, y: i32| {
                     let p = pointer();
                     SetCursorPos(p.0 + x * step, p.1 + y * step);
                     follow();
                 };
                 match a as u16 {
-                    VK_ESCAPE => end(None),
+                    VK_ESCAPE => end(Ok(None)),
                     VK_RETURN | VK_SPACE => take(),
                     VK_LEFT => by(-1, 0),
                     VK_RIGHT => by(1, 0),
@@ -223,18 +232,21 @@ mod os {
         0
     }
 
-    fn run() -> Result<Option<Rgb>, String> {
+    /// `pretend` stands in for the screen in tests. Out of sight there is no keyboard either.
+    fn run(pretend: Option<Screen>) -> Result<Option<Rgb>, String> {
         let failed = |what: &str| format!("Windows did not make the {what}: {}", std::io::Error::last_os_error());
         unsafe {
             SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             let here = GetModuleHandleW(std::ptr::null());
             let (name, plain) = (wide("AceRigEyedropper"), wide("AceRigMagnifier"));
             let mut c: WNDCLASSW = std::mem::zeroed();
-            (c.lpfnWndProc, c.hInstance, c.lpszClassName) = (Some(cover), here, name.as_ptr());
+            c.lpfnWndProc = Some(cover);
+            (c.hInstance, c.lpszClassName) = (here, name.as_ptr());
             (c.hCursor, c.hbrBackground) = (LoadCursorW(std::ptr::null_mut(), IDC_CROSS), GetStockObject(BLACK_BRUSH));
             // Both fail when they are there already, which is fine.
             RegisterClassW(&c);
-            (c.lpfnWndProc, c.lpszClassName) = (Some(DefWindowProcW), plain.as_ptr());
+            c.lpfnWndProc = Some(DefWindowProcW);
+            c.lpszClassName = plain.as_ptr();
             RegisterClassW(&c);
             let m = |n| GetSystemMetrics(n);
             let title = wide("Pick a colour. Arrow keys move, Enter picks, Escape cancels.");
@@ -255,9 +267,9 @@ mod os {
             // All but clear: a window that is quite clear would let the press through.
             SetLayeredWindowAttributes(over, 0, 1, LWA_ALPHA);
             let unseen = SetWindowDisplayAffinity(over, WDA_EXCLUDEFROMCAPTURE) != 0 && SetWindowDisplayAffinity(glass, WDA_EXCLUDEFROMCAPTURE) != 0;
-            NOW.set(Some(Picking { cover: over, glass, unseen, done: None }));
+            NOW.set(Some(Picking { screen: pretend.unwrap_or(read), cover: over, glass, unseen, done: None }));
             ShowWindow(over, SW_SHOW);
-            let front = SetForegroundWindow(over) != 0;
+            let front = SetForegroundWindow(over) != 0 || pretend.is_some();
             SetFocus(over);
             follow();
             ShowWindow(glass, SW_SHOWNOACTIVATE);
@@ -269,20 +281,29 @@ mod os {
                     DispatchMessageW(&msg);
                 }
             }
-            let answer = NOW.take().and_then(|n| n.done).flatten();
+            let answer = NOW.take().and_then(|n| n.done).unwrap_or(Ok(None));
             DestroyWindow(over);
             // Without the keyboard there would be no Escape.
-            if front { Ok(answer) } else { Err("Windows did not let Ace Rig come to the front. Try again.".into()) }
+            if front { answer } else { Err("Windows did not let Ace Rig come to the front. Try again.".into()) }
         }
     }
 
     /// Waits until the user has picked a colour or changed their mind.
     pub fn pick() -> Result<Option<Rgb>, String> {
+        pick_after(|| {}, None)
+    }
+
+    /// `first` runs on the thread of the windows, before they are made.
+    pub fn pick_after(first: fn(), pretend: Option<Screen>) -> Result<Option<Rgb>, String> {
         if OPEN.swap(true, Ordering::SeqCst) {
             return Err("The eyedropper is already open.".into());
         }
         // A thread of its own: its windows and their messages end with it.
-        let done = std::thread::spawn(run).join().unwrap_or_else(|_| Err("The eyedropper stopped unexpectedly.".into()));
+        let done = std::thread::spawn(move || {
+            first();
+            run(pretend)
+        })
+        .join().unwrap_or_else(|_| Err("The eyedropper stopped unexpectedly.".into()));
         OPEN.store(false, Ordering::SeqCst);
         done
     }
