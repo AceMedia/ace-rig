@@ -3,6 +3,8 @@
 mod bar;
 #[allow(dead_code)]
 mod controls;
+#[allow(dead_code)]
+mod dock_tray;
 mod game;
 mod gpu;
 mod hook;
