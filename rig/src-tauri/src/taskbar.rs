@@ -372,11 +372,6 @@ impl Reveal {
         }
         now < self.until
     }
-
-    /// The pointer rests on the edge, or it is about to go.
-    pub(crate) fn pending(&self, now: u64) -> bool {
-        self.touched.is_some() || now < self.until
-    }
 }
 
 /// The registry's number for each edge.
@@ -2307,6 +2302,48 @@ mod os {
                 desk.pointer.set(away);
                 pass(&mut w, &desk, &mut now, 1200, o);
                 assert!(!visible(bar) && !w.visiting());
+            });
+        }
+
+        /// A strip that always shows keeps maximised windows beside it, on every edge, and gives
+        /// the room back when the dock goes, also after a crash.
+        #[test]
+        fn windows_make_room_for_a_dock_and_get_it_back() {
+            on_private_desktop("room", |all| {
+                let s = real_screen();
+                let o = HideOptions { reveal_ms: 0, linger_ms: 0, slide_ms: 0 };
+                for crash in [false, true] {
+                    for (sides, area) in [([0, 32, 0, 0], (s.0, s.1 + 32, s.2, s.3)), ([0, 32, 76, 0], (s.0, s.1 + 32, s.2 - 76, s.3)), ([0, 0, 0, 48], (s.0, s.1, s.2, s.3 - 48))] {
+                        let docked = (s.0, s.3 - 60, s.2, s.3);
+                        let before = (s.0, s.1, s.2, docked.1);
+                        let desk = FakeDesk::new(vec![Monitor { rect: s, work: before, primary: true }]);
+                        let bar = all.bar(BAR, docked);
+                        let w = all.maximised(grow(before, 8));
+                        room::want(vec![room::Room { screen: s, sides }]);
+                        let (mut watcher, mut now) = (Watcher { tuck: Tuck::Away, ..Watcher::default() }, 1000);
+                        pass(&mut watcher, &desk, &mut now, 1500, o);
+                        assert!(!visible(bar));
+                        assert_eq!(desk.work(0), area, "{sides:?}");
+                        fits(w, before, area, || pass(&mut watcher, &desk, &mut now, 1500, o));
+                        // Explorer takes its strip back while the dock stands: it is claimed again.
+                        desk.set_work((s.0, area.1, s.2, docked.1));
+                        pass(&mut watcher, &desk, &mut now, 1500, o);
+                        assert_eq!(desk.work(0), area, "claimed again");
+                        if crash {
+                            // Only the note is left of it. The guard has nothing else either.
+                            drop(watcher);
+                            room::want(Vec::new());
+                            room::reload();
+                            assert_eq!(room::had(s), sides);
+                        }
+                        restore(&desk);
+                        assert_eq!(desk.work(0), before, "{sides:?}");
+                        soon("the taskbar is back", || visible(bar) && rect_of(bar) == Some(docked));
+                        assert!(room::taken().is_empty());
+                        all.close(w);
+                        all.close(bar);
+                    }
+                }
             });
         }
 

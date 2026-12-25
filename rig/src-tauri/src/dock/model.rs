@@ -223,10 +223,6 @@ impl Piece {
         self
     }
 
-    pub fn ready(&self) -> bool {
-        KINDS.iter().any(|k| k.0 == self.kind && k.2)
-    }
-
     pub fn flag(&self, key: &str, default: bool) -> bool {
         self.options.get(key).and_then(Value::as_bool).unwrap_or(default)
     }
@@ -366,6 +362,7 @@ impl Skin {
     }
 
     /// How wide the border is drawn. A clear one is none.
+    #[cfg(test)]
     pub fn border(&self) -> u32 {
         if self.seen() && self.border_colour.shows() {
             self.border

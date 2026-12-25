@@ -171,7 +171,7 @@ impl Shell {
                 })
                 .clone();
             keys.push(key);
-            if app.is_empty() || (pid == own && class.starts_with("AceRig")) {
+            if app.is_empty() || (pid == own && class.starts_with("AceRig") && !class.starts_with("AceRigStandIn")) {
                 continue;
             }
             let rect = frame_of(w);

@@ -11,6 +11,7 @@
 use super::model::{Dock, Screens, Show};
 use crate::taskbar::{Edge, Rect};
 use serde::{Deserialize, Serialize};
+#[cfg(not(test))]
 use std::sync::Mutex;
 
 /// How much is taken on the left, top, right and bottom.
@@ -22,14 +23,28 @@ pub struct Room {
     pub sides: Sides,
 }
 
-/// What the dock wants free now, and what it has taken.
-static WANTED: Mutex<Vec<Room>> = Mutex::new(Vec::new());
-static TAKEN: Mutex<Option<Vec<Room>>> = Mutex::new(None);
-
-fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
+#[derive(Default)]
+struct Held {
+    /// What the dock wants free now.
+    wanted: Vec<Room>,
+    /// What it has taken. None until the note was read.
+    taken: Option<Vec<Room>>,
+    /// Work areas a maximised window on a screen may still have the size of.
+    old: Vec<(Rect, Rect)>,
 }
 
+#[cfg(not(test))]
+fn held<T>(f: impl FnOnce(&mut Held) -> T) -> T {
+    static HELD: Mutex<Held> = Mutex::new(Held { wanted: Vec::new(), taken: None, old: Vec::new() });
+    f(&mut HELD.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// Tests run side by side and each has a desktop of its own, so each has its own of this too.
+#[cfg(test)]
+fn held<T>(f: impl FnOnce(&mut Held) -> T) -> T {
+    thread_local!(static HELD: std::cell::RefCell<Held> = std::cell::RefCell::default());
+    HELD.with(|h| f(&mut h.borrow_mut()))
+}
 fn side(edge: Edge) -> usize {
     match edge {
         Edge::Left => 0,
@@ -101,34 +116,32 @@ pub fn refit(win: Rect, olds: &[Rect], new: Rect) -> Option<Rect> {
     Some((new.0 - b, new.1 - b, new.2 + b, new.3 + b))
 }
 
-/// Work areas a maximised window on a screen may still have the size of.
-static OLD: Mutex<Vec<(Rect, Rect)>> = Mutex::new(Vec::new());
-
 pub fn remember(screen: Rect, area: Rect) {
     const MOST: usize = 16;
-    let mut old = locked(&OLD);
-    if !old.contains(&(screen, area)) {
-        old.push((screen, area));
-        let n = old.len();
-        old.drain(..n.saturating_sub(MOST));
-    }
+    held(|h| {
+        if !h.old.contains(&(screen, area)) {
+            h.old.push((screen, area));
+            let n = h.old.len();
+            h.old.drain(..n.saturating_sub(MOST));
+        }
+    });
 }
 
 pub fn olds(screen: Rect) -> Vec<Rect> {
-    locked(&OLD).iter().filter(|o| o.0 == screen).map(|o| o.1).collect()
+    held(|h| h.old.iter().filter(|o| o.0 == screen).map(|o| o.1).collect())
 }
 
 pub fn want(rooms: Vec<Room>) {
-    *locked(&WANTED) = rooms;
+    held(|h| h.wanted = rooms);
 }
 
 pub fn wanted(screen: Rect) -> Sides {
-    locked(&WANTED).iter().find(|r| r.screen == screen).map_or([0; 4], |r| r.sides)
+    held(|h| h.wanted.iter().find(|r| r.screen == screen).map_or([0; 4], |r| r.sides))
 }
 
 /// What is taken now, or what an earlier run left taken.
 pub fn taken() -> Vec<Room> {
-    locked(&TAKEN).get_or_insert_with(load).clone()
+    held(|h| h.taken.get_or_insert_with(load).clone())
 }
 
 pub fn had(screen: Rect) -> Sides {
@@ -138,60 +151,61 @@ pub fn had(screen: Rect) -> Sides {
 /// Notes what is about to be taken on a screen. False if it could not be written, and then it
 /// must not be taken.
 pub fn note(screen: Rect, sides: Sides) -> bool {
-    let mut held = locked(&TAKEN);
-    let mut all = held.get_or_insert_with(load).clone();
-    all.retain(|r| r.screen != screen);
-    if sides != [0; 4] {
-        all.push(Room { screen, sides });
-    }
-    if held.as_ref().is_some_and(|h| h.len() == all.len() && h.iter().all(|r| all.contains(r))) {
-        return true;
-    }
-    if save(&all).is_err() {
-        return false;
-    }
-    *held = Some(all);
-    true
+    held(|h| {
+        let now = h.taken.get_or_insert_with(load);
+        let mut all: Vec<Room> = now.iter().filter(|r| r.screen != screen).copied().collect();
+        if sides != [0; 4] {
+            all.push(Room { screen, sides });
+        }
+        if now.len() == all.len() && now.iter().all(|r| all.contains(r)) {
+            return true;
+        }
+        if save(&all).is_err() {
+            return false;
+        }
+        *now = all;
+        true
+    })
 }
 
 /// Reads the note again. The guard does this once Ace Rig is gone, when what it knows is old.
 pub fn reload() {
-    *locked(&TAKEN) = Some(load());
+    let now = load();
+    held(|h| h.taken = Some(now));
 }
 
-/// Tests keep the note in memory only.
-#[cfg(not(test))]
-fn file() -> std::path::PathBuf {
-    crate::data_dir().join("dock-room.json")
+fn read(file: &std::path::Path) -> Vec<Room> {
+    std::fs::read_to_string(file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
-#[cfg(not(test))]
-fn load() -> Vec<Room> {
-    std::fs::read_to_string(file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
-}
-
-#[cfg(not(test))]
-fn save(all: &[Room]) -> std::io::Result<()> {
+fn write(file: &std::path::Path, all: &[Room]) -> std::io::Result<()> {
     if all.is_empty() {
-        return match std::fs::remove_file(file()) {
+        return match std::fs::remove_file(file) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
         };
     }
-    std::fs::create_dir_all(crate::data_dir())?;
-    std::fs::write(file(), serde_json::to_string(all)?)
+    if let Some(folder) = file.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    std::fs::write(file, serde_json::to_string(all)?)
 }
 
-#[cfg(test)]
+/// Tests have a note of their own for each thread.
+fn file() -> std::path::PathBuf {
+    if cfg!(test) {
+        return std::env::temp_dir().join(format!("ace-rig-test-room-{}-{:?}.json", std::process::id(), std::thread::current().id()));
+    }
+    crate::data_dir().join("dock-room.json")
+}
+
 fn load() -> Vec<Room> {
-    Vec::new()
+    read(&file())
 }
 
-#[cfg(test)]
-fn save(_all: &[Room]) -> std::io::Result<()> {
-    Ok(())
+fn save(all: &[Room]) -> std::io::Result<()> {
+    write(&file(), all)
 }
-
 #[cfg(test)]
 mod tests {
     use super::super::model::{preset, Strip};

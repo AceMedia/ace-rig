@@ -90,10 +90,6 @@ impl Part {
         Out { far: ease(done), moving: self.slide.moving() }
     }
 
-    /// It is waiting to come or to go, so it is worth looking again soon.
-    pub fn waiting(&self, now: u64) -> bool {
-        self.reveal.pending(now)
-    }
 }
 
 /// A window as far as it matters for a dock, from the top down.

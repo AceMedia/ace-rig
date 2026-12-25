@@ -36,7 +36,9 @@ pub struct Bar {
     pub look: Look,
     pub drag_resize: bool,
     pub context_menu: bool,
-    /// Ace Rig's own dock stands in for it now, so it is tucked away. Never saved.
+    /// Ace Rig's own dock is to stand in for it. It keeps Windows' own size from the start then:
+    /// a size of ours given at sign-in, before the dock is up, would keep it from hiding until
+    /// the next one. Not saved here.
     #[serde(skip)]
     pub tucked: bool,
 }
@@ -351,9 +353,8 @@ fn edge_now() -> Option<Edge> {
 }
 
 fn saved(app: &AppHandle) -> Bar {
-    let mut bar = app.state::<AppState>().settings.lock().unwrap().taskbar.clone();
-    bar.tucked = dock::stands();
-    bar
+    let settings = app.state::<AppState>().settings.lock().unwrap().clone();
+    Bar { tucked: settings.dock.on, ..settings.taskbar }
 }
 
 /// Changes the saved choices. Nothing changes if they cannot be written.
@@ -361,7 +362,7 @@ fn update(app: &AppHandle, f: impl FnOnce(&mut Bar) -> Result<(), String>) -> Re
     let state = app.state::<AppState>();
     let mut settings = state.settings.lock().unwrap();
     let mut next = settings.clone();
-    next.taskbar.tucked = dock::stands();
+    next.taskbar.tucked = next.dock.on;
     f(&mut next.taskbar)?;
     store_settings(&next)?;
     hook::allow(next.taskbar.allowed);
@@ -431,7 +432,7 @@ fn popup_open(app: &AppHandle) -> bool {
 
 /// Whether to hide it now. Not while this Explorer may bring back a size of ours.
 pub fn hides(bar: &Bar) -> bool {
-    bar.away() && !hook::used()
+    (bar.hide || (bar.tucked && dock::stands())) && !hook::used()
 }
 
 /// Hides or shows the taskbar as the saved choice says. One at a time, and never on the way
@@ -444,7 +445,7 @@ fn apply_hide(app: &AppHandle) {
     }
     let bar = saved(app);
     taskbar::set_hide_options(bar.hide_options());
-    taskbar::set_tuck(tuck(&bar, app.state::<AppState>().settings.lock().unwrap().dock.taskbar_with_start));
+    taskbar::set_tuck(tuck(bar.tucked && dock::stands(), app.state::<AppState>().settings.lock().unwrap().dock.taskbar_with_start));
     let hide = hides(&bar);
     if hide == taskbar::hidden() {
         return;
@@ -669,8 +670,8 @@ pub fn set_hide(app: &AppHandle, on: bool) -> Result<(), String> {
 }
 
 /// How the dock wants it: with none standing, exactly as before there was one.
-fn tuck(bar: &Bar, with_start: bool) -> taskbar::Tuck {
-    match (bar.tucked, with_start) {
+fn tuck(stands: bool, with_start: bool) -> taskbar::Tuck {
+    match (stands, with_start) {
         (false, _) => taskbar::Tuck::No,
         (true, false) => taskbar::Tuck::Away,
         (true, true) => taskbar::Tuck::WithStart,
@@ -1034,9 +1035,10 @@ mod tests {
         assert_eq!(b.change(&Change { preset: Some("dock".into()), ..Change::default() }, Edge::Bottom), Err(NOT_WITH_DOCK.into()));
         // How it comes and goes is the dock's too, so that can be changed.
         b.change(&Change { slide_ms: Some(300), ..Change::default() }, Edge::Bottom).unwrap();
-        assert_eq!((tuck(&b, false), tuck(&b, true)), (taskbar::Tuck::Away, taskbar::Tuck::WithStart));
-        assert_eq!((tuck(&own, false), tuck(&own, true)), (taskbar::Tuck::No, taskbar::Tuck::No));
-        // Never in the settings file: after a crash the taskbar must not be thought away.
+        assert_eq!((tuck(true, false), tuck(true, true)), (taskbar::Tuck::Away, taskbar::Tuck::WithStart));
+        assert_eq!((tuck(false, false), tuck(false, true)), (taskbar::Tuck::No, taskbar::Tuck::No));
+        // With no dock standing, one that is only wanted does not take the taskbar away.
+        assert!(!dock::stands() && !hides(&b));
         let read: Bar = serde_json::from_value(serde_json::to_value(&b).unwrap()).unwrap();
         assert_eq!(read, Bar { slide_ms: 300, ..own });
     }

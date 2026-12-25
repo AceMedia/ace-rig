@@ -197,6 +197,8 @@ impl Host {
 // ---------- the worker ----------
 
 fn worker(shared: &Shared, orders: Orders, jobs: mpsc::Receiver<Job>, ask: &(dyn Fn(Ask) + Send + Sync)) {
+    #[cfg(test)]
+    tests::enter();
     unsafe {
         let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
     }
@@ -299,6 +301,8 @@ fn carry_out(act: Act, app: &App, dock: &Dock, windows: &[Window], ask: &(dyn Fn
 // ---------- the tray ----------
 
 fn tray_worker(shared: &Shared, source: &dyn TraySource, jobs: mpsc::Receiver<TrayJob>, work: &Sender<Job>, ask: &(dyn Fn(Ask) + Send + Sync)) {
+    #[cfg(test)]
+    tests::enter();
     let changes = source.watch();
     let mut drawn: HashMap<String, usize> = HashMap::new();
     let mut first = true;
@@ -365,6 +369,15 @@ fn hand_over(source: &dyn TraySource, icon: Option<Rect>, hidden: bool, was: (i3
 // ---------- the drawing thread ----------
 
 fn pointer() -> (i32, i32) {
+    // A private desktop has no pointer, and the real one is the user's.
+    #[cfg(test)]
+    return tests::pointer();
+    #[cfg(not(test))]
+    real_pointer()
+}
+
+#[cfg_attr(test, allow(dead_code))]
+fn real_pointer() -> (i32, i32) {
     let mut p = POINT { x: i32::MIN, y: i32::MIN };
     unsafe { GetCursorPos(&mut p) };
     (p.x, p.y)
@@ -571,6 +584,8 @@ struct Desk<'a> {
 }
 
 fn run(shared: &Shared, work: &Sender<Job>, tray: &Sender<TrayJob>, up: &Sender<Result<(), String>>) -> Result<(), String> {
+    #[cfg(test)]
+    tests::enter();
     // start reports this one, so the thread does not.
     let failed = |e: String| {
         shared.stop.store(true, Ordering::SeqCst);
@@ -650,6 +665,8 @@ impl Desk<'_> {
                 return Ok(());
             }
             let now = now_ms();
+            #[cfg(test)]
+            tests::each_round();
             // Many at once is one look, and not more than one each 50 ms.
             if HOOK_SAID.get() && now >= looked + 50 {
                 HOOK_SAID.set(false);
@@ -1137,5 +1154,420 @@ fn show_menu(owner: HWND, lines: &[&str], at: (i32, i32)) -> Option<usize> {
             return None;
         }
         Some(chosen as usize - 1)
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::super::model::{Group as GroupModel, Piece, Place, Skin, Strip as StripModel};
+    use super::*;
+    use crate::colour::{Colour, Fill};
+    use crate::dock::model::Paint;
+    use crate::dock_tray::{Health, TrayChange, TrayIcon};
+    use crate::taskbar::stand_ins::{on_private_desktop, StandIns, APP};
+    use crate::taskbar::Edge;
+    use std::sync::atomic::{AtomicIsize, AtomicUsize};
+    use windows_sys::Win32::System::StationsAndDesktops::SetThreadDesktop;
+
+    static DESKTOP: AtomicIsize = AtomicIsize::new(0);
+    static POINTER: Mutex<(i32, i32)> = Mutex::new((0, 0));
+    static ROUNDS: AtomicUsize = AtomicUsize::new(0);
+    static STALL_MS: AtomicU64 = AtomicU64::new(0);
+    static BREAK: AtomicBool = AtomicBool::new(false);
+    /// One dock at a time: they share the pointer above.
+    static ALONE: Mutex<()> = Mutex::new(());
+
+    pub(super) fn enter() {
+        assert!(unsafe { SetThreadDesktop(DESKTOP.load(Ordering::SeqCst) as _) } != 0);
+    }
+
+    pub(super) fn pointer() -> (i32, i32) {
+        *locked(&POINTER)
+    }
+
+    pub(super) fn each_round() {
+        ROUNDS.fetch_add(1, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(STALL_MS.swap(0, Ordering::SeqCst)));
+        assert!(!BREAK.swap(false, Ordering::SeqCst), "broken on purpose");
+    }
+
+    fn point_at(p: (i32, i32)) {
+        *locked(&POINTER) = p;
+    }
+
+    struct FakeTray;
+
+    impl TraySource for FakeTray {
+        fn icons(&self) -> Vec<TrayIcon> {
+            ["one", "two"].iter().map(|id| TrayIcon { id: id.to_string(), program: String::new(), tooltip: id.to_string(), picture: None, place: dock_tray::Place::Shown, balloon: None, clickable: true, has_menu: false }).collect()
+        }
+        fn health(&self) -> Health {
+            Health::Good
+        }
+        fn watch(&self) -> mpsc::Receiver<TrayChange> {
+            mpsc::channel().1
+        }
+        fn act(&self, id: &str, action: TrayAction, _at: (i32, i32)) -> Result<Outcome, String> {
+            locked(&TRAYED).push((id.to_string(), action));
+            Ok(Outcome::Sent)
+        }
+        fn open_hidden(&self) -> Result<Outcome, String> {
+            Ok(Outcome::Sent)
+        }
+    }
+    static TRAYED: Mutex<Vec<(String, TrayAction)>> = Mutex::new(Vec::new());
+
+    const TIMES: HideOptions = HideOptions { reveal_ms: 0, linger_ms: 100, slide_ms: 120 };
+
+    fn glass() -> Skin {
+        Skin { back: Paint::Own(Fill::Plain(Colour([200, 40, 40, 160]))), glass: true, radius: 20, border: 2, shadow: 24, glow: 8, ..Skin::none() }
+    }
+
+    /// The owner's picture: apps in the middle of the right edge, tray and clock below them.
+    fn side(apps: Show, tray: Show) -> Dock {
+        let group = |id: &str, place, show, kinds: &[&str]| GroupModel { id: id.into(), name: id.into(), place, show: Some(show), skin: glass(), pieces: kinds.iter().map(|k| Piece::of(k)).collect(), ..GroupModel::default() };
+        let groups = vec![group("apps", Place::Center, apps, &["launcher", "apps"]), group("tray", Place::End, tray, &["tray", "clock"])];
+        Dock { on: true, strips: vec![StripModel { id: "side".into(), edge: Edge::Right, thickness: 68, icon: 44, grow: 160, groups, ..StripModel::default() }], ..Dock::default() }
+    }
+
+    struct Run {
+        host: Option<Host>,
+        ended: Arc<AtomicBool>,
+        screen: Rect,
+    }
+
+    impl Run {
+        fn start(all: &StandIns, dock: Dock) -> Run {
+            DESKTOP.store(all.desktop, Ordering::SeqCst);
+            let screen = shell::screens().into_iter().find(|s| s.1).unwrap().0;
+            point_at(((screen.0 + screen.2) / 2, (screen.1 + screen.3) / 2));
+            locked(&TRAYED).clear();
+            let ended = Arc::new(AtomicBool::new(false));
+            let e = ended.clone();
+            let host = Host::start(Orders { dock, times: TIMES }, Arc::new(FakeTray), |_| {}, move || e.store(true, Ordering::SeqCst)).unwrap();
+            Run { host: Some(host), ended, screen }
+        }
+        fn stop(mut self) {
+            self.host.take().unwrap().stop();
+            soon("its windows are gone", || shown(TOUCH_CLASS).is_empty() && shown(PAINT_CLASS).is_empty());
+        }
+    }
+
+    fn soon(what: &str, ok: impl Fn() -> bool) {
+        let begun = Instant::now();
+        while !ok() {
+            assert!(begun.elapsed() < Duration::from_secs(8), "never happened: {what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Windows of a class that are in view on this desktop, with where they are.
+    fn shown(class: &str) -> Vec<(HWND, Rect)> {
+        let (name, mut w, mut all) = (wide(class), null_mut(), Vec::new());
+        loop {
+            w = unsafe { FindWindowExW(null_mut(), w, name.as_ptr(), null()) };
+            if w.is_null() {
+                return all;
+            }
+            let mut r = windows_sys::Win32::Foundation::RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            if unsafe { IsWindowVisible(w) != 0 && GetWindowRect(w, &mut r) != 0 } {
+                all.push((w, (r.left, r.top, r.right, r.bottom)));
+            }
+        }
+    }
+
+    fn class_at(p: (i32, i32)) -> String {
+        let w = unsafe { WindowFromPoint(POINT { x: p.0, y: p.1 }) };
+        let mut b = [0u16; 64];
+        let n = unsafe { GetClassNameW(w, b.as_mut_ptr(), 64) }.max(0) as usize;
+        String::from_utf16_lossy(&b[..n])
+    }
+
+    fn middle(r: Rect) -> (i32, i32) {
+        ((r.0 + r.2) / 2, (r.1 + r.3) / 2)
+    }
+
+    fn app(all: &StandIns, title: &str, r: Rect) -> HWND {
+        let w = all.window(APP, WS_OVERLAPPEDWINDOW, r, SW_SHOWNA, true);
+        unsafe { SetWindowTextW(w, wide(title).as_ptr()) };
+        w
+    }
+
+    fn click(w: HWND, at: (i32, i32), down: u32, up: u32) {
+        let mut p = POINT { x: at.0, y: at.1 };
+        unsafe {
+            windows_sys::Win32::Graphics::Gdi::ScreenToClient(w, &mut p);
+            let lp = ((p.y as u16 as isize) << 16) | p.x as u16 as isize;
+            PostMessageW(w, down, 0, lp);
+            PostMessageW(w, up, 0, lp);
+        }
+    }
+
+    fn with_dock(name: &str, test: impl FnOnce(&StandIns) + Send + 'static) {
+        let _one = locked(&ALONE);
+        on_private_desktop(name, test);
+    }
+
+    #[test]
+    fn each_group_comes_at_its_own_part_of_the_edge_and_takes_the_pointer_only_there() {
+        with_dock("dock-zones", |all| {
+            let run = Run::start(all, side(Show::Hide, Show::Hide));
+            let s = run.screen;
+            let below = app(all, "Below", (s.0, s.1, s.2, s.3));
+            std::thread::sleep(Duration::from_millis(400));
+            assert!(shown(TOUCH_CLASS).is_empty() && shown(PAINT_CLASS).is_empty(), "nothing lies over anything while hidden");
+
+            let middle_y = (s.1 + s.3) / 2;
+            point_at((s.2 - 1, middle_y));
+            soon("the apps come", || shown(TOUCH_CLASS).len() == 1);
+            let apps = shown(TOUCH_CLASS)[0].1;
+            assert!(apps.1 < middle_y && apps.3 > middle_y && apps.2 == s.2, "{apps:?}");
+            assert_eq!(class_at(middle(apps)), TOUCH_CLASS);
+            assert_eq!(class_at((s.2 - 1, middle_y)), TOUCH_CLASS, "pushed against the edge it still counts");
+            // The drawing reaches further, for its shadow, and the pointer goes through that.
+            let paint = shown(PAINT_CLASS)[0].1;
+            assert!(paint.0 < apps.0 && paint.1 < apps.1);
+            assert_eq!(class_at((apps.0 - 4, middle_y)), APP);
+            assert_eq!(class_at((s.2 - 10, apps.1 - 6)), APP);
+
+            point_at((s.2 - 1, s.3 - 2));
+            soon("the tray comes and the apps go", || shown(TOUCH_CLASS).len() == 1 && shown(TOUCH_CLASS)[0].1 .1 > apps.3);
+            point_at((s.0 + 200, s.1 + 200));
+            soon("both are gone", || shown(TOUCH_CLASS).is_empty() && shown(PAINT_CLASS).is_empty());
+            all.close(below);
+            run.stop();
+        });
+    }
+
+    #[test]
+    fn an_app_that_fills_the_screen_has_it_to_itself() {
+        with_dock("dock-game", |all| {
+            let run = Run::start(all, side(Show::Always, Show::Always));
+            soon("it stands", || shown(TOUCH_CLASS).len() == 2 && shown(PAINT_CLASS).len() == 1);
+            let game = all.window(APP, WS_POPUP, run.screen, SW_SHOWNA, true);
+            unsafe { SetWindowTextW(game, wide("Game").as_ptr()) };
+            soon("it makes way", || shown(TOUCH_CLASS).is_empty() && shown(PAINT_CLASS).is_empty());
+            point_at((run.screen.2 - 1, (run.screen.1 + run.screen.3) / 2));
+            std::thread::sleep(Duration::from_millis(400));
+            assert!(shown(PAINT_CLASS).is_empty(), "not even at a touch of the edge");
+            all.close(game);
+            soon("it is back", || shown(PAINT_CLASS).len() == 1);
+            run.stop();
+        });
+    }
+
+    #[test]
+    fn one_group_gives_way_to_a_window_and_the_other_stays() {
+        with_dock("dock-cover", |all| {
+            let run = Run::start(all, side(Show::Cover, Show::Always));
+            soon("it stands", || shown(TOUCH_CLASS).len() == 2);
+            let s = run.screen;
+            let mid = (s.1 + s.3) / 2;
+            let w = app(all, "Over it", (s.2 - 400, mid - 100, s.2, mid + 100));
+            soon("only the apps go", || shown(TOUCH_CLASS).len() == 1 && shown(TOUCH_CLASS)[0].1 .1 > mid);
+            unsafe { SetWindowPos(w, null_mut(), s.0 + 50, s.1 + 50, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) };
+            soon("and come back", || shown(TOUCH_CLASS).len() == 2);
+            run.stop();
+        });
+    }
+
+    #[test]
+    fn it_grows_shows_windows_and_does_what_is_clicked() {
+        with_dock("dock-use", |all| {
+            let s = shell::screens().into_iter().find(|s| s.1).unwrap().0;
+            let (a, b) = (app(all, "First", (s.0 + 50, s.1 + 50, s.0 + 650, s.1 + 450)), app(all, "Second", (s.0 + 80, s.1 + 80, s.0 + 680, s.1 + 480)));
+            let run = Run::start(all, side(Show::Always, Show::Always));
+            let apps = || shown(TOUCH_CLASS).into_iter().min_by_key(|t| t.1 .1);
+            soon("it stands", || shown(TOUCH_CLASS).len() == 2);
+            let (touch, rest) = apps().unwrap();
+            // Start, and below it the one app both windows belong to.
+            let at = ((rest.0 + rest.2) / 2, rest.1 + (rest.3 - rest.1) * 3 / 4);
+            point_at(at);
+            soon("it grows", || apps().is_some_and(|t| t.1 .3 - t.1 .1 > rest.3 - rest.1 + 10));
+            soon("its windows are shown", || shown(PREVIEW_CLASS).len() == 1);
+            let preview = shown(PREVIEW_CLASS)[0].1;
+            assert!(preview.2 <= rest.0 && preview.3 - preview.1 > 150, "two pictures, beside the dock: {preview:?}");
+
+            // A press on the lower picture brings that window up from where it was put away.
+            unsafe { ShowWindow(a, SW_SHOWMINNOACTIVE) };
+            unsafe { ShowWindow(b, SW_SHOWMINNOACTIVE) };
+            let w = shown(PREVIEW_CLASS)[0].0;
+            click(w, (middle(preview).0, preview.3 - 30), WM_LBUTTONDOWN, WM_LBUTTONUP);
+            soon("it comes up", || shell::minimised(a as isize) != shell::minimised(b as isize));
+            soon("the pictures go", || shown(PREVIEW_CLASS).is_empty());
+
+            // Let go elsewhere and nothing happens.
+            unsafe { ShowWindow(a, SW_SHOWMINNOACTIVE) };
+            unsafe { ShowWindow(b, SW_SHOWMINNOACTIVE) };
+            std::thread::sleep(Duration::from_millis(1200));
+            click(touch, at, WM_LBUTTONDOWN, WM_NULL);
+            click(touch, (at.0, rest.1 + 20), WM_NULL, WM_LBUTTONUP);
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(shell::minimised(a as isize) && shell::minimised(b as isize));
+            click(touch, at, WM_LBUTTONDOWN, WM_LBUTTONUP);
+            soon("a click brings the last one up", || shell::minimised(a as isize) != shell::minimised(b as isize));
+
+            point_at((s.0 + 300, s.1 + 700));
+            soon("it is as small as before", || apps().is_some_and(|t| t.1 == rest));
+
+            // A tray icon hears of its click.
+            let (tray, r) = shown(TOUCH_CLASS).into_iter().max_by_key(|t| t.1 .1).unwrap();
+            click(tray, ((r.0 + r.2) / 2, r.1 + 30), WM_LBUTTONDOWN, WM_LBUTTONUP);
+            soon("the tray hears it", || locked(&TRAYED).as_slice() == [("one".to_string(), TrayAction::LeftClick)]);
+            run.stop();
+        });
+    }
+
+    #[test]
+    fn a_change_shows_at_once_and_off_is_off() {
+        with_dock("dock-change", |all| {
+            let run = Run::start(all, side(Show::Always, Show::Always));
+            soon("it stands", || shown(TOUCH_CLASS).len() == 2);
+            let wide_before = shown(TOUCH_CLASS)[0].1;
+            let mut dock = side(Show::Always, Show::Always);
+            dock.strips[0].thickness = 120;
+            run.host.as_ref().unwrap().give(Orders { dock, times: TIMES });
+            soon("it is wider", || shown(TOUCH_CLASS).first().is_some_and(|t| t.1 .2 - t.1 .0 > wide_before.2 - wide_before.0 + 20));
+            run.host.as_ref().unwrap().give(Orders { dock: Dock { on: false, ..Dock::default() }, times: TIMES });
+            soon("nothing is left", || shown(TOUCH_CLASS).is_empty() && shown(PAINT_CLASS).is_empty());
+            assert!(!run.ended.load(Ordering::SeqCst));
+            run.stop();
+        });
+    }
+
+    /// What brings Windows' taskbar back: `alive` says no, or `ended` is called.
+    #[test]
+    fn a_hang_and_a_fault_are_both_noticed() {
+        with_dock("dock-ends", |all| {
+            let run = Run::start(all, side(Show::Always, Show::Always));
+            soon("it stands", || shown(PAINT_CLASS).len() == 1);
+            assert!(run.host.as_ref().unwrap().alive());
+            STALL_MS.store(6500, Ordering::SeqCst);
+            let begun = Instant::now();
+            soon("the hang is noticed", || !run.host.as_ref().unwrap().alive());
+            assert!(begun.elapsed() >= Duration::from_millis(4500), "a short wait is no hang");
+            assert!(!run.ended.load(Ordering::SeqCst));
+            soon("it goes on", || run.host.as_ref().unwrap().alive());
+            BREAK.store(true, Ordering::SeqCst);
+            soon("the end is told", || run.ended.load(Ordering::SeqCst));
+            soon("no window stays", || shown(PAINT_CLASS).is_empty() && shown(TOUCH_CLASS).is_empty());
+            run.stop();
+        });
+    }
+
+    /// The picture Windows has of a window: blue, green, red, alpha.
+    fn picture_of(w: HWND, r: Rect) -> Option<Vec<u8>> {
+        use windows_sys::Win32::Graphics::Gdi::*;
+        use windows_sys::Win32::Storage::Xps::PrintWindow;
+        const WHOLE_CONTENT: u32 = 2;
+        let (width, height) = (r.2 - r.0, r.3 - r.1);
+        unsafe {
+            let screen = GetDC(null_mut());
+            let dc = CreateCompatibleDC(screen);
+            let mut info: BITMAPINFO = std::mem::zeroed();
+            info.bmiHeader = BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: width, biHeight: -height, biPlanes: 1, biBitCount: 32, ..std::mem::zeroed() };
+            let mut bits = null_mut();
+            let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+            let old = SelectObject(dc, bitmap);
+            let done = PrintWindow(w, dc, WHOLE_CONTENT) != 0;
+            GdiFlush();
+            let data = std::slice::from_raw_parts(bits as *const u8, (width * height * 4) as usize).to_vec();
+            SelectObject(dc, old);
+            DeleteObject(bitmap);
+            DeleteDC(dc);
+            ReleaseDC(null_mut(), screen);
+            done.then_some(data)
+        }
+    }
+
+    /// What Windows will say of a drawn strip without showing it to anyone. Run by hand: it is
+    /// a question, and its answer is in docs/DOCK.md.
+    #[test]
+    #[ignore]
+    fn asks_windows_for_the_picture_of_a_strip() {
+        with_dock("dock-picture", |all| {
+            let s = shell::screens().into_iter().find(|s| s.1).unwrap().0;
+            let _behind = app(all, "Behind", s);
+            let run = Run::start(all, side(Show::Always, Show::Always));
+            soon("it stands", || shown(PAINT_CLASS).len() == 1);
+            std::thread::sleep(Duration::from_millis(1500));
+            let (w, r) = shown(PAINT_CLASS)[0];
+            match picture_of(w, r) {
+                None => println!("PICTURE refused"),
+                Some(d) => {
+                    let lit = d.chunks_exact(4).filter(|p| p[..3] != [0, 0, 0]).count();
+                    let red = d.chunks_exact(4).filter(|p| p[2] > 80 && p[2] > p[1].saturating_mul(2)).count();
+                    println!("PICTURE {}x{}: {lit} pixels not black, {red} of the red background", r.2 - r.0, r.3 - r.1);
+                    if let Ok(to) = std::env::var("DOCK_PICTURE") {
+                        // A plain bitmap file.
+                        let (iw, ih, n) = (r.2 - r.0, r.3 - r.1, d.len() as u32);
+                        let mut f = b"BM".to_vec();
+                        for v in [54 + n, 0, 54, 40, iw as u32, (-ih) as u32, 1 | 32 << 16, 0, n, 0, 0, 0, 0] {
+                            f.extend(v.to_le_bytes());
+                        }
+                        f.extend(&d);
+                        std::fs::write(to, f).unwrap();
+                    }
+                }
+            }
+            run.stop();
+        });
+    }
+
+    fn cpu_ms() -> u64 {
+        use windows_sys::Win32::Foundation::FILETIME;
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+        let mut t = [FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 }; 4];
+        let [a, b, c, d] = &mut t;
+        unsafe { GetProcessTimes(GetCurrentProcess(), a, b, c, d) };
+        let whole = |f: &FILETIME| (f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64;
+        (whole(&t[2]) + whole(&t[3])) / 10_000
+    }
+
+    fn private_mb() -> f64 {
+        let pid = sysinfo::get_current_pid().unwrap();
+        let mut s = sysinfo::System::new();
+        s.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
+        s.process(pid).unwrap().virtual_memory() as f64 / 1048576.0
+    }
+
+    /// Run by hand, alone: `DOCK_SECONDS=20 cargo test ... --ignored measures --nocapture`.
+    #[test]
+    #[ignore]
+    fn measures_memory_rest_and_frames() {
+        with_dock("dock-cost", |all| {
+            let secs: u64 = std::env::var("DOCK_SECONDS").ok().and_then(|v| v.parse().ok()).unwrap_or(20);
+            let s = shell::screens().into_iter().find(|s| s.1).unwrap().0;
+            for n in 0..6 {
+                app(all, &format!("App {n}"), (s.0 + 50 + n * 20, s.1 + 50, s.0 + 650, s.1 + 450));
+            }
+            std::thread::sleep(Duration::from_secs(1));
+            let before = private_mb();
+            let over = |what: &str, wait: &dyn Fn(u64)| {
+                let (cpu, rounds, begun) = (cpu_ms(), ROUNDS.load(Ordering::SeqCst), Instant::now());
+                wait(secs);
+                let t = begun.elapsed().as_secs_f64();
+                println!("COST {what}: {:.2}% of one core, {:.0} rounds a second, {:.1} MB more than without", (cpu_ms() - cpu) as f64 / t / 10.0, (ROUNDS.load(Ordering::SeqCst) - rounds) as f64 / t, private_mb() - before);
+            };
+            let rest = |n: u64| std::thread::sleep(Duration::from_secs(n));
+            let run = Run::start(all, side(Show::Hide, Show::Hide));
+            std::thread::sleep(Duration::from_secs(2));
+            over("hidden", &rest);
+            run.host.as_ref().unwrap().give(Orders { dock: side(Show::Always, Show::Always), times: TIMES });
+            std::thread::sleep(Duration::from_secs(2));
+            over("standing, nobody near", &rest);
+            let r = shown(TOUCH_CLASS).into_iter().min_by_key(|t| t.1 .1).unwrap().1;
+            over("pointer going up and down it", &|n| {
+                let begun = Instant::now();
+                while begun.elapsed() < Duration::from_secs(n) {
+                    let t = begun.elapsed().as_secs_f64();
+                    let y = r.1 as f64 + (r.3 - r.1) as f64 * (0.5 + 0.45 * (t * 2.0).sin());
+                    point_at(((r.0 + r.2) / 2, y as i32));
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            });
+            run.stop();
+            println!("COST after it is gone: {:.1} MB more", private_mb() - before);
+        });
     }
 }
