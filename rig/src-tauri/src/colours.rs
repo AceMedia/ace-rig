@@ -412,25 +412,29 @@ fn keep(path: &Path, f: impl FnOnce(&mut Kept) -> Result<(), String>) -> Result<
 }
 
 #[tauri::command]
-pub async fn colours_kept() -> Result<Kept, String> {
+pub async fn colours_kept(window: tauri::WebviewWindow) -> Result<Kept, String> {
+    crate::only_main(&window)?;
     later(|| read_saved(&file())).await
 }
 
 /// The whole list of saved colours, in order.
 #[tauri::command]
-pub async fn colours_save(saved: Vec<Value>) -> Result<Kept, String> {
+pub async fn colours_save(window: tauri::WebviewWindow, saved: Vec<Value>) -> Result<Kept, String> {
+    crate::only_main(&window)?;
     later(move || keep(&file(), |k| k.save(&saved))).await
 }
 
 /// A colour was chosen, so it goes to the front of the recent ones.
 #[tauri::command]
-pub async fn colours_used(value: Value) -> Result<Kept, String> {
+pub async fn colours_used(window: tauri::WebviewWindow, value: Value) -> Result<Kept, String> {
+    crate::only_main(&window)?;
     later(move || keep(&file(), |k| k.used(&value))).await
 }
 
 /// Lets the user point at a colour on the screen. None when they changed their mind.
 #[tauri::command]
-pub async fn colour_pick() -> Result<Option<String>, String> {
+pub async fn colour_pick(window: tauri::WebviewWindow) -> Result<Option<String>, String> {
+    crate::only_main(&window)?;
     let c = tauri::async_runtime::spawn_blocking(crate::eyedropper::pick).await.map_err(|e| e.to_string())??;
     Ok(c.map(|c| Colour::rgb(c).write()))
 }
@@ -480,17 +484,20 @@ fn show(c: &Colours) -> Result<WindowsColours, String> {
 }
 
 #[tauri::command]
-pub async fn colours_windows() -> Result<WindowsColours, String> {
+pub async fn colours_windows(window: tauri::WebviewWindow) -> Result<WindowsColours, String> {
+    crate::only_main(&window)?;
     later(|| with(show)).await
 }
 
 #[tauri::command]
-pub async fn colours_windows_set(id: String, value: String) -> Result<WindowsColours, String> {
+pub async fn colours_windows_set(window: tauri::WebviewWindow, id: String, value: String) -> Result<WindowsColours, String> {
+    crate::only_main(&window)?;
     later(move || with(|c| c.set(&id, &value).and_then(|_| show(c)))).await
 }
 
 #[tauri::command]
-pub async fn colours_windows_undo(id: String) -> Result<WindowsColours, String> {
+pub async fn colours_windows_undo(window: tauri::WebviewWindow, id: String) -> Result<WindowsColours, String> {
+    crate::only_main(&window)?;
     later(move || with(|c| c.undo(&id).and_then(|_| show(c)))).await
 }
 

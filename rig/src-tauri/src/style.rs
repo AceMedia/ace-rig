@@ -826,44 +826,52 @@ async fn changed(f: impl FnOnce(&mut Saved) -> Result<(), String> + Send + 'stat
 }
 
 #[tauri::command]
-pub async fn style_state() -> Result<State, String> {
+pub async fn style_state(window: tauri::WebviewWindow) -> Result<State, String> {
+    crate::only_main(&window)?;
     later(|| Ok(state())).await
 }
 
 /// "on", or a field of a look.
 #[tauri::command]
-pub async fn style_set(id: String, value: Value) -> Result<State, String> {
+pub async fn style_set(window: tauri::WebviewWindow, id: String, value: Value) -> Result<State, String> {
+    crate::only_main(&window)?;
     changed(move |s| s.change(&id, &value)).await
 }
 
 #[tauri::command]
-pub async fn style_choose(id: String) -> Result<State, String> {
+pub async fn style_choose(window: tauri::WebviewWindow, id: String) -> Result<State, String> {
+    crate::only_main(&window)?;
     changed(move |s| s.choose(&id)).await
 }
 
 #[tauri::command]
-pub async fn style_part(part: String, from: String) -> Result<State, String> {
+pub async fn style_part(window: tauri::WebviewWindow, part: String, from: String) -> Result<State, String> {
+    crate::only_main(&window)?;
     changed(move |s| s.choose_part(&part, &from)).await
 }
 
 #[tauri::command]
-pub async fn style_save(name: String) -> Result<State, String> {
+pub async fn style_save(window: tauri::WebviewWindow, name: String) -> Result<State, String> {
+    crate::only_main(&window)?;
     changed(move |s| s.save(&name)).await
 }
 
 #[tauri::command]
-pub async fn style_rename(id: String, name: String) -> Result<State, String> {
+pub async fn style_rename(window: tauri::WebviewWindow, id: String, name: String) -> Result<State, String> {
+    crate::only_main(&window)?;
     changed(move |s| s.rename(&id, &name)).await
 }
 
 #[tauri::command]
-pub async fn style_delete(id: String) -> Result<State, String> {
+pub async fn style_delete(window: tauri::WebviewWindow, id: String) -> Result<State, String> {
+    crate::only_main(&window)?;
     changed(move |s| s.delete(&id)).await
 }
 
 /// Windows get back what they had.
 #[tauri::command]
-pub async fn style_reset() -> Result<State, String> {
+pub async fn style_reset(window: tauri::WebviewWindow) -> Result<State, String> {
+    crate::only_main(&window)?;
     changed(|s| {
         s.reset();
         Ok(())
@@ -873,13 +881,15 @@ pub async fn style_reset() -> Result<State, String> {
 
 /// Answers with the new state and what was left out of the file.
 #[tauri::command]
-pub async fn style_import(text: String) -> Result<(State, Vec<String>), String> {
+pub async fn style_import(window: tauri::WebviewWindow, text: String) -> Result<(State, Vec<String>), String> {
+    crate::only_main(&window)?;
     later(move || change(|s| s.import(&text)).map(|left_out| (state(), left_out))).await
 }
 
 /// Writes a look to the Downloads folder and answers with the file. "" is what is set now.
 #[tauri::command]
-pub async fn style_export(app: tauri::AppHandle, id: String) -> Result<String, String> {
+pub async fn style_export(window: tauri::WebviewWindow, app: tauri::AppHandle, id: String) -> Result<String, String> {
+    crate::only_main(&window)?;
     use tauri::Manager;
     let folder = app.path().download_dir().map_err(|_| "Windows did not say where your Downloads folder is.")?;
     later(move || {
@@ -894,13 +904,15 @@ pub async fn style_export(app: tauri::AppHandle, id: String) -> Result<String, S
 }
 
 #[tauri::command]
-pub async fn style_skip(name: String, skip: bool) -> Result<State, String> {
+pub async fn style_skip(window: tauri::WebviewWindow, name: String, skip: bool) -> Result<State, String> {
+    crate::only_main(&window)?;
     changed(move |s| s.leave_alone(&name, skip)).await
 }
 
 /// The programs that have a window open, to choose from.
 #[tauri::command]
-pub async fn style_programs() -> Result<Vec<String>, String> {
+pub async fn style_programs(window: tauri::WebviewWindow) -> Result<Vec<String>, String> {
+    crate::only_main(&window)?;
     later(|| Ok(tools::programs())).await
 }
 
@@ -915,8 +927,9 @@ pub struct Picture {
 /// The buttons a look would give a window, drawn as they are on windows. `values` are fields of
 /// a look, `on` is the button under the pointer and `behind` the title bar's colour.
 #[tauri::command]
-pub async fn style_buttons(values: Map<String, Value>, scale: f32, active: bool, on: Option<usize>, down: bool, behind: [u8; 3]) -> Option<Picture> {
-    picture(&values, scale, active, on, down, behind, tools::accent())
+pub async fn style_buttons(window: tauri::WebviewWindow, values: Map<String, Value>, scale: f32, active: bool, on: Option<usize>, down: bool, behind: [u8; 3]) -> Result<Option<Picture>, String> {
+    crate::only_main(&window)?;
+    Ok(picture(&values, scale, active, on, down, behind, tools::accent()))
 }
 
 fn picture(values: &Map<String, Value>, scale: f32, active: bool, on: Option<usize>, down: bool, behind: [u8; 3], accent: [u8; 3]) -> Option<Picture> {

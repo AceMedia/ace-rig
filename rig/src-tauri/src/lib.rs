@@ -218,6 +218,20 @@ struct Game {
     note: Option<GameNote>,
 }
 
+/// For commands that only the main window has a use for. The tray pop-up and the wallpaper,
+/// which may show something from elsewhere, are refused.
+fn only_main(window: &tauri::WebviewWindow) -> Result<(), String> {
+    is_main(window.label())
+}
+
+fn is_main(label: &str) -> Result<(), String> {
+    if label == "main" {
+        Ok(())
+    } else {
+        Err("Not from this window.".into())
+    }
+}
+
 fn data_dir() -> PathBuf {
     let base = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".into());
     PathBuf::from(base).join("AceRig")
@@ -1923,6 +1937,28 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `colour_app` and `colour_accent` only tell a colour, and the other windows ask for it.
+    #[test]
+    fn styles_and_colours_are_for_the_main_window() {
+        assert!(is_main("main").is_ok());
+        for other in ["popup", "wallpaper", "", "main2"] {
+            assert!(is_main(other).is_err());
+        }
+        let mut seen = 0;
+        for text in [include_str!("style.rs"), include_str!("colours.rs")] {
+            for command in text.split("#[tauri::command]").skip(1) {
+                let name = command.split_once("fn ").unwrap().1.split('(').next().unwrap();
+                if ["colour_app", "colour_accent"].contains(&name) {
+                    continue;
+                }
+                let body = command.split_once(" {").unwrap().1.trim_start();
+                assert!(body.starts_with("crate::only_main(&window)?;"), "{name}");
+                seen += 1;
+            }
+        }
+        assert!(seen >= 20, "{seen}");
+    }
 
     #[test]
     fn asks_a_distro_that_runs_and_never_wakes_the_default_one() {
