@@ -750,6 +750,8 @@ thread_local! {
     /// Windows that moved since the last round, and whether to look at all of them.
     static MOVED: RefCell<Vec<Win>> = const { RefCell::new(Vec::new()) };
     static ALL: Cell<bool> = const { Cell::new(true) };
+    /// Windows with a new title since the last round.
+    static RENAMED: RefCell<Vec<Win>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The hooks for windows of any program that appear. Not numbers a thread can have.
@@ -762,12 +764,14 @@ unsafe extern "system" fn noticed(_: HWINEVENTHOOK, event: u32, w: HWND, object:
     let appeared = || object == OBJID_WINDOW && child == 0 && [EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED].contains(&event) && style(w as Win).0 & WS_CHILD == 0 && style(w as Win).0 & (WS_CAPTION | WS_THICKFRAME) != 0;
     let ours = event == EVENT_SYSTEM_FOREGROUND || followed || appeared();
     if ours {
+        let add = |list: &RefCell<Vec<Win>>| {
+            if !list.borrow().contains(&(w as Win)) {
+                list.borrow_mut().push(w as Win);
+            }
+        };
         match event {
-            EVENT_OBJECT_LOCATIONCHANGE => MOVED.with(|m| {
-                if !m.borrow().contains(&(w as Win)) {
-                    m.borrow_mut().push(w as Win);
-                }
-            }),
+            EVENT_OBJECT_LOCATIONCHANGE => MOVED.with(add),
+            EVENT_OBJECT_NAMECHANGE => RENAMED.with(add),
             EVENT_SYSTEM_FOREGROUND | EVENT_OBJECT_DESTROY | EVENT_OBJECT_SHOW | EVENT_OBJECT_HIDE | EVENT_OBJECT_REORDER | EVENT_OBJECT_CLOAKED | EVENT_OBJECT_UNCLOAKED => ALL.set(true),
             _ => {}
         }
@@ -1114,6 +1118,7 @@ impl Engine {
         let colour = accent();
         // The frame first: the outline goes by the corners it has. A window that the look has
         // no outline for still gets the border tool's.
+        self.style.covers.renamed(&RENAMED.take());
         self.style.sync(front, quiet, ALL.replace(false), &MOVED.take(), colour);
         let line = self.style.active_line(front, colour).or_else(|| {
             border.then(|| Line { from: colour, to: colour, width: self.config.border_width, glow: if self.config.border_glow { 14 } else { 0 }, radius: style::radius(front) })

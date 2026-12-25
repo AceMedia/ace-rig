@@ -34,6 +34,7 @@ fn rig() -> Engine {
     point(-1, -1, false);
     let mut e = engine_with(&[]);
     e.style.covers.pointer = stand_in;
+    e.style.covers.theme = || (None, None, 0);
     e
 }
 
@@ -291,6 +292,63 @@ fn keeps_step_and_steps_aside() {
 
 fn cover_or_none(e: &Engine, w: Win) -> Option<Win> {
     e.style.covers.all.get(&w).map(|c| c.overlay.0)
+}
+
+/// A look makes the program draw its whole window, so there has to be a reason for one.
+#[test]
+fn a_title_bar_is_looked_at_again_only_after_a_change() {
+    static DARK: AtomicI32 = AtomicI32::new(0);
+    private(|| {
+        let own = Own::plain();
+        let mut e = rig();
+        e.style.covers.theme = || (Some(DARK.load(Ordering::SeqCst) as u32), None, 0);
+        put_on(&mut e, dress(Kind::Cassette), own.w);
+        live_on(&mut e, 600, own.w);
+        assert!(covered(&e, own.w));
+        // Rounds as the engine has them every second, and nothing to look for.
+        let looks = |e: &mut Engine, what: &str, ms: u64, front: Win| {
+            let before = cover(e, own.w).looks;
+            for _ in 0..3 {
+                ALL.set(true);
+                e.sync(front);
+                live_on(e, ms / 3, front);
+            }
+            let n = cover(e, own.w).looks - before;
+            println!("{what}: {n} looks");
+            n
+        };
+        assert_eq!(looks(&mut e, "nothing", 5000, own.w), 0);
+        // One move of many steps is one look, at its end.
+        for _ in 0..20 {
+            place(own.w, None, bounds(own.w).map(|r| (r.0 + 3, r.1, r.2 + 3, r.3))).unwrap();
+            live_on(&mut e, 30, own.w);
+        }
+        assert_eq!(looks(&mut e, "a move", 900, own.w), 1);
+        place(own.w, None, bounds(own.w).map(|r| (r.0, r.1, r.2 + 50, r.3))).unwrap();
+        assert_eq!(looks(&mut e, "another size", 900, own.w), 1);
+        assert!((1..=2).contains(&looks(&mut e, "not in front any more", 900, 0)));
+        assert!((1..=2).contains(&looks(&mut e, "in front again", 900, own.w)));
+        DARK.store(1, Ordering::SeqCst);
+        assert_eq!(looks(&mut e, "another theme", 1200, own.w), 3);
+        // A title that changes all the time does not count each time.
+        for n in 0..10 {
+            unsafe { SetWindowTextW(own.w as HWND, wide(&format!("Title {n}")).as_ptr()) };
+            live_on(&mut e, 50, own.w);
+        }
+        assert_eq!(looks(&mut e, "titles, soon after a look", 900, own.w), 0);
+        let c = e.style.covers.all.get_mut(&own.w).unwrap();
+        assert!(c.ask_at < Instant::now() + TITLES, "but it will be");
+        c.looked = Some(Instant::now() - TITLES);
+        c.ask_at = Instant::now() + AGAIN;
+        unsafe { SetWindowTextW(own.w as HWND, wide("Another title").as_ptr()) };
+        assert_eq!(looks(&mut e, "a title after a while", 900, own.w), 1);
+        // The slow look, once a minute.
+        assert_eq!(AGAIN, Duration::from_secs(60));
+        e.style.covers.all.get_mut(&own.w).unwrap().ask_at = Instant::now();
+        assert_eq!(looks(&mut e, "a minute later", 900, own.w), 1);
+        assert!(covered(&e, own.w));
+        e.undo_all();
+    });
 }
 
 #[test]

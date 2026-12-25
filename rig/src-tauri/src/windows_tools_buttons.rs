@@ -14,7 +14,7 @@
 use super::*;
 use crate::buttons_art::{draw, on_colour, Buttons, Scene, State};
 use windows_sys::Win32::Graphics::Dwm::DWMWA_CAPTION_BUTTON_BOUNDS;
-use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, CreateCompatibleBitmap, GetDC, GetDIBits, ReleaseDC};
+use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, CreateCompatibleBitmap, GetDC, GetDIBits, GetSysColor, ReleaseDC, COLOR_WINDOW};
 use windows_sys::Win32::Storage::Xps::PrintWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 
@@ -352,9 +352,13 @@ impl Asker {
 const FAST: f32 = 1400.0;
 /// How long a window has to be still, or slow, before the buttons are back.
 const STILL: Duration = Duration::from_millis(140);
-/// How often a title bar is looked at again when nothing tells of a change.
-const AGAIN_ACTIVE: Duration = Duration::from_secs(4);
-const AGAIN: Duration = Duration::from_secs(40);
+/// How often a title bar is looked at again when nothing tells of a change. Its program has to
+/// draw the whole window for that.
+const AGAIN: Duration = Duration::from_secs(60);
+/// After a move or another size, once it has come to rest.
+const SETTLED: Duration = Duration::from_millis(300);
+/// Some programs change their title all the time, so that alone counts no more often than this.
+const TITLES: Duration = Duration::from_secs(15);
 /// How long to wait when a question cannot be asked yet.
 const BUSY: Duration = Duration::from_secs(5);
 
@@ -383,6 +387,10 @@ struct Cover {
     soon: u32,
     /// A question about it is with the asking thread.
     asked: bool,
+    /// When it was last looked at.
+    looked: Option<Instant>,
+    #[cfg(test)]
+    looks: u32,
     at: Rect,
     moved: Instant,
     fast: bool,
@@ -419,6 +427,20 @@ pub struct Covers {
     recipes: &'static [Recipe],
     /// The look gives title bars a colour, which covers their glass.
     coloured: bool,
+    /// What the colour of title bars follows, and what that was.
+    theme: fn() -> Theme,
+    themed: Option<(Theme, [u8; 3])>,
+}
+
+/// Light or dark apps, accent on title bars, and the colour of a window's inside, which is what
+/// contrast themes change.
+type Theme = (Option<u32>, Option<u32>, u32);
+
+fn theme() -> Theme {
+    use crate::reg::{Reg, Root, Windows};
+    let light = Windows.num(Root::User, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme");
+    let accent = Windows.num(Root::User, r"Software\Microsoft\Windows\DWM", "ColorPrevalence");
+    (light, accent, unsafe { GetSysColor(COLOR_WINDOW) })
 }
 
 fn pointer() -> (i32, i32, bool) {
@@ -455,7 +477,7 @@ fn put(o: &Overlay, w: Win, r: Rect) {
 
 impl Covers {
     pub fn new() -> Covers {
-        Covers { all: HashMap::new(), asker: None, timer: 0, every: 0, pressed: None, pointer, recipes: &RECIPES, coloured: false }
+        Covers { all: HashMap::new(), asker: None, timer: 0, every: 0, pressed: None, pointer, recipes: &RECIPES, coloured: false, theme, themed: None }
     }
 
     pub fn windows(&self) -> impl Iterator<Item = Win> + '_ {
@@ -479,6 +501,17 @@ impl Covers {
     pub fn look_again(&mut self) {
         for c in self.all.values_mut() {
             (c.ask_at, c.soon, c.colours, c.painted) = (Instant::now(), 3, [None; 2], None);
+        }
+    }
+
+    /// A new title may come with another title bar, or reach in to the buttons.
+    pub fn renamed(&mut self, windows: &[Win]) {
+        let now = Instant::now();
+        for w in windows {
+            if let Some(c) = self.all.get_mut(w) {
+                let at = c.looked.map_or(now, |l| (l + TITLES).max(now + SETTLED));
+                c.ask_at = c.ask_at.min(at);
+            }
         }
     }
 
@@ -508,11 +541,21 @@ impl Covers {
             if !self.all.contains_key(w) {
                 let (Ok(overlay), Some(at)) = (Overlay::new(), frame(*w)) else { continue };
                 let now = Instant::now();
-                let cover = Cover { overlay, owner: owner(*w), exe: exe.clone(), key: key(*w), found: None, colours: [None; 2], active: *w == front, left: None, ask_at: now, soon: 1, asked: false, at, moved: now - STILL, fast: false, alpha: 0.0, states: [State::Rest; 3], painted: None, changed: true };
+                let cover = Cover { overlay, owner: owner(*w), exe: exe.clone(), key: key(*w), found: None, colours: [None; 2], active: *w == front, left: None, ask_at: now, soon: 2, asked: false, looked: None, #[cfg(test)] looks: 0, at, moved: now - STILL, fast: false, alpha: 0.0, states: [State::Rest; 3], painted: None, changed: true };
                 self.all.insert(*w, cover);
             }
         }
+        // Programs take a moment to follow, so more than one look.
+        let theme = ((self.theme)(), accent);
+        if self.themed.replace(theme).is_some_and(|t| t != theme) {
+            self.all.values_mut().for_each(|c| (c.ask_at, c.soon) = (Instant::now(), 3));
+        }
         for (w, c) in self.all.iter_mut() {
+            // Known without asking the program.
+            let why = Self::ruled_out(*w, coloured);
+            if why.is_some() != c.left.is_some_and(|l| [SEE_THROUGH, GLASS].contains(&l)) {
+                c.ask_at = Instant::now();
+            }
             let (now, active) = (key(*w), *w == front);
             if now != c.key {
                 (c.key, c.found, c.colours, c.painted) = (now, None, [None; 2], None);
@@ -538,11 +581,12 @@ impl Covers {
 
     fn show(&mut self, look: &Buttons, w: Win, accent: [u8; 3]) {
         let Some(c) = self.all.get_mut(&w) else { return };
-        let (Some((found, behind)), Some(f), true) = (c.usable(), frame(w), shown(w)) else {
+        let Some(f) = frame(w).filter(|_| shown(w)) else {
             c.overlay.hide();
             return;
         };
         if f != c.at {
+            c.ask_at = Instant::now() + SETTLED;
             // From one place to the next, however long ago the last was: a pause makes it slow.
             let (far, long) = ((((f.2 - c.at.2) as f32).hypot((f.1 - c.at.1) as f32)), c.moved.elapsed().as_secs_f32().max(0.001));
             if long < 0.25 && far / long > FAST * scale(w) {
@@ -550,6 +594,10 @@ impl Covers {
             }
             (c.at, c.moved) = (f, Instant::now());
         }
+        let Some((found, behind)) = c.usable() else {
+            c.overlay.hide();
+            return;
+        };
         let Some(r) = c.strip(&found, f).filter(|r| r.2 > r.0 && r.3 > r.1) else {
             c.overlay.hide();
             return;
@@ -612,7 +660,7 @@ impl Covers {
             let Some(found) = a.found.filter(|_| a.key == c.key) else { continue };
             // One that was in use when it was asked and is not now says nothing about now.
             if a.active != c.active {
-                c.soon = c.soon.max(1);
+                (c.ask_at, c.soon) = (Instant::now(), c.soon.max(1));
                 continue;
             }
             match found {
@@ -643,7 +691,7 @@ impl Covers {
                 continue;
             }
             c.soon = c.soon.saturating_sub(1);
-            c.ask_at = now + if c.soon > 0 { Duration::from_millis(180) } else if c.active { AGAIN_ACTIVE } else { AGAIN };
+            c.ask_at = now + if c.soon > 0 { Duration::from_millis(180) } else { AGAIN };
             if let Some(why) = Self::ruled_out(*w, self.coloured) {
                 c.changed |= c.left != Some(why);
                 c.left = Some(why);
@@ -653,6 +701,11 @@ impl Covers {
             let touched = c.states.iter().any(|s| matches!(s, State::Hover | State::Down));
             let job = Job { window: *w, key: c.key, active: c.active, touched, recipe };
             c.asked = self.asker.get_or_insert_with(Asker::new).jobs.send(job).is_ok();
+            c.looked = Some(now);
+            #[cfg(test)]
+            {
+                c.looks += 1;
+            }
             ended |= !c.asked;
         }
         if ended {
