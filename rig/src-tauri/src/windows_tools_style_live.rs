@@ -9,6 +9,7 @@ use super::*;
 use crate::style::Edge;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use windows_sys::Win32::Graphics::Dwm::DWMWA_CLOAK;
 use windows_sys::Win32::Graphics::Gdi::{CreateCompatibleBitmap, GetDC, GetDIBits, ReleaseDC, WHITE_BRUSH};
 use windows_sys::Win32::Storage::Xps::PrintWindow;
 
@@ -381,6 +382,33 @@ fn a_window_that_goes_full_screen_is_let_go() {
         e.sync(0);
         assert_eq!(get(own.w, CORNERS), Some(3));
         e.undo_all();
+    });
+}
+
+/// A cloaked window is what one on another virtual desktop is. One of a program with more
+/// rights is only marked as such here: no such program is started.
+#[test]
+fn cloaked_windows_wait_and_elevated_ones_are_left_alone() {
+    private(|| {
+        let (away, elevated) = (Own::plain(), Own::plain());
+        let cloak = |on: i32| unsafe { DwmSetWindowAttribute(away.w as HWND, DWMWA_CLOAK as u32, &on as *const i32 as *const _, 4) };
+        assert_eq!(cloak(1), 0);
+        assert!(soon(|| cloaked(away.w)));
+        let mut e = engine_with(&[]);
+        e.style.known.insert(elevated.w, Known { owner: owner(elevated.w), ours_to_change: false, exe: "elevated.exe".into() });
+        e.dress(full());
+        let seen = |e: &Engine, w: Win| (get(w, CORNERS), e.style.lines.get(&w).is_some_and(|b| shown(b.strips[0].0)));
+        assert_eq!((seen(&e, away.w), seen(&e, elevated.w)), ((Some(0), false), (Some(0), false)));
+        assert_eq!(cloak(0), 0);
+        assert!(soon(|| !cloaked(away.w)));
+        ALL.set(true);
+        e.sync(0);
+        assert_eq!((seen(&e, away.w), seen(&e, elevated.w)), ((Some(3), true), (Some(0), false)));
+        // In front it gets no outline either.
+        e.sync(elevated.w);
+        assert!(!e.border.as_ref().is_some_and(|b| shown(b.strips[0].0)));
+        e.undo_all();
+        assert_eq!(get(away.w, CORNERS), Some(0));
     });
 }
 
