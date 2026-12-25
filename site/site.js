@@ -100,25 +100,44 @@
           for (let j = yp; j < h; j++) if (j >= yl) { if (j < yl + 2) put(i, j, acc); else dith(i, j, .6, acc); } else dith(i, j, j < yp + 2 ? 2 : .2, ink);
           if (i % 6 < 4) { put(i, ly, ink); put(i, ly + 1, ink); } }
       },
-      // Stations: you, Ace Rig, the saved earlier value, Windows.
+      // You, Ace Rig, the saved earlier value and Windows, as PC parts.
       read: o => lane(o, 'read'), change: o => lane(o, 'change'), undo: o => lane(o, 'undo'),
     };
+    // The four stations are parts of a PC, joined by a trace on the board: a monitor (you), a processor (Ace Rig),
+    // a memory stick (the saved earlier value) and a tower (Windows), whose side window shows the setting as a level.
     const lane = ({ w, h, t, put, dith, ink, acc }, kind) => {
-      const bw = Math.round(w * .17), bh = Math.round(h * .58), y1 = Math.round(h * .26), X = [0, 1, 2, 3].map(n => Math.round(w * (.125 + n * .25))), mid = y1 + (bh >> 1);
-      const T = kind === 'read' ? 4.2 : 6.4, ph = (t % T) / T, span = (a, b) => clamp((ph - a) / (b - a)), lerp = (a, b, k) => Math.round(a + (b - a) * k);
-      const block = (xc, lvl, col, from = 0) => { const x0 = xc - (bw >> 1); for (let j = Math.round(bh * from); j < bh; j++) for (let i = 0; i < bw; i++) dith(x0 + i, y1 + j, lvl, col); };
-      const chip = (x, y, s, col, lvl = 2) => { for (let j = 0; j < s; j++) for (let i = 0; i < s; i++) dith(x - (s >> 1) + i, y - (s >> 1) + j, lvl, col); };
-      let chipX = -1, chipCol = acc, saved = 0, you = .3, win = .5, winNew = 0;
-      if (kind === 'read') { const go = span(.08, .7); if (go > 0 && go < 1) { chipX = lerp(X[3], X[0], go); chipCol = ink; } you = .3 + .55 * span(.68, .76) * (1 - span(.9, 1)); }
-      if (kind === 'change') { const ask = span(.04, .2), keep = span(.24, .46), put2 = span(.54, .76);
-        if (ask < 1) chipX = lerp(X[0], X[1], ask); else if (keep > 0 && keep < 1) { chipX = lerp(X[3], X[2], keep); chipCol = ink; } else if (put2 > 0 && put2 < 1) chipX = lerp(X[1], X[3], put2);
-        saved = keep >= 1 ? 1 : 0; winNew = span(.76, .86); }
-      if (kind === 'undo') { const ask = span(.04, .22), back = span(.32, .62); if (ask < 1) chipX = lerp(X[0], X[1], ask); else if (back > 0 && back < 1) { chipX = lerp(X[2], X[3], back); chipCol = ink; }
-        saved = 1 - span(.88, 1); winNew = 1 - span(.62, .74); }
-      block(X[0], you, ink); block(X[1], .42, acc); block(X[2], .08, ink); if (saved) block(X[2], .5 * saved, ink, .35); block(X[3], win, ink); if (winNew > 0) block(X[3], 2, acc, 1 - winNew);
-      for (let i = X[0]; i <= X[3]; i += 3) put(i, y1 + bh + 5, ink, 120);
-      if (chipX >= 0) { for (let j = -5; j <= 5; j++) for (let i = -5; i <= 5; i++) put(chipX + i, mid + j, ink, 0); chip(chipX, mid, 7, chipCol); }
+      const X = [0, 1, 2, 3].map(n => Math.round(w * (.125 + n * .25))), base = Math.round(h * .74), bus = base + 6, WAS = .4, NOW = .85;
+      const T = kind === 'read' ? 5 : 7, ph = (t % T) / T, span = (a, b) => clamp((ph - a) / (b - a)), going = k => k > 0 && k < 1;
+      const box = (x, y, bw, bh, lvl, col) => { for (let j = 0; j < bh; j++) for (let i = 0; i < bw; i++) dith(x + i, y + j, lvl, col); };
+      const edge = (x, y, bw, bh, col) => { box(x, y, bw, 1, 2, col); box(x, y + bh - 1, bw, 1, 2, col); box(x, y, 1, bh, 2, col); box(x + bw - 1, y, 1, bh, 2, col); };
+      const level = (x, y, bw, bh, v, col) => { box(x, y, bw, bh, .1, ink); const n = Math.round(bh * v); box(x, y + bh - n, bw, n, 2, col); };
+      // A value on the move: down off one part, along the trace, up into the next, with a short tail.
+      const send = (from, to, k, col) => { const drop = bus - base, run = Math.abs(X[to] - X[from]), all = run + drop * 2, dir = Math.sign(X[to] - X[from]);
+        const spot = d => d < drop ? [X[from], base + d] : d < drop + run ? [X[from] + dir * (d - drop), bus] : [X[to], bus - (d - drop - run)];
+        for (let n = 3; n >= 0; n--) { const [x, y] = spot(Math.max(0, k * all - n * 4)).map(Math.round), s = n ? 1 : 2; for (let j = -s; j <= s; j++) for (let i = -s; i <= s; i++) if (n < 3 || (i + j) % 2) put(x + i, y + j, col, n ? 170 : 255); } };
+      let shown = 0, shownCol = ink, saved = 0, set = WAS, setCol = ink, busy = false; const sends = [];
+      if (kind === 'read') { const ask = span(.06, .3), back = span(.4, .72); if (going(ask)) sends.push([1, 3, ask, acc]); if (going(back)) sends.push([3, 0, back, ink]); shown = WAS * span(.72, .82) * (1 - span(.96, 1)); busy = ph < .1; }
+      if (kind === 'change') { const ask = span(.04, .16), keep = span(.22, .42), go = span(.52, .72), k = span(.72, .82);
+        if (going(ask)) sends.push([0, 1, ask, acc]); if (going(keep)) sends.push([3, 2, keep, ink]); if (going(go)) sends.push([1, 3, go, acc]);
+        shown = NOW; shownCol = acc; saved = span(.42, .5); set = WAS + (NOW - WAS) * k; if (k > 0) setCol = acc; busy = ph > .15 && ph < .55; }
+      if (kind === 'undo') { const ask = span(.04, .2), back = span(.32, .6), k = span(.6, .7); if (going(ask)) sends.push([0, 1, ask, acc]); if (going(back)) sends.push([2, 3, back, ink]);
+        shown = k >= 1 ? WAS : NOW; shownCol = k >= 1 ? ink : acc; saved = 1 - span(.88, .97); set = NOW + (WAS - NOW) * k; if (k < 1) setCol = acc; busy = ph > .19 && ph < .34; }
+      // The trace, with a solder pad under each part.
+      for (let i = X[0]; i <= X[3]; i++) put(i, bus, ink, 90);
+      X.forEach(x => { for (let j = base; j < bus; j++) put(x, j, ink, 90); box(x - 1, bus - 1, 3, 3, 2, ink); });
+      // Monitor.
+      const mx = X[0] - 11, my = base - 22; edge(mx, my, 23, 17, ink); level(mx + 9, my + 3, 5, 11, shown, shownCol); box(mx + 3, my + 4, 4, 1, .5, ink); box(mx + 3, my + 7, 4, 1, .5, ink); box(mx + 16, my + 4, 4, 1, .5, ink); box(X[0] - 1, base - 5, 3, 3, 2, ink); box(X[0] - 5, base - 2, 11, 2, 2, ink);
+      // Processor: pins on all four sides, and a core that lights while it works.
+      const cx = X[1] - 8, cy = base - 20; for (let k = 2; k < 16; k += 3) { box(cx + k, cy - 2, 1, 2, 2, ink); box(cx + k, cy + 17, 1, 2, 2, ink); box(cx - 2, cy + k, 2, 1, 2, ink); box(cx + 17, cy + k, 2, 1, 2, ink); }
+      box(cx, cy, 17, 17, .4, acc); edge(cx, cy, 17, 17, acc); for (let j = 4; j < 13; j++) for (let i = 4; i < 13; i++) put(cx + i, cy + j, ink, 0); if (busy) box(cx + 5, cy + 5, 7, 7, Math.floor(t * 6) % 2 ? 2 : .6, acc); else edge(cx + 5, cy + 5, 7, 7, acc);
+      // Memory stick: its four chips fill as the earlier value is kept.
+      const rx = X[2] - 12, ry = base - 16; edge(rx, ry, 25, 13, ink); for (let k = 0; k < 4; k++) { const on = saved * 4 > k; box(rx + 3 + k * 5, ry + 3, 4, 7, on ? 2 : .16, ink); } for (let k = 1; k < 24; k += 2) if (k !== 13) box(rx + k, ry + 13, 1, 3, 2, ink);
+      // Tower.
+      const tx = X[3] - 9, ty = base - 26; edge(tx, ty, 19, 26, ink); box(tx + 3, ty + 3, 8, 1, 2, ink); box(tx + 3, ty + 5, 8, 1, 2, ink); box(tx + 14, ty + 3, 2, 2, 2, acc); edge(tx + 3, ty + 9, 13, 14, ink); level(tx + 5, ty + 11, 9, 10, set, setCol);
+      sends.forEach(s => send(...s));
     };
+    // The moment each of these is shown at when nothing may move.
+    const STILL = { read: 4.4, change: 6.3, undo: 5.6 }, stillAt = c => STILL[c.dataset.viz] ?? 3.2 + c._off;
     const render = (c, t) => {
       const w = Math.max(8, Math.round(c.clientWidth / 3)), h = Math.max(8, Math.round(c.clientHeight / 3));
       if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
@@ -129,13 +148,13 @@
       x.putImageData(img, 0, 0);
     };
     const quiet = matchMedia('(prefers-reduced-motion: reduce)').matches, seen = new Set(); let last = 0;
-    vz.forEach((c, n) => { c._off = n * 1.7; render(c, 3.2 + c._off); });
+    vz.forEach((c, n) => { c._off = n * 1.7; render(c, stillAt(c)); });
     if (!quiet && 'IntersectionObserver' in window) {
       const vo = new IntersectionObserver(es => es.forEach(e => e.isIntersecting ? seen.add(e.target) : seen.delete(e.target)));
       vz.forEach(c => vo.observe(c));
       const loop = now => { requestAnimationFrame(loop); if (now - last < 83 || !seen.size) return; last = now; seen.forEach(c => render(c, now / 1000 + c._off)); };
       requestAnimationFrame(loop);
-    } else addEventListener('resize', () => vz.forEach(c => render(c, 3.2 + c._off)));
+    } else addEventListener('resize', () => vz.forEach(c => render(c, stillAt(c))));
   }
 
   // Planet arcs. Each is one canvas: random (not ordered) dither for the sky glow and Milky Way, a star field,
