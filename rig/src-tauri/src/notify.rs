@@ -842,10 +842,33 @@ mod os {
         }
 
         /// The real follower on a thread of its own, for as long as `test` runs.
+        /// The screens as they were when the test began: the work area is the real one, which the
+        /// real taskbar can change in the middle of a test.
+        struct Still<S>(S, Vec<Screen>);
+
+        impl<S: Sight> Sight for Still<S> {
+            fn popups(&self) -> (Vec<isize>, Vec<u32>) {
+                self.0.popups()
+            }
+            fn bars(&self) -> Vec<BarNow> {
+                self.0.bars()
+            }
+            fn screens(&self) -> Vec<Screen> {
+                self.1.clone()
+            }
+            fn game(&self) -> bool {
+                self.0.game()
+            }
+            fn front(&self) -> isize {
+                self.0.front()
+            }
+        }
+
         pub(crate) fn with_follower(all: &StandIns, sight: impl Sight + Send + 'static, c: Choice, test: impl FnOnce(&Arc<Mutex<Choice>>)) {
             let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
             let (desktop, now) = (all.desktop, Arc::new(Mutex::new(c)));
             let theirs = now.clone();
+            let sight = Still(sight, screens());
             let thread = std::thread::spawn(move || {
                 assert!(unsafe { SetThreadDesktop(desktop as _) } != 0);
                 follow(&sight, &|| *theirs.lock().unwrap());
