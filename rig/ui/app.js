@@ -233,12 +233,12 @@ const pages = {
     const body = el('div', { id: 'taskbar-body' }, el('div', { class: 'card' }, el('p', { class: 'muted' }, 'Reading the taskbar...')));
     const reset = async () => {
       if (!(await confirmBox('Put everything back?', 'The taskbar goes back to how Windows draws it, where it was before Ace Rig moved it. Your choices on this page are cleared.', 'Put everything back'))) return;
-      try { drawTaskbar(await invoke('taskbar_reset')); toast('The taskbar is back to Windows\' own'); } catch (e) { toast(e, true); }
+      try { drawTaskbar(await invoke('taskbar_reset')); await changeNotices({ reset: true }); toast('The taskbar is back to Windows\' own'); } catch (e) { toast(e, true); }
     };
     page.replaceChildren(
       el('header', {}, el('div', {}, el('h1', {}, 'Taskbar'), el('p', {}, 'Where the Windows taskbar sits, when it shows and how it looks. Changes apply at once.')),
         el('div', { class: 'actions' }, key('Put everything back', reset, 'btn-ghost'))),
-      body, tweaksFor('taskbar', { quiet: true, pick: (l) => l.filter((c) => tweakPage(c) === 'taskbar').map((c) => ({ ...c, group: 'On the taskbar' })) }));
+      body, notifySection(), tweaksFor('taskbar', { quiet: true, pick: (l) => l.filter((c) => tweakPage(c) === 'taskbar').map((c) => ({ ...c, group: 'On the taskbar' })) }));
     try { drawTaskbar(await invoke('taskbar_state')); } catch (e) { body.replaceChildren(el('p', { class: 'muted' }, String(e))); }
   },
 

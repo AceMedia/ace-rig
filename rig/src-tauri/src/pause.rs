@@ -233,7 +233,8 @@ fn answer(line: &str) -> Result<(u32, u32), String> {
         (Some("failed"), Some("old"), _) => Err("it uses an older kind of control groups".into()),
         (Some("failed"), Some("place"), _) => Err("its programs are arranged in a way Ace Rig does not know".into()),
         (Some("failed"), Some("busy"), _) => Err("a program was waiting for a disk or drive and could not be stopped, so everything was let go again".into()),
-
+        (Some("failed"), Some("stuck"), _) => Err("something in it could not be let go".into()),
+        _ => Err("it did not answer as expected".into()),
     }
 }
 

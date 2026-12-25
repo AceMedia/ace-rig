@@ -25,16 +25,33 @@ const PROGRAM: &str = "ace-rig.exe";
 /// Why it cannot be loaded into an Explorer that it could not leave.
 pub const STAYS: &str = "The taskbar part from before is still in Windows Explorer. It works again the next time you sign in to Windows.";
 
+/// Why another build cannot follow the one that Explorer has had.
+pub const OTHER_BUILD: &str = "Ace Rig has changed since you signed in, and Windows Explorer has had the taskbar part of the version before. Size, alignment and shape work again the next time you sign in to Windows.";
+
+/// Lets a development build of Ace Rig use the real taskbar, when set to 1.
+const DEVELOPER: &str = "ACE_RIG_DEV_EXPLORER";
+
+/// Tells one build of the library from another.
+pub fn build_of(dll: &[u8]) -> u64 {
+    dll.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3)).max(1)
+}
+
+/// Whether the program in this file may use the real taskbar.
+fn may(program: &Path, development: bool, switched: bool) -> bool {
+    program.file_name().is_some_and(|f| f.eq_ignore_ascii_case(PROGRAM)) && (!development || switched)
+}
+
 /// Says that the user agreed to use the real taskbar. There is no other way to load into it.
 #[derive(Clone)]
 pub struct LiveConsent(());
 
 impl LiveConsent {
     /// To be called only with the user's saved yes. Any program but Ace Rig itself, such as
-    /// every test, gets none.
+    /// every test, gets none, and a development build only with a switch of its own: it shares
+    /// the saved yes with the installed one.
     pub fn given() -> Option<Self> {
-        let own = std::env::current_exe().ok()?;
-        own.file_name()?.eq_ignore_ascii_case(PROGRAM).then_some(LiveConsent(()))
+        let switched = std::env::var_os(DEVELOPER).is_some_and(|v| v == "1");
+        may(&std::env::current_exe().ok()?, cfg!(debug_assertions), switched).then_some(LiveConsent(()))
     }
 }
 
@@ -304,6 +321,10 @@ impl Session {
         if proto::held_in(pid) {
             return Err(fail(if proto::settled_in(pid) { STAYS } else { "An earlier copy of the taskbar part is still leaving Explorer. Try again in a moment." }.into()));
         }
+        let build = std::fs::read(&opt.dll).map(|b| build_of(&b)).map_err(|e| fail(format!("The taskbar library could not be read: {e}")))?;
+        if proto::build_in(pid).is_some_and(|had| had != build) {
+            return Err(fail(OTHER_BUILD.into()));
+        }
         let process = Handle(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, pid) });
         if process.0.is_null() {
             return Err(fail(proto::last("OpenProcess")));
@@ -315,7 +336,7 @@ impl Session {
         };
         let number = nonce();
         let dir = opt.dir.to_string_lossy();
-        let setup = Setup { live: matches!(target, Target::Live(_)), target_pid: pid, window: window as usize as u32, class: &class, dir: &dir, screen, work: screen, config };
+        let setup = Setup { live: matches!(target, Target::Live(_)), target_pid: pid, build, window: window as usize as u32, class: &class, dir: &dir, screen, work: screen, config };
         let block = proto::create(number, &setup).map_err(fail)?;
         let messages = Messages::register();
 
@@ -675,6 +696,16 @@ fn watch(l: &Loaded, opt: &Options, on_event: &dyn Fn(Event)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_development_build_needs_a_switch_of_its_own() {
+        let rig = Path::new("C:\\x\\Ace-Rig.exe");
+        assert!(may(rig, false, false) && may(rig, true, true));
+        assert!(!may(rig, true, false), "the saved yes is for the installed one");
+        for other in ["C:\\x\\ace_rig_lib-1.exe", "C:\\ace-rig.exe\\x.exe", "C:\\"] {
+            assert!(!may(Path::new(other), false, true), "{other}");
+        }
+    }
 
     #[test]
     fn sleep_is_not_a_hang() {

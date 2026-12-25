@@ -72,7 +72,7 @@ struct Core {
     /// The worker is to look for the taskbar's elements, and what it found.
     look: AtomicBool,
     found: Mutex<Option<Result<Vec<u64>, String>>>,
-    /// Used on the taskbar's thread only, apart from `screen`.
+    /// Used on the taskbar's thread only, apart from `screen` and `had`.
     bar: Bar,
 }
 unsafe impl Sync for Core {}
@@ -194,6 +194,9 @@ fn objection(window: HWND, block: &Block) -> Option<&'static str> {
 fn start(window: HWND, block: Block) -> Result<(), (Block, String)> {
     if let Some(why) = objection(window, &block) {
         return Err((block, why.into()));
+    }
+    if !proto::note_build(block.build()) {
+        return Err((block, "Explorer has had another version of the taskbar part.".into()));
     }
     unsafe {
         let made = (|| {
@@ -336,9 +339,10 @@ unsafe extern "system" fn scouting(module: *mut c_void) -> u32 {
     0
 }
 
-/// The scout, while there is one, and when it left.
+/// The scout, while there is one, and when it left. And whether this load has been counted as
+/// one that uses the taskbar's contents.
 #[derive(Default)]
-struct Scout(Option<(Handle, std::time::Instant)>);
+struct Scout(Option<(Handle, std::time::Instant)>, bool);
 
 impl Scout {
     /// True once no scout is out any more. Waits up to `ms`.
@@ -368,6 +372,11 @@ impl Scout {
             return;
         }
         c.look.store(false, Release);
+        let unlimited = || !c.block.live() && has(dir, &["TEST-MANY-LOADS"]);
+        self.1 = self.1 || unlimited() || proto::use_contents();
+        if !self.1 {
+            return tell(c, Err(proto::SPENT.into()));
+        }
         let thread = unsafe { CreateThread(std::ptr::null(), 0, Some(scouting), module, 0, std::ptr::null_mut()) };
         if thread.is_null() {
             return tell(c, Err("A thread could not be started.".into()));

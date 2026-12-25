@@ -11,6 +11,7 @@ mod live;
 mod modes;
 mod panel;
 mod pause;
+mod notify;
 mod perf;
 mod power;
 mod quick;
@@ -110,6 +111,9 @@ pub struct Settings {
     /// What each gaming mode does.
     #[serde(deserialize_with = "modes::lenient")]
     modes: Vec<modes::Mode>,
+    /// Where Windows' notification pop-ups go.
+    #[serde(deserialize_with = "notify::lenient")]
+    notifications: notify::Choice,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -136,6 +140,7 @@ impl Default for Settings {
             wallpaper: wallpaper::Wallpaper::default(),
             taskbar: bar::Bar::default(),
             modes: modes::defaults(),
+            notifications: notify::Choice::default(),
         }
     }
 }
@@ -335,10 +340,11 @@ fn save_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> 
     s.sample_ms = s.sample_ms.clamp(500, 10_000);
     let wallpaper_changed = {
         let mut now = state.settings.lock().unwrap();
-        // The taskbar has its own commands. A window's copy of it may be out of date.
+        // These have their own commands. A window's copy of them may be out of date.
         s.taskbar = now.taskbar.clone();
         // So do the gaming modes.
         s.modes = now.modes.clone();
+        s.notifications = now.notifications;
         store_settings(&s)?;
         let changed = now.wallpaper != s.wallpaper;
         *now = s.clone();
@@ -570,7 +576,7 @@ fn get_switches(app: AppHandle) -> switches::Board {
 }
 
 fn board(app: &AppHandle) -> switches::Board {
-    switches::board(bar::hide_wanted(app))
+    switches::board(bar::hide_wanted(app), notify::saved(app).on)
 }
 
 /// Flips one switch and returns the board as Windows now reports it.
@@ -579,6 +585,10 @@ async fn set_switch(app: AppHandle, id: String, on: bool) -> Result<switches::Bo
     tauri::async_runtime::spawn_blocking(move || {
         if id == "taskbar_hide" {
             bar::set_hide(&app, on)?;
+            return Ok(board(&app));
+        }
+        if id == "notify_place" {
+            notify::set_on(&app, on)?;
             return Ok(board(&app));
         }
         switches::set(&id, on)?;
@@ -1743,6 +1753,9 @@ pub fn run() {
             bar::taskbar_reset,
             bar::taskbar_sign_out,
             bar::open_task_manager,
+            notify::notify_state,
+            notify::notify_change,
+            notify::notify_test,
             gpu::gpu_state,
             gpu::gpu_set,
             gpu::gpu_keep,
@@ -1800,6 +1813,7 @@ pub fn run() {
                 });
             }
             bar::start(&handle);
+            notify::start(&handle);
             // Puts back a power or fan change that was on trial when Ace Rig last ended.
             gpu::start();
             windows_tools::start(&handle);
@@ -1861,6 +1875,7 @@ pub fn run() {
         .run(|app, event| {
             // Never leave the taskbar changed or hidden behind us.
             if let tauri::RunEvent::Exit = event {
+                notify::stop();
                 bar::stop();
                 gpu::stop();
                 windows_tools::stop();

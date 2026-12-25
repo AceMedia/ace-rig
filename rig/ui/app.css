@@ -587,3 +587,27 @@ button.state:focus-visible, .chip:focus-visible { background: color-mix(in srgb,
 .card .mode-edit { gap: 10px; }
 .card .mode-edit .ace-control-well { flex-basis: 320px; }
 body.popup .toast { left: 12px; right: 12px; bottom: 12px; max-width: none; transform: none; }
+/* ---------- where notifications appear ---------- */
+.notify-now { color: var(--accent-text); }
+.notify-pick { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; margin-top: 10px; }
+.notify-screen { display: flex; width: 288px; max-width: 100%; aspect-ratio: 16 / 9; border: 1px solid var(--k-outline); background: linear-gradient(140deg, color-mix(in srgb, var(--accent) 45%, var(--below)), var(--below) 75%); }
+.notify-screen[data-edge="right"] { flex-direction: row-reverse; }
+.notify-screen[data-edge="top"] { flex-direction: column; }
+.notify-screen[data-edge="bottom"] { flex-direction: column-reverse; }
+.notify-bar { flex: none; background: color-mix(in srgb, var(--ink) 55%, var(--bg)); width: 12px; }
+.notify-screen:is([data-edge="top"], [data-edge="bottom"]) .notify-bar { width: auto; height: 12px; }
+.notify-spots { flex: 1; min-height: 0; padding: 6px; display: grid; grid-template: 1fr 1fr / repeat(3, 1fr); gap: 6px; }
+.notify-spot { all: unset; box-sizing: border-box; cursor: pointer; position: relative; }
+.notify-spot::before { content: ""; position: absolute; inset: 0 0 auto 0; height: 26px; box-sizing: border-box; border: 1px dashed color-mix(in srgb, var(--ink) 60%, transparent); background: color-mix(in srgb, var(--bg-2) 55%, transparent); }
+.notify-spot:nth-child(n + 4)::before { inset: auto 0 0 0; }
+.notify-spot:hover::before { background: var(--bg-3); }
+.notify-spot[aria-checked="true"]::before { border: 1px solid var(--k-outline); background: var(--accent); }
+.notify-spot:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; }
+.notify-spot[disabled], .notify-auto[disabled] { cursor: default; }
+.notify-spot[disabled] { opacity: .45; }
+.notify-auto { flex: 1 1 200px; max-width: 288px; min-height: 58px; justify-content: center; text-align: center; }
+/* Narrow: a slider or key goes under its words, so nothing sticks out. */
+@media (max-width: 760px) {
+  #notify-body .field:not(.stack):has(.slide, .actions) { grid-template-columns: minmax(0, 1fr); }
+  #notify-body .actions.end { justify-content: flex-start; }
+}

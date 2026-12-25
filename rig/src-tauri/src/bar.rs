@@ -218,6 +218,11 @@ fn waiting(bar: &Bar, edge: Edge, used: bool, stays: bool) -> Option<&'static st
     }
 }
 
+/// Nothing can be loaded into this Explorer any more, but into the next one.
+fn waits() -> bool {
+    hook::stays() || hook::outdated()
+}
+
 /// The ready-made looks: size, alignment and look together.
 const PRESETS: [&str; 3] = ["windows", "dock", "slim"];
 
@@ -356,6 +361,7 @@ fn state(app: &AppHandle) -> BarState {
     let edge = edge_now().unwrap_or(Edge::Bottom);
     let config = bar.config(edge);
     let (used, stays) = (hook::used(), hook::stays());
+    let later = hook::later().filter(|_| bar.hook);
     BarState {
         edge,
         hide: bar.hide,
@@ -367,8 +373,8 @@ fn state(app: &AppHandle) -> BarState {
         off_file: hook::off_file().map(|f| f.display().to_string()),
         status: shown_status(hook::status(), &bar),
         // While a library stays in, `waiting` says why another cannot be loaded.
-        error: ERROR.lock().unwrap().clone().or_else(hook::shortfall).filter(|_| !stays),
-        waiting: waiting(&bar, edge, used, stays),
+        error: ERROR.lock().unwrap().clone().or_else(hook::shortfall).filter(|_| !stays && later.is_none()),
+        waiting: waiting(&bar, edge, used, stays).or(later),
         used,
         stays,
         preset: preset_of(&config),
@@ -503,7 +509,7 @@ fn load_at_start(app: &AppHandle) {
             // Loading it into an Explorer this busy would count as a hang and turn it off.
             log("the Explorer part was not loaded: the taskbar does not answer promptly yet");
             *ERROR.lock().unwrap() = Some(hook::TOO_BUSY.into());
-        } else if apply_hook(app, false, None).is_ok() || matches!(hook::status(), HookStatus::Tripped { .. }) || hook::stays() || hook::switched_off() {
+        } else if apply_hook(app, false, None).is_ok() || matches!(hook::status(), HookStatus::Tripped { .. }) || waits() || hook::switched_off() {
             break;
         }
         if n < TRIES {
@@ -533,7 +539,7 @@ pub fn check_edge(app: &AppHandle) {
         // Does nothing while the guard is alive.
         let _ = taskbar::start_guard();
     }
-    let (bar, stays) = (saved(app), hook::stays());
+    let (bar, stays) = (saved(app), waits());
     let back = STAYED.swap(stays, Ordering::SeqCst) && !stays && bar.hook;
     if back || hides(&bar) != taskbar::hidden() {
         // Explorer has restarted, or has just had a size of ours after all.
@@ -554,6 +560,16 @@ pub fn check_edge(app: &AppHandle) {
         fit(&app);
         announce(&app);
     });
+}
+
+impl Change {
+    /// The yes, and taking the emergency switch away, belong to the page that asks about them.
+    fn may_come_from(&self, window: &str) -> Result<(), String> {
+        if (self.allow || self.clear_off) && window != "main" {
+            return Err(NOT_ASKED.into());
+        }
+        Ok(())
+    }
 }
 
 fn change(app: &AppHandle, c: Change) -> Result<BarState, String> {
@@ -594,13 +610,13 @@ fn change(app: &AppHandle, c: Change) -> Result<BarState, String> {
         let cleared = if asked && c.clear_off { hook::clear_off() } else { Ok(()) };
         if let Err(e) = cleared.and_then(|_| apply_hook(app, asked, going)) {
             // It did not start, so the switch goes back to off, unless it only has to wait.
-            if asked && !hook::stays() {
+            if asked && !waits() {
                 let _ = update(app, |b| {
                     b.hook = false;
                     Ok(())
                 });
             }
-            if !hook::stays() {
+            if !waits() {
                 result = result.and(Err(e));
             }
         }
@@ -672,7 +688,8 @@ async fn off_thread<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + S
 }
 
 #[tauri::command]
-pub async fn taskbar_change(app: AppHandle, change: Change) -> Result<BarState, String> {
+pub async fn taskbar_change(app: AppHandle, window: tauri::WebviewWindow, change: Change) -> Result<BarState, String> {
+    change.may_come_from(window.label())?;
     off_thread(move || self::change(&app, change)).await
 }
 
@@ -942,6 +959,15 @@ mod tests {
         edit(&mut b, Edge::Left, json!({ "hook": true })).unwrap();
         let back: Settings = serde_json::from_str(&serde_json::to_string(&Settings { taskbar: b.clone(), ..Settings::default() }).unwrap()).unwrap();
         assert!(back.taskbar == b && b.hook);
+    }
+
+    #[test]
+    fn only_the_page_that_asks_can_pass_the_yes_on() {
+        let change = |v| serde_json::from_value::<Change>(v).unwrap();
+        for v in [json!({ "hook": true, "allow": true }), json!({ "clear_off": true })] {
+            assert_eq!((change(v.clone()).may_come_from("main"), change(v).may_come_from("popup")), (Ok(()), Err(NOT_ASKED.into())));
+        }
+        assert_eq!(change(json!({ "hook": true, "edge": "left" })).may_come_from("popup"), Ok(()));
     }
 
     #[test]

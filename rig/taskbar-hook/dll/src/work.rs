@@ -17,6 +17,26 @@ const TRIES: u32 = 10;
 const PAUSE: u64 = 4_000;
 /// A correction that held this long (ms) starts the count again.
 const HELD: u64 = 10_000;
+/// Explorer takes no longer than this (ms) to move its taskbar and its strip to another edge.
+const MOVING: u64 = 10_000;
+
+/// An edge the taskbar has left.
+#[derive(Default)]
+struct Left {
+    /// When, or 0.
+    at: AtomicU64,
+    /// How thick it was there.
+    px: AtomicI32,
+    /// Its strip there was taken away here.
+    cleared: AtomicBool,
+}
+
+impl Left {
+    fn lately(&self, tick: u64) -> bool {
+        let at = self.at.load(SeqCst);
+        at != 0 && tick.wrapping_sub(at) < MOVING
+    }
+}
 
 /// Written on the taskbar's thread, read by the worker.
 #[derive(Default)]
@@ -33,14 +53,10 @@ pub struct Wanted {
     tries: AtomicU32,
     tried: AtomicU64,
     said: AtomicBool,
-    /// Where the taskbar was before it last changed its edge (its number + 1, 0 for nowhere),
-    /// and the two thicknesses its strip there may have.
-    old: AtomicU32,
-    old_px: [AtomicI32; 2],
+    /// By the edge's number. Explorer may move in two steps, and look docked elsewhere between.
+    left: [Left; 4],
     /// During this load the taskbar had space of its own, so it is not one that hides itself.
     strip: AtomicBool,
-    /// The last thickness of ours. Explorer may take the space for it at any time.
-    pub ours: AtomicI32,
 }
 
 fn edge_of(number: u32) -> Edge {
@@ -59,9 +75,10 @@ impl Wanted {
         let was = self.edge.swap(e, SeqCst);
         let mut new = was != e;
         if new && self.native.load(SeqCst) > 0 {
-            self.old_px[0].store(self.px.load(SeqCst), SeqCst);
-            self.old_px[1].store(self.set.load(SeqCst), SeqCst);
-            self.old.store(was + 1, SeqCst);
+            let left = &self.left[was as usize];
+            left.px.store(self.px.load(SeqCst), SeqCst);
+            left.cleared.store(false, SeqCst);
+            left.at.store(unsafe { GetTickCount64() }, SeqCst);
         }
         new |= self.px.swap(px, SeqCst) != px;
         new |= self.shown.swap(shown, SeqCst) != shown;
@@ -106,24 +123,27 @@ pub fn settle(c: &Core, leaving: bool) {
     let px = w.px.load(SeqCst);
     let want = if leaving { native } else { px };
     let (mut work, screen) = (current(c), c.bar.screen());
-    // A strip of ours on the edge that the taskbar has left. Explorer knows only its own.
-    if let Some(old) = w.old.load(SeqCst).checked_sub(1).map(edge_of).filter(|o| *o != edge) {
-        let left = geom::inset(work, screen, old);
-        if work.is_sane() && left > 0 && w.old_px.iter().any(|px| px.load(SeqCst) == left) {
-            work = geom::with_inset(work, screen, old, 0);
+    let tick = unsafe { GetTickCount64() };
+    // Strips of ours on the edges that the taskbar has left. Explorer knows only its own.
+    for (number, left) in (0..).zip(&w.left).filter(|(n, l)| edge_of(*n) != edge && l.lately(tick)) {
+        let strip = geom::inset(work, screen, edge_of(number));
+        if work.is_sane() && strip > 0 && (strip == left.px.load(SeqCst) || c.bar.had(strip)) {
+            work = geom::with_inset(work, screen, edge_of(number), 0);
             set(c, work, true);
-            w.old.store(0, SeqCst);
+            left.cleared.store(true, SeqCst);
         }
     }
     let now = geom::inset(work, screen, edge);
-    let known = now == native || (now != 0 && (now == mine || now == w.ours.load(SeqCst)));
+    // It has come back to an edge where its strip was taken away here a moment ago.
+    let back = &w.left[edge as usize];
+    let ours = if now == 0 { back.cleared.load(SeqCst) && back.lately(tick) } else { now == mine || c.bar.had(now) };
+    let known = now == native || ours;
     if known {
         w.strip.store(true, SeqCst);
     }
     // On the way out, when nobody else is there to do it, the space that a hidden taskbar gave
     // away is taken back.
     let late = leaving && now == 0 && c.rescue.load(Acquire) && w.strip.load(SeqCst);
-    let tick = unsafe { GetTickCount64() };
     if now == want {
         if tick.wrapping_sub(w.tried.load(SeqCst)) > HELD {
             w.tries.store(0, SeqCst);

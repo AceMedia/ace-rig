@@ -48,6 +48,7 @@ async fn find(app: &AppHandle) -> Result<Option<Update>, String> {
         .on_before_exit({
             let app = app.clone();
             move || {
+                crate::notify::stop();
                 crate::bar::stop();
                 crate::windows_tools::stop();
                 crate::gpu::stop();
@@ -99,7 +100,7 @@ mod tests {
         let (lib, own) = (include_str!("lib.rs"), include_str!("update.rs"));
         let quit = lib.split_once("tauri::RunEvent::Exit = event").unwrap().1;
         let update = own.split_once(".on_before_exit(").unwrap().1;
-        for part in ["bar", "gpu", "windows_tools", "modes"] {
+        for part in ["notify", "bar", "gpu", "windows_tools", "modes"] {
             let stop = format!("{part}::stop(");
             assert!(quit[..400].contains(&stop) && update[..600].contains(&stop), "{part}");
         }

@@ -104,10 +104,10 @@ impl Guard {
             }
             return None;
         }
-        // Ace Rig closed just after the library had left, so nobody saw how it went on. If the
-        // user has signed in since, that is why Explorer is another one. And a crashed Explorer
-        // is replaced at once; one that started later has nothing to do with us.
-        if leaving && (signed_in().is_some_and(|s| s > at) || shell_started().is_some_and(|s| s > at + SOON)) {
+        // Ace Rig closed too, so nobody saw how it went on. If the user has signed in since, that
+        // is why Explorer is another one. And after the library had left, a crashed Explorer is
+        // replaced at once; one that started later has nothing to do with us.
+        if at != 0 && (signed_in().is_some_and(|s| s > at) || (leaving && shell_started().is_some_and(|s| s > at + SOON))) {
             let _ = fs::remove_file(self.attempt());
             return None;
         }
@@ -297,9 +297,12 @@ mod tests {
         // Later than the sign-in and shortly before Explorer, or after both.
         mark((shell - 3 * SECOND).max(signed_in + SECOND));
         assert!(g.tripped().is_some(), "Explorer was replaced at once");
-        // A load that never came to an end is another matter.
+        // A load that never came to an end: signing out explains it too, a later Explorer does not.
         g.clear_trip();
-        fs::write(dir.join("attempt"), format!("{} 12345 {} loading", std::process::id(), signed_in - SECOND)).unwrap();
+        let load = |at: u64| fs::write(dir.join("attempt"), format!("{} 12345 {at} loading", std::process::id())).unwrap();
+        load(signed_in - SECOND);
+        assert_eq!((g.tripped(), g.attempting()), (None, false), "signed out soon after a load");
+        load(signed_in + SECOND);
         assert!(g.tripped().is_some());
         fs::remove_dir_all(dir).unwrap();
     }
