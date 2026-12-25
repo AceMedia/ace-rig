@@ -406,6 +406,7 @@ fn obey(w: HWND, line: &str) -> String {
             "new-icons" => island::new_icons(NATIVE.get().h() > NATIVE.get().w()).map_or_else(|e| format!("error {e}"), |_| "ok".into()),
             "contents" => island::contents(arg(0) == 1).map_or_else(|e| format!("error {e}"), |_| "ok".into()),
             "room" => island::room(arg(0)).map_or_else(|e| format!("error {e}"), |_| "ok".into()),
+            "bound" => island::bound(arg(0)).map_or_else(|e| format!("error {e}"), |_| "ok".into()),
             "fixed" => island::fixed().unwrap_or_else(|e| format!("error {e}")),
             "renewing" => {
                 RENEWS.set(arg(0) == 1);

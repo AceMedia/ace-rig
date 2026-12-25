@@ -572,19 +572,20 @@ impl Xaml {
     }
 
     /// The elements that have to be as thick as the bar, outermost first: those around the
-    /// taskbar's frame, the frame, and those from there to the background. The outermost ones
-    /// have both a width and a height set: XAML keeps those the size of its window by itself, and
-    /// a value put back there would be from before the taskbar moved to another edge.
-    fn layers(&self) -> Vec<FrameworkElement> {
+    /// taskbar's frame, the frame, and those from there to the background. The outermost ones,
+    /// marked true, have both a width and a height set: XAML keeps those the size of its window by
+    /// itself, and a value put back there would be from before the taskbar moved to another edge.
+    fn layers(&self) -> Vec<(FrameworkElement, bool)> {
         let mut all = Vec::new();
         let mut at = self.background.clone().unwrap_or_else(|| self.frame.clone());
-        let mut around = false;
+        let (mut around, mut own) = (false, false);
         let xamls = |e: &FrameworkElement| e.Width().is_ok_and(f64::is_finite) && e.Height().is_ok_and(f64::is_finite);
         loop {
-            all.push(at.clone());
+            own |= around && xamls(&at);
+            all.push((at.clone(), own));
             around |= at == self.frame;
             match VisualTreeHelper::GetParent(&at).and_then(|p| p.cast()) {
-                Ok(up) if all.len() < 100 && !(around && xamls(&up)) => at = up,
+                Ok(up) if all.len() < 100 => at = up,
                 _ => break,
             }
         }
@@ -621,12 +622,19 @@ impl Xaml {
         // The layout follows later, so this is still what Windows had made of them.
         if self.odd.is_none() {
             let far = |a: f64, b: f64| (a - b).abs() > 4.0;
-            self.odd = Some(self.layers().into_iter().filter(|f| thick(f) > 0.0 && far(thick(f), own) && far(thick(f), across)).collect());
+            self.odd = Some(self.layers().into_iter().map(|l| l.0).filter(|f| thick(f) > 0.0 && far(thick(f), own) && far(thick(f), across)).collect());
         }
         let mut undone = false;
         let mut inside = false;
-        let mut short = None;
-        for f in self.layers() {
+        // One of XAML's own that is too thin cuts off what is in it, whatever that is told.
+        let (mut short, mut cut) = (None, false);
+        for (f, xamls) in self.layers() {
+            let is = thick(&f);
+            let thin = is > 0.0 && (is - across).abs() > 4.0 && !self.odd.iter().flatten().any(|o| *o == f);
+            if xamls {
+                cut |= thin;
+                continue;
+            }
             let on: UIElement = f.cast()?;
             let fixed = if vertical { f.Width()? } else { f.Height()? };
             let limit = if vertical { f.MaxWidth()? } else { f.MaxHeight()? };
@@ -640,8 +648,7 @@ impl Xaml {
             if !fixed.is_nan() && counts && (fixed - across).abs() >= 0.6 {
                 undone |= self.set_size(&f, size, across)?;
             }
-            let is = thick(&f);
-            if short.is_none() && is > 0.0 && (is - across).abs() > 4.0 && !self.odd.iter().flatten().any(|o| *o == f) {
+            if short.is_none() && thin {
                 short = Some(f);
             }
         }
@@ -650,13 +657,11 @@ impl Xaml {
             self.tug = Some((since, n + 1));
         }
         // The layout follows a moment later. Whoever is still too thin then is told outright.
-        match short.filter(|_| around.shown) {
-            None => self.short = None,
-            Some(f) => {
-                let late = self.short.get_or_insert_with(Instant::now).elapsed() > Duration::from_millis(400);
-                if late {
-                    self.set_size(&f, size, across)?;
-                }
+        if !around.shown || !(cut || short.is_some()) {
+            self.short = None;
+        } else if self.short.get_or_insert_with(Instant::now).elapsed() > Duration::from_millis(400) {
+            if let Some(f) = short {
+                self.set_size(&f, size, across)?;
             }
         }
         Ok(())
@@ -697,7 +702,7 @@ impl Xaml {
         } else {
             return None;
         };
-        let sizes: Vec<String> = self.layers().iter().map(|f| format!("{}x{}", f.ActualWidth().unwrap_or(-1.0).round(), f.ActualHeight().unwrap_or(-1.0).round())).collect();
+        let sizes: Vec<String> = self.layers().iter().map(|(f, _)| format!("{}x{}", f.ActualWidth().unwrap_or(-1.0).round(), f.ActualHeight().unwrap_or(-1.0).round())).collect();
         Some(Complaint { what: format!("{what}. Outermost first: {}.", sizes.join(", ")), hopeless })
     }
 
