@@ -216,6 +216,8 @@ enum Tell {
     Showing(u32),
     /// All that the layout ever wants to know, to look for once.
     Once(u32),
+    /// The towns whose weather the layout shows.
+    Towns(Vec<(i32, i32)>),
     Do(Do, (i32, i32)),
     /// Something was done elsewhere: look again.
     Again,
@@ -396,6 +398,13 @@ fn worker(shared: &Shared, orders: Orders, jobs: mpsc::Receiver<Job>, ask: &Asks
                 beat();
             }
         }
+        for sky in known.weather.iter().filter_map(|r| r.now.as_ref()?.sky) {
+            let key = sky.picture();
+            if sent.get(&key).map(|k| k.1) != Some(side) {
+                sent.insert(key.clone(), (String::new(), side));
+                pictures.push((key, sky.draw(side)));
+            }
+        }
         let tray: Vec<Tray> = locked(&shared.tray).iter().map(|t| Tray { id: t.id.clone(), name: t.tooltip.clone(), hidden: t.place == dock_tray::Place::Hidden }).collect();
         let facts = Facts { apps: all, tray, clock: shell::clock(true), known };
         let changed = {
@@ -481,6 +490,7 @@ fn inform(shared: &Arc<Shared>, pc: &Arc<dyn Pc>, told: mpsc::Receiver<Tell>, te
                 Tell::Showing(needs) => showing = needs,
                 Tell::Once(needs) => once |= needs,
                 Tell::Again => {}
+                Tell::Towns(all) => pc.towns(all),
                 Tell::Do(Do::Folder { path, newest }, at) => {
                     let shared = shared.clone();
                     aside(ask, move || {
@@ -1238,6 +1248,9 @@ impl Desk<'_> {
             }
         }
         let all = self.strips.iter().flat_map(|s| &s.groups).fold(0, |all, g| all | g.needs);
+        let _ = self.tell.send(Tell::Towns(self.orders.dock.towns()));
+        // The weather is asked for elsewhere, so only once it is in view.
+        let all = all & !pc::need::WEATHER;
         if all != 0 {
             let _ = self.tell.send(Tell::Once(all));
         }
@@ -1483,8 +1496,8 @@ impl Desk<'_> {
     fn point(&mut self, now: u64, spot: Option<Spot>, on_preview: bool) {
         if let (Some(was), Some((open, _))) = (&self.label, &self.open) {
             // Such as the volume while the wheel turns.
-            if let Some((c, _, _)) = self.cell(open).filter(|c| c.0.name != *was) {
-                let (spot, name) = (open.clone(), c.name.clone());
+            if let Some(name) = self.text_of(open).filter(|t| t != was) {
+                let spot = open.clone();
                 self.show_name(&spot, name);
             }
         }
@@ -1541,7 +1554,14 @@ impl Desk<'_> {
         let (cell, target, piece) = self.cell(spot)?;
         let piece = self.strips[spot.strip].model.groups[spot.group].pieces.get(*piece)?;
         let shows = !matches!(target, Target::App(_)) || piece.word("labels", &pieces::LABELS) == "hover";
-        (shows && !cell.name.is_empty()).then(|| cell.name.clone())
+        (shows && !cell.name.is_empty()).then(|| self.text_of(spot)).flatten()
+    }
+
+    /// The name of a cell, or for the weather all there is to say.
+    fn text_of(&self, spot: &Spot) -> Option<String> {
+        let (cell, target, piece) = self.cell(spot)?;
+        let whole = || pieces::forecast(self.strips[spot.strip].model.groups[spot.group].pieces.get(*piece)?, &self.facts.known);
+        (*target == Target::Weather).then(whole).flatten().or_else(|| Some(cell.name.clone()))
     }
 
     /// The windows of an app, for their pictures.

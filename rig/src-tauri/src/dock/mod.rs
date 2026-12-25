@@ -18,7 +18,9 @@ pub mod room;
 pub mod scene;
 pub mod show;
 pub mod signs;
+pub mod towns;
 pub mod visit;
+pub mod weather;
 
 #[cfg(windows)]
 pub mod host;
@@ -178,6 +180,8 @@ pub struct DockState {
     kinds: Vec<Kind>,
     presets: Vec<Preset>,
     words: Vec<(&'static str, &'static str)>,
+    /// Whose data the weather is made from, and the name of their page.
+    credits: [(&'static str, &'static str); 3],
 }
 
 const BARE: &str = "There is nothing to click on the dock on the screens you have now, so Windows' taskbar stays. Add a piece such as Apps or Start, or choose another screen.";
@@ -197,6 +201,7 @@ fn state(app: &AppHandle) -> DockState {
         kinds: KINDS.iter().map(|k| Kind { id: k.0, name: k.1, ready: k.2 }).collect(),
         presets: PRESETS.iter().map(|p| Preset { id: p.0, name: p.1, about: p.2, strips: model::preset(p.0).unwrap_or_default() }).collect(),
         words: WORDS.to_vec(),
+        credits: [(weather::CREDIT, "met"), (towns::CREDIT, "geonames"), ("Licence of both", "licence")],
         dock,
     }
 }
@@ -346,6 +351,35 @@ async fn choose(window: tauri::WebviewWindow, folder: bool) -> Result<Option<Str
         let _ = (window, folder);
         Err("Only Windows has this.".into())
     }
+}
+
+/// Towns to choose from for the weather. They are looked up in Ace Rig itself.
+#[tauri::command]
+pub async fn dock_find_town(window: tauri::WebviewWindow, text: String) -> Result<Vec<towns::Town>, String> {
+    use towns::Towns;
+    from_main(&window)?;
+    tauri::async_runtime::spawn_blocking(move || towns::Listed.find(&text, 8)).await.map_err(|e| e.to_string())
+}
+
+/// The user read what the weather sends and to whom, and agreed, or takes that back.
+#[tauri::command]
+pub async fn dock_weather(app: AppHandle, window: tauri::WebviewWindow, on: bool) -> Result<DockState, String> {
+    from_main(&window)?;
+    change(app, move |d| {
+        d.weather = on;
+        Ok(())
+    })
+    .await
+}
+
+/// Opens the page of those whose data is shown.
+#[tauri::command]
+pub async fn dock_link(window: tauri::WebviewWindow, name: String) -> Result<(), String> {
+    from_main(&window)?;
+    #[cfg(windows)]
+    return tauri::async_runtime::spawn_blocking(move || std::thread::spawn(move || shell::visit(&name)).join().unwrap_or(Err("Windows did not open the page.".into()))).await.map_err(|e| e.to_string())?;
+    #[cfg(not(windows))]
+    Err(format!("Only Windows opens {name}."))
 }
 
 /// A picture of the user's own for a pinned app. Empty for the app's own again.

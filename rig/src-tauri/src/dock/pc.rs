@@ -3,6 +3,7 @@
 //!
 //! Nobody asks while no piece that wants to know is in view: see `inform` in `host`.
 
+use super::weather::{Place, Report};
 use crate::dock_tray::{Battery, Network, SystemPanel, Volume};
 
 /// What a piece wants to know, one bit each.
@@ -15,6 +16,7 @@ pub mod need {
     pub const MEDIA: u32 = 32;
     pub const DESKTOPS: u32 = 64;
     pub const BIN: u32 = 128;
+    pub const WEATHER: u32 = 256;
 }
 
 /// What was found when it was last looked for. None is not known, or not on this PC.
@@ -38,6 +40,8 @@ pub struct Known {
     pub desktop: usize,
     /// Whether something is in the Recycle Bin.
     pub bin: Option<bool>,
+    /// One for each town on the dock.
+    pub weather: Vec<Report>,
 }
 
 /// In percent, and bytes a second.
@@ -91,6 +95,8 @@ pub enum Do {
     Rig(&'static str),
     /// A file, a folder or a part of the shell, as a double click opens it.
     Open(String),
+    /// A page on the internet, one of `weather::LINKS`.
+    Link(&'static str),
     /// Windows asks first.
     EmptyBin,
     /// The list of what is in a folder, to choose from.
@@ -108,6 +114,8 @@ impl Do {
 pub trait Pc: Send + Sync {
     /// Looks for what `needs` says and leaves the rest of `known` as it is.
     fn look(&self, needs: u32, known: &mut Known);
+    /// The towns whose weather a later look is to find.
+    fn towns(&self, _places: Vec<Place>) {}
     fn act(&self, what: Do) -> Result<(), String>;
 }
 
@@ -167,7 +175,7 @@ pub use os::Real;
 #[cfg(windows)]
 mod os {
     use super::*;
-    use crate::dock::shell;
+    use crate::dock::{shell, weather};
     use crate::{dock_tray, modes, monitors, power, quick, switches, AppState};
     use tauri::{AppHandle, Manager};
     use windows::Media::Control::{GlobalSystemMediaTransportControlsSessionManager as Sessions, GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status};
@@ -309,6 +317,14 @@ mod os {
             if wants(need::BIN) {
                 k.bin = bin();
             }
+            if wants(need::WEATHER) {
+                let online = || dock_tray::system_state().network == Some(Network::Internet);
+                k.weather = weather::station().look(weather::now(), weather::offset(), &online);
+            }
+        }
+
+        fn towns(&self, places: Vec<Place>) {
+            weather::station().want(places);
         }
 
         fn act(&self, what: Do) -> Result<(), String> {
@@ -340,6 +356,7 @@ mod os {
                     Ok(())
                 }
                 Do::Open(path) => shell::start(&crate::dock::model::Pin { name: "That".into(), path, ..Default::default() }),
+                Do::Link(name) => shell::visit(name),
                 Do::EmptyBin => {
                     // Windows asks and shows how far it is. An answer of no is an error too.
                     unsafe { SHEmptyRecycleBinW(std::ptr::null_mut(), std::ptr::null(), 0) };

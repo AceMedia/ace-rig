@@ -89,3 +89,14 @@ test('the shortcut to the dock says what is true of it', () => {
   assert.match(said(true, 'Ctrl+Alt+Home', true), /^Another program uses Ctrl\+Alt\+Home/);
   assert.match(said(false, 'Ctrl+Alt+Home', false), /^Ctrl\+Alt\+Home brings every part/);
 });
+
+test('the weather says what it sends before anything is asked', () => {
+  const words = (o, side) => Look.marks('weather', o, side).filter((m) => m[1]).map((m) => m[0].join('/'));
+  assert.deepEqual(words({}), ['Town?']);
+  assert.equal(Look.marks('weather', { town: 'Oslo' }).length, 2);
+  assert.deepEqual(words({ town: 'Oslo', unit: 'f', range: false, wind: true, wind_unit: 'mph' }, true), ['37\u00b0', '9 mph']);
+  assert.equal(Look.townName({ name: 'Oslo', region: '', country: 'NO' }), 'Oslo, Norway');
+  assert.equal(Look.townName({ name: 'Bath', region: 'near Rome', country: 'US' }), 'Bath, near Rome, United States');
+  const said = Look.weatherTerms('Oslo, Norway').join(' ');
+  for (const part of [/MET Norway/, /position of Oslo, Norway, rounded to about a kilometre/, /internet address of this PC/, /keeps a log/, /never looked up/]) assert.match(said, part);
+});

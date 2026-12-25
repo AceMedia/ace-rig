@@ -61,10 +61,26 @@ DockLook.marks = (kind, o, side) => {
     stats: () => [...[['cpu', 'CPU', '12%', true], ['memory', 'RAM', '47%', true], ['gpu', 'GPU', '8%', false], ['disk', 'Disk', '61%', false]].filter(([k, , , d]) => on(k, d)).map(([, n, v]) => stat(n, v)), ...(o.net ? [text('\u2193 1.2 MB/s', '\u2191 80 KB/s')] : [])],
     media: () => [...(on('buttons', true) ? [sign(0xe892)] : []), sign(0xe769), ...(on('buttons', true) ? [sign(0xe893)] : []), ...(on('title', true) && !side ? [text('Song \u2013 Artist')] : [])],
     desktops: () => ['1', '2', '3'].map((n) => text(o.names && !side ? 'Desktop ' + n : n)),
+    weather: () => {
+      const f = o.unit === 'f', now = f ? '37\u00b0' : '3\u00b0', range = f ? '41\u00b0 / 28\u00b0' : '5\u00b0 / \u22122\u00b0', all = on('range', true) ? [now, range] : [now];
+      if (!o.town) return [text('Town?')];
+      return [sign(0xe753), text(...(side || o.stacked ? all : [all.join('  ')])), ...(o.wind ? [text({ kmh: '14 km/h', mph: '9 mph', knots: '8 knots' }[o.wind_unit] || '4 m/s')] : [])];
+    },
     text: () => (String(o.text ?? 'Text').trim() ? [text(String(o.text ?? 'Text'))] : []),
   };
   return all[kind]?.() || null;
 };
+// A town with what tells it from others of its name.
+DockLook.townName = (t) => {
+  let land = t.country || '';
+  try { land = new Intl.DisplayNames(['en'], { type: 'region' }).of(land); } catch { /* the two letters then */ }
+  return [t.name ?? t.town, t.region, land].filter(Boolean).join(', ');
+};
+// What the user agrees to before the first forecast is asked for.
+DockLook.weatherTerms = (name) => [
+  `The forecast comes from MET Norway, the Norwegian weather service. While the weather is in view on the dock, Ace Rig asks it for a new one about once an hour.`,
+  `Each time it is sent the position of ${name}, rounded to about a kilometre, and the name and version of Ace Rig. Like any website it also sees the internet address of this PC. MET Norway keeps a log of both.`,
+  'Where this PC is, is never looked up or sent. What you type in the search stays on this PC. Take the piece or the town away and nothing is asked any more.'];
 if (typeof module === 'object') module.exports = DockLook;
 
 const dockPage = (() => {
@@ -317,6 +333,15 @@ const dockPage = (() => {
         input.onchange = () => set('text', input.value);
         return [row('Text', '', input)];
       },
+      weather: () => [
+        ...townRows(p, k),
+        choice(k + '/unit', 'Degrees', '', [['c', 'Celsius'], ['f', 'Fahrenheit']], p.options.unit || 'c', (v) => set('unit', v)),
+        flag('range', 'Today\'s high and low'),
+        flag('rain', 'Chance of rain', 'Only when the forecast tells it.'),
+        flag('wind', 'Wind', '', false),
+        choice(k + '/wind_unit', 'Wind in', '', [['ms', 'm/s'], ['kmh', 'km/h'], ['mph', 'mph'], ['knots', 'Knots']], p.options.wind_unit || 'ms', (v) => set('wind_unit', v)),
+        flag('stacked', 'High and low below', 'Always so down a side.', false),
+        row('Where it comes from', 'The hours and days are by the clock of this PC, also for a town far away. Rest the pointer on the piece for the next hours and days.', el('div', { class: 'dock-credits' }, credits()))],
       clock: () => [
         toggle(k + '/date', 'Date', '', p.options.date !== false, (v) => set('date', v)),
         toggle(k + '/stacked', 'Date below the time', 'Always so down a side.', !!p.options.stacked, (v) => set('stacked', v))],
@@ -328,6 +353,45 @@ const dockPage = (() => {
       ...more, ...skinRows(k, p.skin));
   }
   const opened = new Set();
+  const credits = () => (state.credits || []).map(([text, name]) => el('button', { type: 'button', class: 'dock-link', onclick: () => invoke('dock_link', { name }).catch((e) => toast(e?.message ?? e, true)) }, text));
+
+  // ---------- the town of a weather piece ----------
+  // What was typed and found stays through a redraw. It is looked up in Ace Rig itself.
+  const looking = { k: '', text: '', found: null, timer: 0, turn: 0 };
+  function townRows(p, k) {
+    if (looking.k !== k) Object.assign(looking, { k, text: '', found: null, turn: looking.turn + 1 });
+    const list = el('div', { class: 'dock-towns', role: 'group', 'aria-label': 'Towns found' }), said = el('p', { class: 'muted small', role: 'status' });
+    const show = () => {
+      list.replaceChildren(...(looking.found || []).map((t) => el('button', { type: 'button', class: 'dock-town', onclick: () => pick(t) }, DockLook.townName(t))));
+      said.textContent = !looking.found ? '' : looking.found.length ? `${looking.found.length} found. The largest come first.` : 'No town of that name is in the list. It has those with more than about 5,000 people.';
+    };
+    const pick = async (t) => {
+      if (!state.dock.weather && !(await confirmBox('Show the weather?', DockLook.weatherTerms(DockLook.townName(t)), 'Agree and show it'))) return;
+      const agreed = state.dock.weather;
+      Object.assign(looking, { text: '', found: null });
+      p.options = { ...p.options, town: t.name, country: t.country, region: t.region, lat: t.lat, lon: t.lon };
+      changed(true);
+      // After the line above, so that the new layout is not taken for an old one.
+      if (!agreed) ask('dock_weather', { on: true });
+    };
+    const input = el('input', { type: 'search', 'data-ace': true, maxlength: 60, placeholder: 'Name of a town', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Search for a town', 'data-k': `dock/${k}/town` });
+    input.value = looking.text;
+    input.oninput = () => {
+      looking.text = input.value;
+      clearTimeout(looking.timer);
+      const mine = ++looking.turn;
+      looking.timer = setTimeout(async () => {
+        let found = null;
+        try { if (looking.text.trim().length > 1) found = await invoke('dock_find_town', { text: looking.text }); } catch (e) { toast(e?.message ?? e, true); }
+        if (mine !== looking.turn) return;
+        looking.found = found;
+        show();
+      }, 250);
+    };
+    show();
+    const none = p.options.town ? key('Remove the town', () => { const { town, country, region, lat, lon, ...rest } = p.options; p.options = rest; changed(true); }, 'btn-ghost') : null;
+    return [row('Town', p.options.town ? `${DockLook.townName({ ...p.options, name: p.options.town })}. Search to choose another.` : 'Nothing is asked for until you have chosen one. The search does not leave this PC.', input), list, said, ...(none ? [el('div', { class: 'actions' }, none)] : [])];
+  }
 
   function groupCard(s) {
     const g = s.groups[group];

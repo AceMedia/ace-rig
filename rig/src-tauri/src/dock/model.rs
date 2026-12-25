@@ -63,6 +63,8 @@ pub struct Dock {
     pub escape: String,
     /// The one that brings all of it out for the keyboard, one of `keys::REVEALS`. "" is none.
     pub reveal: String,
+    /// The user has read what the weather sends and to whom, and agreed. Nothing is asked before.
+    pub weather: bool,
 }
 
 /// Every one with Ctrl, Alt and Shift, and the key's number in Windows. Few programs use these.
@@ -74,7 +76,7 @@ pub fn escape_key(name: &str) -> u32 {
 
 impl Default for Dock {
     fn default() -> Self {
-        Dock { on: false, version: SAVED, layout: "split".into(), strips: preset("split").unwrap_or_default(), pins: Vec::new(), taskbar_with_start: false, kept: false, escape: ESCAPES[0].0.into(), reveal: REVEALS[1].0.into() }
+        Dock { on: false, version: SAVED, layout: "split".into(), strips: preset("split").unwrap_or_default(), pins: Vec::new(), taskbar_with_start: false, kept: false, escape: ESCAPES[0].0.into(), reveal: REVEALS[1].0.into(), weather: false }
     }
 }
 
@@ -207,7 +209,7 @@ pub const KINDS: [(&str, &str, bool); 17] = [
     ("controls", "System controls", true),
     ("stats", "Live stats", true),
     ("media", "Now playing", true),
-    ("weather", "Weather", false),
+    ("weather", "Weather", true),
     ("folder", "Folder stack", true),
     ("bin", "Recycle Bin", true),
     ("desktops", "Virtual desktops", true),
@@ -444,6 +446,13 @@ fn own_id(id: &mut String, taken: &mut Vec<String>, kind: &str) {
     taken.push(id.clone());
 }
 
+/// A town says where the user lives, so it stays out of a layout that is shared.
+fn forget_town(p: &mut Piece) {
+    if p.kind == "weather" {
+        p.options.retain(|k, _| !["town", "country", "region", "lat", "lon"].contains(&k.as_str()));
+    }
+}
+
 fn clean_strips(strips: &mut Vec<Strip>) {
     strips.truncate(MOST_STRIPS);
     let (mut strip_ids, mut group_ids) = (Vec::new(), Vec::new());
@@ -480,6 +489,14 @@ impl Strip {
 }
 
 impl Dock {
+    /// The towns whose weather is to be shown, if the user agreed to that.
+    pub fn towns(&self) -> Vec<(i32, i32)> {
+        let mut all: Vec<_> = self.strips.iter().filter(|_| self.weather).flat_map(|s| &s.groups).flat_map(|g| &g.pieces).filter_map(super::towns::Town::of).map(|t| (t.lat, t.lon)).collect();
+        all.sort();
+        all.dedup();
+        all
+    }
+
     /// Every look that is drawn.
     pub fn skins(&self) -> impl Iterator<Item = &Skin> {
         self.strips.iter().flat_map(Strip::skins).filter(|s| s.seen())
@@ -541,6 +558,7 @@ impl Dock {
             skins.for_each(|k| k.picture.clear());
             // So may a piece's options, such as the folder of a stack.
             for p in s.groups.iter_mut().flat_map(|g| &mut g.pieces) {
+                forget_town(p);
                 p.options.retain(|_, v| !v.as_str().is_some_and(|t| t.contains(['\\', '/', ':'])) && !v.is_object() && !v.is_array());
             }
         }
@@ -565,6 +583,8 @@ impl Dock {
             return Err("There is nothing in this layout.".into());
         }
         clean_strips(&mut strips);
+        // Which town is asked for is only ever chosen here.
+        strips.iter_mut().flat_map(|s| &mut s.groups).flat_map(|g| &mut g.pieces).for_each(forget_town);
         self.strips = strips;
         self.layout = "own".into();
         Ok(())
@@ -747,6 +767,20 @@ mod tests {
         for bad in ["", "{}", "[]", r#"{"format":"ace-rig-dock","version":99,"strips":[{}]}"#, r#"{"format":"ace-rig-dock","version":1,"strips":[]}"#] {
             assert!(other.import(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_town_is_only_ever_chosen_here() {
+        let town = |lat: i32| Piece::of("weather").with("town", "Oslo").with("country", "NO").with("lat", lat).with("lon", 1075).with("unit", "f");
+        let mut d = Dock { weather: true, ..Dock::default() };
+        d.strips[0].groups[0].pieces.extend([town(5991), town(5991), town(99_999), Piece::of("weather")]);
+        assert_eq!(d.towns(), [(5991, 1075)]);
+        assert!(Dock { weather: false, ..d.clone() }.towns().is_empty(), "nothing is asked before the user agreed");
+        let text = d.export().unwrap();
+        assert!(!text.contains("Oslo") && !text.contains("5991") && text.contains("\"unit\""));
+        let mut other = Dock { weather: true, ..Dock::default() };
+        other.import(&text.replace("\"unit\"", "\"town\": \"Oslo\", \"country\": \"NO\", \"lat\": 5991, \"lon\": 1075, \"unit\"")).unwrap();
+        assert!(other.towns().is_empty());
     }
 
     #[test]

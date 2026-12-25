@@ -479,8 +479,15 @@ fn elevated() -> bool {
     }
 }
 
+/// Opens one of the pages that Ace Rig links to in the user's browser.
+pub fn visit(name: &str) -> Result<(), String> {
+    let url = super::weather::LINKS.iter().find(|l| l.0 == name).ok_or("There is no such page.")?.1;
+    let done = if elevated() { open_through_explorer(url, "").is_ok() } else { open(url, "") };
+    done.then_some(()).ok_or("Windows did not open the page.".into())
+}
 /// Asks the desktop's own window in Explorer to open something. That is Microsoft's documented way
 /// to start a program without one's own rights as administrator.
+
 fn open_through_explorer(file: &str, args: &str) -> windows::core::Result<()> {
     use windows::core::Interface;
     use windows::Win32::System::Com::{CoAllowSetForegroundWindow, CoCreateInstance, IDispatch, IServiceProvider, CLSCTX_LOCAL_SERVER};
@@ -495,7 +502,7 @@ fn open_through_explorer(file: &str, args: &str) -> windows::core::Result<()> {
         let shell: IShellDispatch2 = view.cast::<IShellFolderViewDual>()?.Application()?.cast()?;
         // So that the app may come to the front. It starts without this too.
         let _ = CoAllowSetForegroundWindow(&shell, None);
-        let folder = std::path::Path::new(file).parent().filter(|_| !file.starts_with("shell:")).map(|p| p.display().to_string()).unwrap_or_default();
+        let folder = std::path::Path::new(file).parent().filter(|_| !file.starts_with("shell:") && !file.starts_with("https:")).map(|p| p.display().to_string()).unwrap_or_default();
         shell.ShellExecute(&BSTR::from(file), &VARIANT::from(args), &VARIANT::from(folder.as_str()), &VARIANT::from("open"), &VARIANT::from(SW_SHOWNORMAL))
     }
 }

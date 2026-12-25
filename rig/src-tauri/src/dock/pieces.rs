@@ -6,6 +6,8 @@ use super::apps::App;
 use super::model::{local_path, Piece};
 use super::pc::{need, Chord, Do, Known};
 use super::scene::{Cell, Face, Marks};
+use super::towns::Town;
+use super::weather::{self, Report};
 use crate::dock_tray::{Battery, Network, SystemPanel, Volume};
 
 /// What the pieces are made from, as the worker thread last found it.
@@ -45,6 +47,7 @@ pub enum Target {
     Chord(Chord),
     Bin,
     Folder { path: String, newest: bool },
+    Weather,
     None,
 }
 
@@ -118,6 +121,7 @@ pub fn needs(p: &Piece) -> u32 {
         "media" => need::MEDIA,
         "desktops" => need::DESKTOPS,
         "bin" => need::BIN,
+        "weather" if Town::of(p).is_some() => need::WEATHER,
         _ => 0,
     }
 }
@@ -220,6 +224,66 @@ pub fn cut(text: &str, most: usize) -> String {
     if text.chars().count() > most { format!("{}\u{2026}", short.trim_end()) } else { short }
 }
 
+/// The scales a weather piece can show, the first unless told otherwise.
+const DEGREES: [&str; 2] = ["c", "f"];
+const WINDS: [&str; 4] = ["ms", "kmh", "mph", "knots"];
+
+/// From tenths of a degree Celsius.
+fn degrees(tenths: i32, p: &Piece) -> String {
+    let c = tenths as f32 / 10.0;
+    let n = if p.word("unit", &DEGREES) == "f" { c * 1.8 + 32.0 } else { c }.round() as i32;
+    format!("{}{}\u{b0}", if n < 0 { "\u{2212}" } else { "" }, n.abs())
+}
+
+/// From tenths of a metre a second.
+fn wind(tenths: i32, p: &Piece) -> String {
+    let (by, name) = match p.word("wind_unit", &WINDS) {
+        "kmh" => (3.6, "km/h"),
+        "mph" => (2.236_94, "mph"),
+        "knots" => (1.943_84, "knots"),
+        _ => (1.0, "m/s"),
+    };
+    format!("{:.0} {name}", tenths as f32 / 10.0 * by)
+}
+
+fn wind_from(degrees: i32) -> &'static str {
+    ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"][((degrees as f32 / 45.0).round() as usize) % 8]
+}
+
+fn report<'a>(town: &Town, k: &'a Known) -> Option<&'a Report> {
+    k.weather.iter().find(|r| r.place == (town.lat, town.lon))
+}
+
+/// What the pointer finds on a weather piece: a few hours and days, one a line, its columns apart
+/// by tabs.
+pub fn forecast(p: &Piece, k: &Known) -> Option<String> {
+    let town = Town::of(p)?;
+    let r = report(&town, k);
+    let mut all = vec![[town.name.as_str(), &town.region, &town.country].iter().filter(|t| !t.is_empty()).copied().collect::<Vec<_>>().join(", ")];
+    let words = |s: Option<weather::Sky>| s.map(|s| s.words()).unwrap_or_default();
+    if let Some((r, now)) = r.and_then(|r| Some((r, r.now.as_ref()?))) {
+        let from = now.from.map(|d| format!(" from the {}", wind_from(d))).unwrap_or_default();
+        all.push(format!("{} {}, wind {}{from}", degrees(now.temp, p), words(now.sky), wind(now.wind, p)));
+        let chance = |s: &weather::Slot| s.chance.map(|c| format!("\t{c}%")).unwrap_or_default();
+        all.extend(now.chance.map(|c| format!("Chance of rain {c}%")));
+        all.push(String::new());
+        all.extend(r.hours.iter().map(|h| format!("{}\t{}\t{}{}", weather::clock_text(h.at), degrees(h.temp, p), words(h.sky), chance(h))));
+        all.push(String::new());
+        let today = now.at.div_euclid(24 * 3600);
+        all.extend(r.days.iter().map(|d| {
+            let rain = d.rain.filter(|n| *n > 0).map(|n| format!(", {}.{} mm", n / 10, n % 10)).unwrap_or_default();
+            format!("{}\t{} / {}\t{}{rain}", if d.day == today { "Today" } else { weather::weekday(d.day) }, degrees(d.high, p), degrees(d.low, p), words(d.sky))
+        }));
+        all.push(String::new());
+        all.extend(r.old.map(|at| format!("Asked for at {}", weather::clock_text(at))));
+    } else if r.is_none_or(|r| r.trouble.is_empty()) {
+        all.push("There is no forecast yet.".into());
+    }
+    all.extend(r.map(|r| r.trouble.clone()).filter(|t| !t.is_empty()));
+    all.push(weather::CREDIT.into());
+    Some(all.join("\n"))
+}
+
 /// What is pressed on a piece.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Tap {
@@ -294,6 +358,7 @@ pub fn tap(target: &Target, tap: Tap, k: &Known) -> Then {
             }
             Then::Menu(all)
         }
+        (Target::Weather, Tap::Left | Tap::Right) => Then::Menu(vec![line("Choose the town in Ace Rig", Do::Rig("dock")), (String::new(), None), line(weather::CREDIT, Do::Link("met"))]),
         (Target::Folder { path, newest }, Tap::Left) => Then::Do(Do::Folder { path: path.clone(), newest: *newest }),
         (Target::Folder { path, .. }, Tap::Right | Tap::Middle) => Then::Do(Do::Open(path.clone())),
         _ => Then::Nothing,
@@ -462,6 +527,31 @@ pub fn put(p: &Piece, f: &Facts, side: bool) -> Vec<(Cell, Target)> {
             let full = f.known.bin.unwrap_or(false);
             vec![(cell("bin", Face::Picture(bin_picture(full).into()), if full { "Recycle Bin" } else { "Recycle Bin, empty" }), Target::Bin)]
         }
+        "weather" => {
+            // It stays without a town, or it could not be found to be given one.
+            let Some(town) = Town::of(p) else { return vec![(cell("town", Face::Text(vec!["Town?".into()]), "Weather: choose a town in Ace Rig"), Target::Weather)] };
+            let Some((r, now)) = report(&town, &f.known).and_then(|r| Some((r, r.now.as_ref()?))) else {
+                return vec![(cell("now", Face::Text(vec!["\u{2013}\u{b0}".into()]), &format!("{}: no forecast yet", town.name)), Target::Weather)];
+            };
+            let mut lines = vec![degrees(now.temp, p)];
+            let mut name = format!("{}: {}", town.name, lines[0]);
+            name.extend(now.sky.map(|s| format!(", {}", s.words())));
+            if let Some(d) = r.days.first() {
+                name += &format!(". Today {} to {}", degrees(d.low, p), degrees(d.high, p));
+                lines.extend(p.flag("range", true).then(|| format!("{} / {}", degrees(d.high, p), degrees(d.low, p))));
+            }
+            let mut more = Vec::new();
+            if let Some(c) = now.chance.filter(|_| p.flag("rain", true)) {
+                more.push(("rain", format!("{c}%"), format!("Chance of rain {c}%")));
+            }
+            if p.flag("wind", false) {
+                more.push(("wind", wind(now.wind, p), "Wind".to_string()));
+            }
+            // Down a side there is only room for them below each other.
+            let lines = if side || p.flag("stacked", false) { lines } else { vec![lines.join("  ")] };
+            let icon = now.sky.map(|s| cell("sky", Face::Picture(s.picture()), &name));
+            [icon, Some(cell("now", Face::Text(lines), &name))].into_iter().flatten().chain(more.into_iter().map(|(key, text, name)| cell(key, Face::Text(vec![text]), &name))).map(|c| (c, Target::Weather)).collect()
+        }
         "folder" => folder_of(p)
             .map(|path| {
                 let name = path.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next().unwrap_or(path);
@@ -569,7 +659,7 @@ mod tests {
         let f = facts();
         let of = |kinds: &[&str]| group(&kinds.iter().map(|k| Piece::of(k)).collect::<Vec<_>>(), &f, false).iter().map(|c| c.0.key.clone()).collect::<Vec<_>>();
         assert_eq!(of(&["divider", "launcher", "divider", "folder", "divider", "clock", "divider"]), ["start", "line", "clock"]);
-        assert!(of(&["divider", "weather"]).is_empty());
+        assert!(of(&["divider", "later"]).is_empty());
     }
 
     fn known() -> Known {
@@ -611,7 +701,7 @@ mod tests {
     #[test]
     fn a_piece_that_knows_nothing_yet_is_there_all_the_same() {
         // Or a hidden group with only that would never come out, and nobody would look.
-        for kind in ["stats", "media", "desktops", "bin", "search", "overview", "peek"] {
+        for kind in ["stats", "media", "desktops", "bin", "search", "overview", "peek", "weather"] {
             for side in [false, true] {
                 let all = put(&Piece::of(kind), &Facts::default(), side);
                 assert!(all.iter().any(|c| c.1 != Target::None), "{kind}");
@@ -663,6 +753,34 @@ mod tests {
         // The bin is only emptied from the menu, and Windows asks.
         assert_eq!(tap(&Target::Bin, Tap::Left, &k), Then::Do(Do::Open(BIN.into())));
         assert_eq!(c(Control::Volume, Tap::Wheel(0)), Then::Nothing);
+    }
+
+    #[test]
+    fn the_weather_of_a_town() {
+        use crate::dock::weather::{Slot, Whole};
+        let town = |more: serde_json::Value| {
+            let mut p = piece("weather", json!({ "town": "Oslo", "country": "NO", "region": "", "lat": 5991, "lon": 1075 }));
+            p.options.extend(more.as_object().unwrap().clone());
+            p
+        };
+        assert_eq!((needs(&piece("weather", json!({}))), needs(&town(json!({})))), (0, need::WEATHER));
+        let slot = |at, temp| Slot { at, temp, sky: None, wind: 43, from: Some(317), chance: None };
+        let whole = |day, low, high| Whole { day, low, high, sky: None, rain: Some(12) };
+        let r = Report { place: (5991, 1075), now: Some(slot(3600, -4)), hours: vec![slot(7200, -26)], days: vec![whole(0, -50, 64), whole(1, 0, 10)], ..Report::default() };
+        let with = |r: Vec<Report>, p: &Piece, side| put(p, &Facts { known: Known { weather: r, ..Known::default() }, ..Facts::default() }, side);
+        let lines = |p: &Piece, side| with(vec![r.clone()], p, side).into_iter().map(|c| if let Face::Text(l) = c.0.face { l.join("|") } else { panic!() }).collect::<Vec<_>>();
+        // Never "minus nothing".
+        assert_eq!(lines(&town(json!({})), false), ["0\u{b0}  6\u{b0} / \u{2212}5\u{b0}"]);
+        assert_eq!(lines(&town(json!({ "unit": "f", "wind": true, "wind_unit": "kmh" })), true), ["31\u{b0}|44\u{b0} / 23\u{b0}", "15 km/h"]);
+        // Nothing yet, or only the weather of another town.
+        assert_eq!(with(vec![Report { place: (1, 1), ..r.clone() }], &town(json!({})), false)[0].0.name, "Oslo: no forecast yet");
+        let text = forecast(&town(json!({})), &Known { weather: vec![r.clone()], ..Known::default() }).unwrap();
+        for part in ["Oslo, NO\n", "wind 4 m/s from the north-west", "\t\u{2212}3\u{b0}\t", "Today\t6\u{b0} / \u{2212}5\u{b0}\t, 1.2 mm", "Fri\t1\u{b0} / 0\u{b0}", "\nData from MET Norway"] {
+            assert!(text.contains(part), "{part} in {text}");
+        }
+        assert!(forecast(&town(json!({})), &Known::default()).unwrap().contains("no forecast yet"));
+        let Then::Menu(menu) = tap(&Target::Weather, Tap::Left, &Known::default()) else { panic!() };
+        assert_eq!(menu.last().unwrap(), &("Data from MET Norway".to_string(), Some(Do::Link("met"))));
     }
 
     #[test]

@@ -6,6 +6,9 @@ version = 4
 name = "ace-rig"
 version = "0.2.0-alpha.1"
 dependencies = [
+ "flate2",
+ "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "sysinfo",
