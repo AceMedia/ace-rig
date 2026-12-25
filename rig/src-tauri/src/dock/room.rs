@@ -101,6 +101,23 @@ pub fn refit(win: Rect, olds: &[Rect], new: Rect) -> Option<Rect> {
     Some((new.0 - b, new.1 - b, new.2 + b, new.3 + b))
 }
 
+/// Work areas a maximised window on a screen may still have the size of.
+static OLD: Mutex<Vec<(Rect, Rect)>> = Mutex::new(Vec::new());
+
+pub fn remember(screen: Rect, area: Rect) {
+    const MOST: usize = 16;
+    let mut old = locked(&OLD);
+    if !old.contains(&(screen, area)) {
+        old.push((screen, area));
+        let n = old.len();
+        old.drain(..n.saturating_sub(MOST));
+    }
+}
+
+pub fn olds(screen: Rect) -> Vec<Rect> {
+    locked(&OLD).iter().filter(|o| o.0 == screen).map(|o| o.1).collect()
+}
+
 pub fn want(rooms: Vec<Room>) {
     *locked(&WANTED) = rooms;
 }

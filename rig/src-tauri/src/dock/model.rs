@@ -182,7 +182,7 @@ pub const KINDS: [(&str, &str, bool); 17] = [
     ("spacer", "Space", true),
     ("divider", "Divider", true),
     ("launcher", "Start", true),
-    ("tray", "Tray icons", false),
+    ("tray", "Tray icons", true),
     ("search", "Search", false),
     ("overview", "Overview", false),
     ("controls", "System controls", false),
@@ -392,7 +392,7 @@ impl Skin {
         self.noise = self.noise.min(100);
         let plain = Skin::none();
         for (p, or) in [(&mut self.back, plain.back), (&mut self.border_colour, plain.border_colour), (&mut self.shadow_colour, plain.shadow_colour), (&mut self.glow_colour, plain.glow_colour)] {
-            if matches!(p, Paint::Word(w) if !WORDS.iter().any(|x| x.0 == w)) {
+            if matches!(p, Paint::Word(w) if !WORDS.iter().any(|x| x.0 == w.as_str())) {
                 *p = or;
             }
         }
