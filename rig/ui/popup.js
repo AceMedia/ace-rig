@@ -180,6 +180,8 @@ function drawPc(s, shown) {
   $('#pc-disk-all').style.width = share(s.host_disk_used);
   $('#pc-disk-wsl').style.width = share(hasWsl(s) ? s.wsl_disk : 0);
 }
+// The screens' brightness belongs with the other display settings.
+function withScreens(groups) { const part = screensPart(), at = part && groups.find((g) => $('h2', g).textContent === 'Display'); if (at) $('h2', at).after(part); return groups; }
 function showTab(id) { menuTab = id; openTab(); built = ''; build(); $('.pop-tabs [aria-selected=true]', pop)?.focus(); }
 
 function build() {
@@ -191,13 +193,13 @@ function build() {
   if (mode === 'menu') {
     if (!menuTabs().some(([id]) => id === menuTab)) menuTab = 'quick';
     const linux = hasWsl(s), shown = ['cpu', 'mem', 'gpu', 'net'].filter((k) => !METRICS[k].seen || METRICS[k].seen(s));
-    const sig = 'menu' + menuTab + JSON.stringify(menuTab === 'switches' ? board : 0) + (menuTab === 'quick' || menuTab === 'wsl' ? quickSig() + runningDistros(s).map((d) => d.name) + (s.wsl_running ? fmtGb(s.wsl_mem, 0) : '') : '') + linux + s.wsl_running + runningDistros(s).length + s.distros.length + s.limit_mem_gb + s.limit_cpus + s.distros.map((d) => d.name + d.state) + shown + JSON.stringify(settings?.presets);
+    const sig = 'menu' + menuTab + JSON.stringify(menuTab === 'switches' ? [board, screensSig()] : 0) + (menuTab === 'quick' || menuTab === 'wsl' ? quickSig() + runningDistros(s).map((d) => d.name) + (s.wsl_running ? fmtGb(s.wsl_mem, 0) : '') : '') + linux + s.wsl_running + runningDistros(s).length + s.distros.length + s.limit_mem_gb + s.limit_cpus + s.distros.map((d) => d.name + d.state) + shown + JSON.stringify(settings?.presets);
     if (built !== sig) {
       built = sig;
       const tab = (id, label) => el('button', { type: 'button', role: 'tab', 'aria-selected': String(menuTab === id), tabindex: menuTab === id ? 0 : -1, 'data-k': 'tab-' + id, onclick: () => showTab(id) }, label);
       const body = menuTab === 'quick' ? quickPanel(s) : menuTab === 'pc' ? pcCharts(shown)
         : menuTab === 'switches'
-          ? el('div', { class: 'ace-controls pop-switches', role: 'tabpanel' }, board ? switchRows(board, (b) => { board = b; built = ''; build(); }, true, openTaskbar) : el('p', { class: 'muted' }, 'Reading Windows settings...'))
+          ? el('div', { class: 'ace-controls pop-switches', role: 'tabpanel' }, board ? withScreens(switchRows(board, (b) => { board = b; built = ''; build(); }, true, openTaskbar)) : el('p', { class: 'muted' }, 'Reading Windows settings...'))
           : el('div', { class: 'pop-wsl', role: 'tabpanel' }, limitsPanel(s), el('div', { class: 'ace-controls pop-limits pop-quick' }, linuxPart(s, quick)), wslCharts(s), distroRows(s));
       body.classList.add('pop-body');
       // The same place in the list, unless another tab was opened.
@@ -299,7 +301,7 @@ async function matchTaskbar() {
   built = ''; if (snap) build();
 }
 // Fresh facts for the tab that is showing.
-function openTab() { asking = asked = null; if (menuTab === 'switches') loadBoard(); if (menuTab === 'quick' || menuTab === 'wsl') loadQuick(); if (menuTab === 'quick') loadScreens(); }
+function openTab() { asking = asked = null; if (menuTab === 'switches') loadBoard(); if (menuTab === 'quick' || menuTab === 'wsl') loadQuick(); if (menuTab === 'quick' || menuTab === 'switches') loadScreens(); }
 screensDraw.on = quickDraw;
 (async function init() {
   settings = await invoke('get_settings');

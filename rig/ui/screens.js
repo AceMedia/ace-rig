@@ -38,6 +38,8 @@ const lineFor = (s, what, text) => screenLine(s.id, what, { text, aria: `${what 
 let screensOpen = false;
 function screensPart() {
   if (!screens) return null;
+  // A question or a mode's settings, which are on the Quick tab, need the room more.
+  const busy = !!asking || (!!editing && menuTab === 'quick');
   const all = screens.screens, bright = canSet('brightness'), contrast = canSet('contrast');
   if (!bright.length && !contrast.length) {
     if (screens.reading) return el('section', { class: 'quick-part' }, screenLine(null, 'brightness', { text: 'Brightness', aria: 'Brightness' }, null, true));
@@ -49,10 +51,9 @@ function screensPart() {
   const many = all.length > 1, folded = many || contrast.length > 0;
   const mean = Math.round(bright.reduce((n, s) => n + s.brightness.percent, 0) / (bright.length || 1));
   const row = bright.length ? screenLine(many ? null : bright[0].id, 'brightness', { text: 'Brightness', aria: many ? 'Brightness of all screens' : `Brightness of ${bright[0].name}` }, mean) : el('div', { class: 'slim-row' }, el('span', {}, 'Contrast'));
-  const more = folded ? el('button', { type: 'button', class: 'fold', 'data-k': 'screens-more', 'aria-expanded': String(screensOpen && !asking && !editing), disabled: !!(asking || editing), 'aria-label': many ? 'Each screen, and contrast' : 'Contrast', onclick: () => { screensOpen = !screensOpen; build(); } }) : null;
+  const more = folded ? el('button', { type: 'button', class: 'fold', 'data-k': 'screens-more', 'aria-expanded': String(screensOpen && !busy), disabled: busy, 'aria-label': many ? 'Each screen, and contrast' : 'Contrast', onclick: () => { screensOpen = !screensOpen; build(); } }) : null;
   return el('section', { class: 'quick-part screens' }, el('div', { class: 'fold-row' }, row, more),
-    // A question or a mode's settings need the room more.
-    !screensOpen || asking || editing ? null : many ? all.map((s) => el('div', { class: 'screen-one' }, el('span', { class: 'screen-name' }, s.name),
+    !screensOpen || busy ? null : many ? all.map((s) => el('div', { class: 'screen-one' }, el('span', { class: 'screen-name' }, s.name),
       s.note ? small(s.note) : null, s.brightness && !s.resting ? lineFor(s, 'brightness', 'Brightness') : null, s.contrast && !s.resting ? lineFor(s, 'contrast', 'Contrast') : null))
       : contrast.map((s) => lineFor(s, 'contrast', 'Contrast')));
 }

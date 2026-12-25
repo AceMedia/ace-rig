@@ -17,7 +17,7 @@ function page(list, { asking = null, editing = null } = {}) {
   };
   const board = { screens: list, reading: false };
   const g = {
-    $: () => null, el, key: (label, act) => el('button', { onclick: act }, label), small: (t) => el('p', {}, t), asking, editing, build() {}, toast() {}, listen() {}, addEventListener() {},
+    $: () => null, el, key: (label, act) => el('button', { onclick: act }, label), small: (t) => el('p', {}, t), asking, editing, menuTab: 'quick', build() {}, toast() {}, listen() {}, addEventListener() {},
     invoke: async (name, args) => { calls.push([name, args]); return name === 'monitors_state' ? board : undefined; }, setTimeout, clearTimeout, Date,
   };
   vm.runInNewContext(source + '\nscreens = board; this.api = { part: screensPart, open: (on) => { screensOpen = on; } };', Object.assign(g, { board }));

@@ -32,7 +32,7 @@ body.popup { --side: 12px; --label: 86px; }
 /* ----- slim controls: the kit's own sizes, set smaller ----- */
 body.popup .pop .ace-cassette { --ace-control-scale: .5; --ace-cassette-depth: 0 !important; --cassette-shell-top: 3px; --cassette-shell-rad: 6px; }
 .pop .pop-limits .ace-cassette, .pop .pop-limits .bar-row .ace-cassette, .pop .pop-limits .quick-part .ace-cassette { margin: 0; }
-body.popup .pop .ace-cassette > .cassette-aperture > .btn { --u: 1px; --d: 3px; --arc-face-h: 25px; --arc-shift: 4px; box-sizing: border-box; height: 25px; min-height: 25px; min-block-size: 25px; margin: 0; padding: 0 4px; font-size: 12.5px; }
+body.popup .pop .ace-cassette > .cassette-aperture > .btn { --u: 1px; --d: 3px; --arc-face-h: 25px; --arc-shift: 2px; box-sizing: border-box; height: 25px; min-height: 25px; min-block-size: 25px; margin: 0; padding: 0 4px; font-size: 12.5px; }
 /* On a panel in the accent colour every key has that colour, so the pressed one moves away from it, and from its text. */
 body.popup.is-accent .pop .btn[aria-pressed="true"]::before { filter: brightness(.45); }
 body.popup.is-accent.is-light .pop .btn[aria-pressed="true"]::before { filter: saturate(.55) brightness(1.5); }
@@ -110,6 +110,7 @@ body.popup .pop .ace-toggle-well { font-size: 9px; }
 /* ----- WSL ----- */
 .pop-wsl.pop-body { display: flex; flex-direction: column; gap: 9px; }
 .pop-wsl > * { flex: none; }
+.pop-wsl > .pop-quick { padding-block: 9px 5px; }
 .pop-wsl > .chart { flex: 1 1 0; margin-inline: calc(-1 * var(--side)); }
 .pop-wsl > .chart + .chart { margin-top: -9px; }
 .distro-rows { margin: -9px calc(-1 * var(--side)) 0; margin-top: auto; }
@@ -120,6 +121,7 @@ body.popup .pop .ace-toggle-well { font-size: 9px; }
 
 /* ----- switches ----- */
 .pop > .pop-switches.pop-body { padding-top: 4px; gap: 0; }
+.pop-switches .screens { display: grid; gap: 4px; margin-bottom: 5px; }
 .pop-switches .switch-group + .switch-group { margin-top: 5px; }
 .pop-switches h2.group { margin: 5px 0 3px; font-family: inherit; font-size: 12px; letter-spacing: 0; text-transform: none; font-weight: 600; color: var(--muted); }
 .pop-switches .field { padding: 0; min-height: 28px; }
