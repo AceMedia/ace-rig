@@ -88,7 +88,7 @@ const dockPage = (() => {
   }
   async function turn(on) {
     if (DockLook.asksFirst(state, on) && !(await confirmBox('Turn on the dock?', [
-      'It takes the place of Windows\' taskbar, which is tucked away. If something is not right, there is a way back that needs neither:',
+      'It takes the place of Windows\' taskbar, which is tucked away. If something is not right, there is a way back that needs neither the taskbar nor this window:',
       `Press ${state.escape}. The dock goes, Windows' taskbar comes back, and it stays that way until you turn the dock on again here.`,
       'After it is on you have 20 seconds to say that you want to keep it. If you do not, it goes again by itself.'], 'Turn it on'))) { draw(); return; }
     ask('dock_on', { on });
