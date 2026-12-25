@@ -575,7 +575,7 @@ button.state:focus-visible, .chip:focus-visible { background: color-mix(in srgb,
 .sty-win.active { right: 8%; top: 46px; }
 .sty-win.active .sty-body { box-shadow: 0 8px 22px rgb(0 0 0 / 38%); }
 .sty-body { position: absolute; inset: 0; display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--line); border-radius: var(--round); background: var(--base); background-clip: padding-box; }
-.sty-title { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 26px; padding: 0 9px; font: 600 11.5px "Segoe UI", system-ui, sans-serif; color: var(--text); background: var(--title); }
+.sty-title { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 30px; padding: 0 9px; font: 600 11.5px "Segoe UI", system-ui, sans-serif; color: var(--text); background: var(--title); }
 .sty-title > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sty-win.others .sty-title > * { opacity: .6; }
 /* Glass is only seen where no colour covers it. */
@@ -585,6 +585,10 @@ button.state:focus-visible, .chip:focus-visible { background: color-mix(in srgb,
 .sty-win[data-glass="acrylic"] .sty-body { background: none; backdrop-filter: blur(9px); }
 .sty-btns { display: flex; gap: 9px; align-items: center; }
 .sty-btns i { width: 9px; height: 9px; }
+.sty-title:has(> .sty-keys) { padding-right: 0; }
+.sty-keys { flex: none; }
+.sty-win.others .sty-title > .sty-keys { opacity: 1; }
+.sty-left { margin: 12px 0 0; padding: 0; list-style: none; display: grid; gap: 10px; }
 .sty-btns i:nth-child(1) { border-bottom: 1px solid; height: 5px; }
 .sty-btns i:nth-child(2) { border: 1px solid; }
 .sty-btns i:nth-child(3) { background: linear-gradient(45deg, transparent 46%, currentColor 46% 54%, transparent 54%), linear-gradient(-45deg, transparent 46%, currentColor 46% 54%, transparent 54%); }
@@ -597,7 +601,7 @@ button.state:focus-visible, .chip:focus-visible { background: color-mix(in srgb,
 .sty-edge.glow { filter: blur(calc(var(--glow) / 2)); inset: calc((var(--wide) + var(--glow) / 3) * -1); padding: calc(var(--wide) + var(--glow) / 3); opacity: .8; }
 .sty-prev.mini { width: 124px; height: 78px; }
 .mini .sty-win.active { width: auto; height: auto; inset: 14px 14px 12px; }
-.mini .sty-title { height: 13px; padding: 0 5px; }
+.mini .sty-title { height: 15px; padding: 0 5px; }
 .mini .sty-btns { gap: 4px; }
 .mini .sty-btns i { width: 5px; height: 5px; }
 .mini .sty-btns i:nth-child(1) { height: 3px; }
