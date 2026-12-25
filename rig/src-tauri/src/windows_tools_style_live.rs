@@ -452,6 +452,39 @@ fn nothing_is_changed_that_could_not_be_put_back() {
     });
 }
 
+#[test]
+fn a_list_that_makes_no_sense_is_said() {
+    let folder = std::env::temp_dir().join(format!("acerig-style-lost-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("style-windows.json");
+    let names = || std::fs::read_dir(&folder).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect::<Vec<_>>();
+    assert_eq!(recover(&file, None), None, "no list is nothing to say");
+    for broken in [&b""[..], b"{\"by\": 7, \"windows\": [{\"window\"", b"[]7"] {
+        std::fs::write(&file, broken).unwrap();
+        // The guard leaves it for the next Ace Rig, which says so and keeps it out of the way.
+        assert!(recover(&file, Some(7)).is_some());
+        assert_eq!(std::fs::read(&file).unwrap(), broken);
+        assert!(recover(&file, None).unwrap().contains("Close and open"));
+        assert!(!file.exists() && names().iter().all(|n| n.contains("unreadable")) && !names().is_empty());
+        assert_eq!(recover(&file, None), None, "said once");
+    }
+    write_saved(&file, &List { by: 7, windows: Vec::new() }).unwrap();
+    assert_eq!((recover(&file, Some(8)), file.exists()), (None, true));
+    assert_eq!((recover(&file, Some(7)), file.exists()), (None, false));
+    std::fs::remove_dir_all(&folder).unwrap();
+    // Said beside whatever else is wrong, and a change of the look does not take it away.
+    private(|| {
+        let mut e = engine_with(&[]);
+        assert_eq!(e.style.trouble(), None);
+        e.style.lost = Some(LOST);
+        e.style.dress(Dress::default());
+        assert_eq!(e.style.trouble().as_deref(), Some(LOST));
+        e.style.trouble = Some("More.".into());
+        assert!(e.style.trouble().unwrap().ends_with(" More."));
+        e.undo_all();
+    });
+}
+
 /// The page says that a look was not put on. Then it must not turn up a little later either.
 #[test]
 fn a_look_that_came_too_late_is_taken_back() {

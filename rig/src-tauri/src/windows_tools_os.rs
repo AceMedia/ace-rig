@@ -1353,6 +1353,7 @@ fn engine(config: Config, muted_file: PathBuf, inbox: Receiver<Work>, ready: Sen
         let _ = ready.send(GetCurrentThreadId());
 
         let mut e = Engine::new(muted_file);
+        *TROUBLE.lock().unwrap_or_else(|e| e.into_inner()) = e.style.trouble();
         if let Ok(p) = e.apply(config, true) {
             *PROBLEMS.lock().unwrap_or_else(|e| e.into_inner()) = p;
         }

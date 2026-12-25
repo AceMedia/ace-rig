@@ -121,13 +121,27 @@ fn list_file() -> PathBuf {
     }
 }
 
-/// Puts back what an Ace Rig left behind: that of process `by`, or any.
-fn recover(file: &Path, by: Option<u32>) {
-    let Ok(list) = read_saved::<List>(file) else { return };
-    if by.is_none_or(|p| p == list.by) {
-        list.windows.iter().for_each(Worn::put_back);
-        let _ = std::fs::remove_file(file);
+const LOST: &str = "Ace Rig could not read its list of what it changed on windows last time (style-windows.json). Windows that were open then may still have some of the old look. Close and open those programs to put them right.";
+
+/// Puts back what an Ace Rig left behind: that of process `by`, or any. Answers with what to
+/// tell the user when the list makes no sense.
+fn recover(file: &Path, by: Option<u32>) -> Option<&'static str> {
+    let makes_sense = match std::fs::read(file) {
+        Ok(b) => serde_json::from_slice::<List>(&b).is_ok(),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    };
+    if !makes_sense && by.is_some() {
+        // The guard has nobody to tell, so it is left for the next Ace Rig to find.
+        return Some(LOST);
     }
+    // One that makes no sense is moved aside here.
+    if let Ok(list) = read_saved::<List>(file) {
+        if makes_sense && by.is_none_or(|p| p == list.by) {
+            list.windows.iter().for_each(Worn::put_back);
+            let _ = std::fs::remove_file(file);
+        }
+    }
+    (!makes_sense).then_some(LOST)
 }
 
 // ---------- the guard ----------
@@ -213,6 +227,8 @@ pub struct Styler {
     /// Has to be there before anything is changed that would outlive Ace Rig.
     guard: fn() -> Result<(), String>,
     trouble: Option<String>,
+    /// What an earlier Ace Rig changed is not known. Said until this one ends.
+    lost: Option<&'static str>,
 }
 
 fn colour_number(p: Paint, accent: [u8; 3]) -> Option<u32> {
@@ -228,8 +244,8 @@ fn colour_number(p: Paint, accent: [u8; 3]) -> Option<u32> {
 impl Styler {
     pub fn new() -> Styler {
         let file = list_file();
-        recover(&file, None);
-        Styler { want: Dress::default(), known: HashMap::new(), worn: HashMap::new(), taken_back: HashMap::new(), lines: HashMap::new(), covers: Covers::new(), front: 0, file, guard: if cfg!(test) { || Ok(()) } else { start_guard }, trouble: None }
+        let lost = recover(&file, None);
+        Styler { lost, want: Dress::default(), known: HashMap::new(), worn: HashMap::new(), taken_back: HashMap::new(), lines: HashMap::new(), covers: Covers::new(), front: 0, file, guard: if cfg!(test) { || Ok(()) } else { start_guard }, trouble: None }
     }
 
     /// Whether there is anything to keep up with.
@@ -267,7 +283,8 @@ impl Styler {
     }
 
     pub fn trouble(&self) -> Option<String> {
-        self.trouble.clone()
+        let all: Vec<&str> = self.lost.into_iter().chain(self.trouble.as_deref()).collect();
+        (!all.is_empty()).then(|| all.join(" "))
     }
 
     /// Takes everything off, everywhere.
