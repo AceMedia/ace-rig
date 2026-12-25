@@ -504,6 +504,8 @@ thread_local! {
 const PAINT_CLASS: &str = "AceRigDock";
 const TOUCH_CLASS: &str = "AceRigDockTouch";
 const PREVIEW_CLASS: &str = "AceRigDockPreview";
+/// All of them. The window tools know the dock by these.
+pub const CLASSES: [&str; 3] = [PAINT_CLASS, TOUCH_CLASS, PREVIEW_CLASS];
 
 unsafe extern "system" fn on_message(w: HWND, message: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let place = || {
@@ -565,7 +567,7 @@ unsafe extern "system" fn on_change(_: HWINEVENTHOOK, _: u32, _: HWND, object: i
 
 fn register() {
     unsafe {
-        for name in [PAINT_CLASS, TOUCH_CLASS, PREVIEW_CLASS] {
+        for name in CLASSES {
             let class = wide(name);
             let mut c: WNDCLASSW = std::mem::zeroed();
             c.lpfnWndProc = Some(on_message);
