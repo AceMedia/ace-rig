@@ -6,6 +6,7 @@ use crate::{guarded, queue_hook, tap, window_proc, Core};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering::*;
+use std::sync::{Mutex, MutexGuard};
 use taskbar_hook::geom::{self, Edge, Rect};
 use taskbar_hook::proto::{self, Block, Config};
 use windows_sys::Win32::Foundation::*;
@@ -162,7 +163,7 @@ pub struct Bar {
     put_back: Cell<bool>,
     /// Thicknesses of ours that Explorer has read from the window. It uses them again and
     /// again until it closes, and nothing done from in here was seen to change that.
-    used: RefCell<HashSet<i32>>,
+    used: Mutex<HashSet<i32>>,
     /// The scaling for which those hold, and the one `native` was measured at.
     used_dpi: Cell<u32>,
     native_dpi: Cell<u32>,
@@ -246,7 +247,7 @@ impl Bar {
             cutting: Cell::default(),
             tug: Cell::default(),
             put_back: Cell::default(),
-            used: RefCell::default(),
+            used: Mutex::default(),
             used_dpi: Cell::default(),
             native_dpi: Cell::default(),
             right: Cell::default(),
@@ -458,10 +459,7 @@ impl Bar {
         self.same_scaling();
         let ours = self.thickness();
         if self.changed() && ours != self.native_thickness() {
-            self.used.borrow_mut().insert(ours);
-            if let Some(c) = crate::core() {
-                c.work.ours.store(ours, SeqCst);
-            }
+            self.used().insert(ours);
             proto::mark_used();
         }
     }
@@ -486,21 +484,25 @@ impl Bar {
             let own = geom::rescale(geom::thickness_of(native, edge), was, dpi);
             self.native.set(geom::docked(geom::place(native, self.screen(), edge, own), self.screen(), edge));
         }
-        let mut used = self.used.borrow_mut();
+        let mut used = self.used();
         *used = used.iter().map(|px| geom::rescale(*px, was, dpi)).collect();
         if self.changed() {
             used.insert(self.thickness());
         }
-        if let Some(c) = crate::core() {
-            let ours = c.work.ours.load(SeqCst);
-            c.work.ours.store(geom::rescale(ours, was, dpi), SeqCst);
-        }
+    }
+
+    fn used(&self) -> MutexGuard<'_, HashSet<i32>> {
+        self.used.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    /// Whether Explorer has had this thickness from us. Also asked by the worker.
+    pub fn had(&self, thick: i32) -> bool {
+        self.used().contains(&thick)
     }
 
     /// Whether this thickness is one Explorer got from us, not one of its own.
     fn is_ours(&self, thick: i32) -> bool {
         self.same_scaling();
-        thick != self.native_thickness() && self.used.borrow().contains(&thick)
+        thick != self.native_thickness() && self.had(thick)
     }
 
     fn apply(&self, c: &Core) {
@@ -1219,7 +1221,7 @@ impl Bar {
         if !self.put_back.replace(true) {
             return;
         }
-        if !self.used.borrow().is_empty() {
+        if !self.used().is_empty() {
             c.stays.store(true, Release);
         } else if self.unhook() {
             c.clean.store(true, Release);

@@ -154,6 +154,20 @@ pub fn room(px: i32) -> windows_core::Result<()> {
     })
 }
 
+/// Keeps XAML's own outermost element from getting any larger than this. 0: no longer.
+pub fn bound(px: i32) -> windows_core::Result<()> {
+    KEEP.with_borrow(|k| {
+        let Some((_, _, root)) = k else { return Ok(()) };
+        let mut top = root.clone();
+        while let Ok(up) = VisualTreeHelper::GetParent(&top).and_then(|p| p.cast()) {
+            top = up;
+        }
+        let px = if px == 0 { f64::INFINITY } else { px as f64 };
+        top.SetMaxWidth(px)?;
+        top.SetMaxHeight(px)
+    })
+}
+
 /// Another icon list in the place of the old one. Everything else stays.
 pub fn new_icons(vertical: bool) -> windows_core::Result<()> {
     KEEP.with_borrow(|k| {

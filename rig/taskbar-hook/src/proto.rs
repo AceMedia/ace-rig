@@ -15,7 +15,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 pub const MAGIC: u32 = u32::from_le_bytes(*b"AceT");
 /// Raise this whenever `Shared` or the meaning of a field changes.
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
 
 /// The class of the real taskbar. Anything of this class counts as live.
 pub const LIVE_CLASS: &str = "Shell_TrayWnd";
@@ -62,6 +62,8 @@ pub struct Shared {
     size: AtomicU32,
     pub flags: AtomicU32,
     nonce: AtomicU64,
+    /// Which build of the library was sent.
+    build: AtomicU64,
     owner_pid: AtomicU32,
     target_pid: AtomicU32,
     window: AtomicU32,
@@ -203,6 +205,9 @@ impl Shared {
     }
     pub fn owner_pid(&self) -> u32 {
         self.owner_pid.load(Relaxed)
+    }
+    pub fn build(&self) -> u64 {
+        self.build.load(Relaxed)
     }
     pub fn class(&self) -> String {
         get(&self.class)
@@ -407,6 +412,7 @@ pub fn last(what: &str) -> String {
 pub struct Setup<'a> {
     pub live: bool,
     pub target_pid: u32,
+    pub build: u64,
     pub window: u32,
     pub class: &'a str,
     pub dir: &'a str,
@@ -441,6 +447,7 @@ pub fn create(nonce: u64, s: &Setup) -> Result<Block, String> {
         b.size.store(size as u32, Relaxed);
         b.flags.store(if s.live { FLAG_LIVE } else { 0 }, Relaxed);
         b.nonce.store(nonce, Relaxed);
+        b.build.store(s.build, Relaxed);
         b.owner_pid.store(GetCurrentProcessId(), Relaxed);
         b.target_pid.store(s.target_pid, Relaxed);
         b.window.store(s.window, Relaxed);
@@ -556,6 +563,69 @@ pub fn used_in(pid: u32) -> bool {
     open_event(&used_name(pid)).is_some()
 }
 
+/// Loads into one Explorer that may use its XAML. Each leaves something of Windows' diagnostics
+/// behind in there, and nobody has tried many of them on a real one.
+pub const CONTENT_LOADS: u32 = 3;
+/// What is said after those.
+pub const SPENT: &str = "The taskbar's contents have been changed and put back several times since you signed in. Size, alignment and shape work again the next time you sign in to Windows.";
+
+/// What a process has had of the library.
+#[repr(C)]
+struct Loads {
+    build: AtomicU64,
+    contents: AtomicU32,
+}
+
+/// Looks at that note of process `pid`. With `make` it is made if need be; like the one of
+/// `mark_used` it then lasts as long as this process does.
+fn loads<R>(pid: u32, make: bool, f: impl FnOnce(&Loads) -> R) -> Option<R> {
+    let (name, size) = (wide(&format!("Local\\AceRig.Taskbar.Loads.{pid}")), std::mem::size_of::<Loads>());
+    let mine = OnlyMe::new().ok()?;
+    unsafe {
+        let file = if make {
+            CreateFileMappingW(INVALID_HANDLE_VALUE, &mine.attributes(), PAGE_READWRITE, 0, size as u32, name.as_ptr())
+        } else {
+            OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, 0, name.as_ptr())
+        };
+        let new = make && GetLastError() != ERROR_ALREADY_EXISTS;
+        if file.is_null() {
+            return None;
+        }
+        let file = Handle(file);
+        let at = MapViewOfFile(file.0, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, size);
+        if at.Value.is_null() {
+            return None;
+        }
+        let r = f(&*(at.Value as *const Loads));
+        UnmapViewOfFile(at);
+        if new {
+            std::mem::forget(file);
+        }
+        Some(r)
+    }
+}
+
+/// Notes in this process which build of the library it has. False when it has had another.
+pub fn note_build(build: u64) -> bool {
+    loads(unsafe { GetCurrentProcessId() }, true, |l| l.build.compare_exchange(0, build, SeqCst, SeqCst).map_or_else(|had| had == build, |_| true)).unwrap_or(false)
+}
+
+/// The build of the library that process `pid` has had, if any.
+pub fn build_in(pid: u32) -> Option<u64> {
+    loads(pid, false, |l| l.build.load(SeqCst)).filter(|b| *b != 0)
+}
+
+/// Counts a load of this process that uses the taskbar's XAML. False when there were enough.
+pub fn use_contents() -> bool {
+    // Only the library's one worker asks, so nothing comes between.
+    let count = |l: &Loads| {
+        let had = l.contents.load(SeqCst);
+        l.contents.store((had + 1).min(CONTENT_LOADS), SeqCst);
+        had < CONTENT_LOADS
+    };
+    loads(unsafe { GetCurrentProcessId() }, true, count).unwrap_or(false)
+}
+
 /// Creates or opens the kill switch of process `pid`.
 pub fn stop_event(pid: u32) -> Result<Handle, String> {
     let mine = OnlyMe::new()?;
@@ -589,7 +659,7 @@ mod tests {
     use super::*;
 
     fn setup(config: Config) -> Setup<'static> {
-        Setup { live: false, target_pid: std::process::id(), window: 7, class: "Test", dir: "C:\\x", screen: Rect::new(0, 0, 10, 10), work: Rect::new(0, 0, 9, 10), config }
+        Setup { live: false, target_pid: std::process::id(), build: 1, window: 7, class: "Test", dir: "C:\\x", screen: Rect::new(0, 0, 10, 10), work: Rect::new(0, 0, 9, 10), config }
     }
 
     #[test]
