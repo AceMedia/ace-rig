@@ -112,6 +112,9 @@ mod os {
         unseen: bool,
         /// Not on a desktop that is not shown, where nothing can be in front.
         real: bool,
+        /// The main button went down on the cover. The release of a press that began elsewhere,
+        /// such as on the key that opened it, picks nothing.
+        pressed: bool,
         /// Up, and in front if it can be.
         open: bool,
         until: Instant,
@@ -283,7 +286,8 @@ mod os {
     unsafe extern "system" fn cover(w: HWND, m: u32, a: WPARAM, b: LPARAM) -> LRESULT {
         match m {
             // On release, so that nothing under it gets half a click.
-            WM_LBUTTONUP => take(),
+            WM_LBUTTONDOWN => NOW.with_borrow_mut(|n| n.iter_mut().for_each(|n| n.pressed = true)),
+            WM_LBUTTONUP if NOW.with_borrow(|n| n.as_ref().is_some_and(|n| n.pressed)) => take(),
             WM_RBUTTONUP | WM_CLOSE => end(Ok(None)),
             WM_ACTIVATE if a & 0xffff == WA_INACTIVE as usize => end(Ok(None)),
             WM_OPEN => show(w),
@@ -349,7 +353,7 @@ mod os {
             // Quite clear until it can answer: see `show`.
             SetLayeredWindowAttributes(over, 0, 0, LWA_ALPHA);
             let unseen = SetWindowDisplayAffinity(over, WDA_EXCLUDEFROMCAPTURE) != 0 && SetWindowDisplayAffinity(glass, WDA_EXCLUDEFROMCAPTURE) != 0;
-            NOW.set(Some(Picking { screen: pretend.unwrap_or(read), cover: over, glass, unseen, real: pretend.is_none(), open: false, until: Instant::now() + longest, done: None }));
+            NOW.set(Some(Picking { screen: pretend.unwrap_or(read), cover: over, glass, unseen, real: pretend.is_none(), pressed: false, open: false, until: Instant::now() + longest, done: None }));
             // Shown from the loop, so that messages are answered from the first moment.
             let ready = SetTimer(over, 1, 50, None) != 0 && PostMessageW(over, WM_OPEN, 0, 0) != 0;
             let mut msg: MSG = std::mem::zeroed();
