@@ -349,10 +349,17 @@ const pages = {
       i.onchange = () => { obj[prop] = Math.min(max, Math.max(1, Math.round(Number(i.value) || 1))); redraw(); };
       return el('div', { class: 'cell', style: 'flex:1' }, i);
     };
+    const pausing = (r) => canPause() && r.action === 'mode' && (s.modes?.find((m) => m.id === r.profile) || s.modes?.[0])?.wsl === 'pause';
     const pick = (obj, prop, label, opts, width) => {
       const i = el('select', { 'data-ace': true, 'aria-label': label }, opts.map(([v, t]) => el('option', { value: v }, t)));
       i.value = obj[prop];
-      i.onchange = () => { obj[prop] = i.value; redraw(); };
+      i.onchange = async () => {
+        const was = obj[prop], before = pausing(obj);
+        obj[prop] = i.value;
+        // Nobody is there to ask when a game starts, so the question comes now.
+        if (pausing(obj) && !before && !(await confirmBox('Pause WSL without asking?', `Each time ${obj.process || 'this program'} starts, this rule pauses WSL without asking you. ` + PAUSE_COSTS, 'Allow it', true))) obj[prop] = was;
+        redraw();
+      };
       return el('div', { class: 'cell', style: `flex:${width}` }, i);
     };
     const remove = (list, i, what) => key('Remove', () => { list.splice(i, 1); redraw(); }, 'btn-ghost');
@@ -385,7 +392,7 @@ const pages = {
             el('div', { class: 'cell end' }, remove(s.rules, i)));
         }),
         el('div', { class: 'actions', style: 'margin-top:10px' }, key('Add a rule', () => { s.rules.push({ process: '', action: 'ask', profile: s.presets[0]?.name || '', enabled: true }); redraw(); })),
-        el('p', { class: 'muted' }, 'A program is named as Task Manager shows it, with or without .exe. Applying a profile without a restart limits processor time, and memory for services but not for programs started from a terminal. It cannot raise WSL above what it started with.')));
+        el('p', { class: 'muted' }, 'A program is named as Task Manager shows it, with or without .exe. Applying a profile without a restart limits processor time, and memory for services but not for programs started from a terminal. It cannot raise WSL above what it started with.' + (s.rules.some(pausing) ? ' A rule here turns on a mode that pauses WSL. It does so without asking.' : ''))));
   },
 
   options() {

@@ -134,6 +134,11 @@ pub fn size(mode: &str, room: Rect, scale: f64) -> (i32, i32) {
     (fit(w, room.2 - room.0), fit(h, room.3 - room.1))
 }
 
+/// Where a question goes that belongs to no edge: the middle of its room.
+pub fn middle(size: (i32, i32), room: Rect) -> (i32, i32) {
+    inside((room.0 + (room.2 - room.0 - size.0) / 2, room.1 + (room.3 - room.1 - size.1) / 2), size, room)
+}
+
 /// Keeps the panel within its room. The top left corner wins if it does not fit.
 pub fn inside(at: (i32, i32), size: (i32, i32), room: Rect) -> (i32, i32) {
     (at.0.min(room.2 - size.0).max(room.0), at.1.min(room.3 - size.1).max(room.1))
@@ -145,6 +150,20 @@ mod tests {
 
     fn bar(light: bool, accent: Option<&str>, transparent: bool) -> TaskbarLook {
         TaskbarLook { light, accent: accent.map(Into::into), transparent }
+    }
+
+    #[test]
+    fn the_game_question_fits_in_the_middle_of_any_screen() {
+        for (w, h, scale) in [(1366, 768, 1.0), (1280, 720, 1.5), (1920, 1080, 2.25), (3840, 2160, 3.0)] {
+            for bar in [None, Some((Edge::Left, 60)), Some((Edge::Bottom, 48)), Some((Edge::Right, 300))] {
+                let screen = (-w, 0, 0, h);
+                let r = room(screen, screen, bar);
+                let s = size("game", r, scale);
+                let p = middle(s, r);
+                assert!(p.0 >= r.0 && p.1 >= r.1 && p.0 + s.0 <= r.2 && p.1 + s.1 <= r.3, "{w}x{h} {scale} {bar:?}");
+                assert!(((p.0 - r.0) - (r.2 - p.0 - s.0)).abs() <= 1);
+            }
+        }
     }
 
     #[test]

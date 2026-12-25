@@ -45,12 +45,16 @@ pub fn lenient<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Mode>, D::Error> {
     Ok(defaults().into_iter().map(|m| saved.iter().find(|s| s.id == m.id).cloned().map_or(m.clone(), |s| clean(s, &m))).collect())
 }
 
-fn clean(mut m: Mode, like: &Mode) -> Mode {
+fn clean(m: Mode, like: &Mode) -> Mode {
+    clean_with(m, like, pause::OFFERED)
+}
+
+fn clean_with(mut m: Mode, like: &Mode, can_pause: bool) -> Mode {
     (m.id, m.name) = (like.id.clone(), like.name.clone());
     if !power::MODES.iter().any(|p| p.0 == m.power) {
         m.power.clear();
     }
-    if m.wsl != "pause" && m.wsl != "profile" {
+    if m.wsl != "profile" && !(m.wsl == "pause" && can_pause) {
         m.wsl.clear();
     }
     m
@@ -81,6 +85,10 @@ pub trait Bench {
     fn read(&self, item: &str) -> Result<Option<String>, String>;
     fn write(&self, item: &str, value: &str) -> Result<(), String>;
     fn save(&self, j: &Journal) -> Result<(), String>;
+    /// Whether a value can never be put back, such as a power plan that has been deleted.
+    fn lost(&self, _item: &str, _value: &str) -> bool {
+        false
+    }
 }
 
 pub fn item_name(item: &str) -> &str {
@@ -100,11 +108,20 @@ pub fn item_name(item: &str) -> &str {
 /// Puts back what the mode in force changed. Answers with what could not be done as asked. What
 /// cannot be read or written now stays noted, for the next time.
 pub fn leave(b: &dyn Bench, j: &mut Journal) -> Vec<String> {
+    leave_but(b, j, &|_| false)
+}
+
+/// The same for all but the items that `keep` names, which stay changed and noted.
+fn leave_but(b: &dyn Bench, j: &mut Journal, keep: &dyn Fn(&str) -> bool) -> Vec<String> {
     let mut notes = Vec::new();
     j.mode.clear();
     j.by.clear();
     let mut later = Vec::new();
     while let Some(e) = j.entries.pop() {
+        if keep(&e.item) {
+            later.insert(0, e);
+            continue;
+        }
         let name = item_name(&e.item);
         let outcome = match b.read(&e.item) {
             Err(why) => Err(why),
@@ -118,8 +135,12 @@ pub fn leave(b: &dyn Bench, j: &mut Journal) -> Vec<String> {
             Ok(None) => Ok(()),
         };
         if let Err(why) = outcome {
-            notes.push(format!("{name} is not back yet: {why}"));
-            later.insert(0, e);
+            if b.lost(&e.item, &e.before) {
+                notes.push(format!("{name}: the one from before is no longer on this PC, so it stays as it is."));
+            } else {
+                notes.push(format!("{name} is not back yet: {why}"));
+                later.insert(0, e);
+            }
         }
         let rest = Journal { entries: j.entries.iter().chain(&later).cloned().collect(), ..j.clone() };
         let _ = b.save(&rest);
@@ -132,7 +153,28 @@ pub fn leave(b: &dyn Bench, j: &mut Journal) -> Vec<String> {
 /// Leaves the mode in force and does what `steps` says instead. Only an unwritable note stops
 /// it: without one, nothing could be put back.
 pub fn enter(b: &dyn Bench, j: &mut Journal, id: &str, by: &str, steps: &[(String, String)]) -> Result<Vec<String>, String> {
-    let mut notes = leave(b, j);
+    let notes = leave(b, j);
+    begin(b, j, id, by, steps, notes)
+}
+
+/// What a mode does to WSL waits until it is next turned on: nobody expects a choice in a list to
+/// stop or squeeze what is running at that moment.
+fn waits(item: &str) -> bool {
+    item.starts_with("wsl_")
+}
+
+/// The mode in force has been edited: all of it but its say over WSL is turned on afresh.
+/// `plan` is asked once the old way of it is undone, as the PC is by then.
+pub fn redo(b: &dyn Bench, j: &mut Journal, plan: &dyn Fn() -> (Vec<(String, String)>, Vec<String>)) -> Result<Vec<String>, String> {
+    let (id, by) = (j.mode.clone(), j.by.clone());
+    let mut notes = leave_but(b, j, &waits);
+    let (steps, skipped) = plan();
+    notes.extend(skipped);
+    let steps: Vec<_> = steps.into_iter().filter(|(i, _)| !waits(i)).collect();
+    begin(b, j, &id, &by, &steps, notes)
+}
+
+fn begin(b: &dyn Bench, j: &mut Journal, id: &str, by: &str, steps: &[(String, String)], mut notes: Vec<String>) -> Result<Vec<String>, String> {
     (j.mode, j.by) = (id.to_string(), by.to_string());
     if let Err(e) = b.save(j) {
         j.mode.clear();
@@ -249,16 +291,17 @@ fn parse_caps(s: &str) -> Option<(Option<u32>, Option<u32>)> {
 impl Bench for Pc<'_> {
     fn read(&self, item: &str) -> Result<Option<String>, String> {
         let st = self.0.state::<AppState>();
-        let running = || crate::wsl_up(&st);
+        let running = || crate::wsl_known(&st);
         match item {
             "plan" => power::plan().map(Some).ok_or_else(|| "Windows does not say which plan is in force.".into()),
             "mode@ac" => power::read_mode(false).map(Some),
             "mode@dc" => power::read_mode(true).map(Some),
             "game_mode" | "keep_awake" => Ok(Some(on_off(switches::state(item)))),
             "wallpaper" => Ok(Some(if HOLD_WALLPAPER.load(Ordering::SeqCst) { HELD } else { MOVES }.into())),
-            "wsl_limits" if !running() => Ok(None),
+            "wsl_limits" | "wsl_pause" if running().is_none() => Err("Ace Rig has not looked at WSL yet.".into()),
+            "wsl_limits" if running() == Some(false) => Ok(None),
             "wsl_limits" => crate::base_caps(&st).map(|c| Some(caps_text(c))),
-            "wsl_pause" if !running() => Ok(None),
+            "wsl_pause" if running() == Some(false) => Ok(None),
             "wsl_pause" => Ok(Some(on_off(locked(&PAUSE).on()))),
             _ => Err("unknown item".into()),
         }
@@ -285,6 +328,16 @@ impl Bench for Pc<'_> {
     fn save(&self, j: &Journal) -> Result<(), String> {
         save_file(&file(), j)
     }
+
+    fn lost(&self, item: &str, value: &str) -> bool {
+        item == "plan" && crate::win::power_plans().is_ok_and(|p| plan_lost(p.iter().map(|p| p.guid.as_str()), value))
+    }
+}
+
+/// An empty list is Windows not saying, not every plan being gone.
+fn plan_lost<'a>(plans: impl Iterator<Item = &'a str>, value: &str) -> bool {
+    let plans: Vec<_> = plans.collect();
+    !plans.is_empty() && !plans.iter().any(|g| g.eq_ignore_ascii_case(value))
 }
 
 /// What a mode comes to on this PC now, and what it has to leave out.
@@ -323,13 +376,22 @@ fn log(text: &str) {
 
 /// Turns a mode on, or the one in force off when `id` is empty.
 pub fn choose(app: &AppHandle, id: &str, by: &str) -> Result<(), String> {
+    change(app, id, by, false)
+}
+
+/// `edited` is for the mode in force after its settings changed.
+fn change(app: &AppHandle, id: &str, by: &str, edited: bool) -> Result<(), String> {
     let mode = if id.is_empty() { None } else { Some(find(app, id).ok_or_else(|| format!("unknown mode: {id}"))?) };
+    crate::wait_for_wsl_state(app, Duration::from_secs(8));
     let mut j = locked(&JOURNAL);
     if QUITTING.load(Ordering::SeqCst) {
         return Ok(());
     }
     let pc = Pc(app);
     let result = match mode {
+        // Turned off or changed for another in the meantime.
+        Some(_) if edited && j.mode != id => return Ok(()),
+        Some(m) if edited => redo(&pc, &mut j, &|| plan_of(&m, &power::state(), false, None)),
         None => Ok(leave(&pc, &mut j)),
         Some(m) => {
             // What it takes is worked out after the old mode is gone, as the PC is by then.
@@ -370,7 +432,10 @@ pub fn by_hand(app: &AppHandle, items: &[&str]) {
 
 /// A mode with a say over WSL is on, so the game watch need not ask as well.
 pub fn has_wsl(app: &AppHandle) -> bool {
-    let id = locked(&JOURNAL).mode.clone();
+    // The sampler asks, and must not wait while a mode is being changed.
+    let Ok(j) = JOURNAL.try_lock() else { return false };
+    let id = j.mode.clone();
+    drop(j);
     find(app, &id).is_some_and(|m| !m.wsl.is_empty())
 }
 
@@ -402,18 +467,18 @@ pub fn start(app: &AppHandle) {
     }
     let app = app.clone();
     std::thread::spawn(move || {
-        // Until the sampler has seen whether WSL runs.
-        std::thread::sleep(Duration::from_secs(3));
+        crate::wait_for_wsl_state(&app, Duration::from_secs(30));
         for name in paused.lines().filter(|n| crate::wsl::valid_name(n)) {
             // The script let it go when Ace Rig ended. This is for one that was killed as well.
-            if crate::wsl::list_distros().iter().any(|d| d.name == name && d.state == "Running") {
-                let _guard = crate::live_lock();
-                if let Err(e) = pause::Linux::sweep(&pause::Live, name) {
-                    log(&format!("{name} after a pause: {e}"));
-                }
+            // It asks first whether the distro is running, so it starts none.
+            let _guard = crate::live_lock();
+            if let Err(e) = pause::Linux::sweep(&pause::Live, name) {
+                log(&format!("{name} after a pause: {e}"));
+                // Shown as paused, with Resume to try again.
+                locked(&PAUSE).adopt(name);
             }
         }
-        let _ = std::fs::remove_file(paused_file());
+        forget_pause();
         let mut j = locked(&JOURNAL);
         if QUITTING.load(Ordering::SeqCst) || !j.mode.is_empty() || left == Journal::default() {
             return;
@@ -433,13 +498,12 @@ pub fn stop(app: &AppHandle) {
     let (send, done) = std::sync::mpsc::channel();
     let app = app.clone();
     std::thread::spawn(move || {
-        {
-            let mut j = locked(&JOURNAL);
-            if !QUITTING.swap(true, Ordering::SeqCst) {
-                leave(&Pc(&app), &mut j);
-            }
-        }
+        // What is frozen goes on first: the rest may have to wait for a mode that is changing.
+        let first = !QUITTING.swap(true, Ordering::SeqCst);
         let _ = resume_now(&app);
+        if first {
+            leave(&Pc(&app), &mut locked(&JOURNAL));
+        }
         let _ = send.send(());
     });
     let _ = done.recv_timeout(Duration::from_secs(5));
@@ -451,23 +515,38 @@ fn paused_file() -> std::path::PathBuf {
     data_dir().join("wsl-paused.txt")
 }
 
-fn pause_now(app: &AppHandle) -> Result<(), String> {
-    let distros = crate::wsl::list_distros().into_iter().filter(|d| d.state == "Running").map(|d| d.name).collect::<Vec<_>>();
-    if let Some(odd) = distros.iter().find(|d| !crate::wsl::valid_name(d)) {
-        return Err(format!("{odd} has a name Ace Rig does not pass on."));
+static LEFT_OUT: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// The note that something is paused goes once nothing is.
+fn forget_pause() {
+    if !locked(&PAUSE).on() {
+        let _ = std::fs::remove_file(paused_file());
     }
+}
+
+fn pause_now(app: &AppHandle) -> Result<(), String> {
+    if !pause::OFFERED {
+        return Err("Pausing WSL is not offered in this version.".into());
+    }
+    let (distros, left_out) = pause::split(&crate::wsl::list_distros());
+    if distros.is_empty() && !left_out.is_empty() {
+        return Err(format!("Only {} is running, which Ace Rig does not pause.", left_out.join(" and ")));
+    }
+    *locked(&LEFT_OUT) = left_out.clone();
     // A command of ours inside WSL would be frozen with the rest, so none may be on its way.
     let _guard = crate::live_lock();
     let mut p = locked(&PAUSE);
     if QUITTING.load(Ordering::SeqCst) {
         return Err("Ace Rig is closing.".into());
     }
-    std::fs::create_dir_all(data_dir()).and_then(|_| std::fs::write(paused_file(), distros.join("\n"))).map_err(|e| format!("WSL was not paused, because that could not be noted: {e}"))?;
+    if !p.on() {
+        std::fs::create_dir_all(data_dir()).and_then(|_| std::fs::write(paused_file(), distros.join("\n"))).map_err(|e| format!("WSL was not paused, because that could not be noted: {e}"))?;
+    }
     let result = p.pause(&pause::Live, &distros);
-    if result.is_err() {
+    if !p.on() {
         let _ = std::fs::remove_file(paused_file());
     }
-    game::log(&data_dir(), &format!("wsl pause: {} programs, {} services, {result:?}", p.programs, p.services));
+    game::log(&data_dir(), &format!("wsl pause: {} programs, {} services, left out {left_out:?}, {result:?}", p.programs, p.services));
     drop(p);
     let _ = app.emit("modes", ());
     result
@@ -494,15 +573,28 @@ pub fn before_stop() {
     let mut p = locked(&PAUSE);
     if p.on() {
         let result = p.resume(&pause::Live);
-        let _ = std::fs::remove_file(paused_file());
+        if !p.on() {
+            let _ = std::fs::remove_file(paused_file());
+        }
         game::log(&data_dir(), &format!("wsl resume before a stop: {result:?}"));
+    }
+}
+
+/// A distro, or all of WSL, has been stopped, and with it whatever was still frozen there.
+pub fn stopped(distro: Option<&str>) {
+    let mut p = locked(&PAUSE);
+    if p.on() {
+        p.ended(distro);
+        drop(p);
+        forget_pause();
     }
 }
 
 /// Now and then: notices when a pause has ended by itself, as when WSL was stopped elsewhere.
 pub fn check(app: &AppHandle, wsl_running: bool) {
     let Ok(mut p) = PAUSE.try_lock() else { return };
-    if !p.on() || p.held_alive() {
+    // What did not answer to Resume waits for the next one, unless WSL has gone altogether.
+    if !p.on() || p.held_alive() && (wsl_running || p.stuck().is_empty()) {
         return;
     }
     if !wsl_running {
@@ -530,22 +622,29 @@ pub struct Paused {
     pub programs: u32,
     pub services: u32,
     pub secs: u64,
+    /// Did not go on when asked to, so Resume is to be pressed again.
+    pub stuck: Vec<String>,
+    /// Running, but not paused with the rest: they belong to another program, or are version 1.
+    pub left_out: Vec<String>,
 }
 
 /// None while a pause or a resume is on its way.
 pub fn paused() -> Option<Paused> {
     let p = PAUSE.try_lock().ok()?;
-    Some(Paused { on: p.on(), programs: p.programs, services: p.services, secs: p.since.map_or(0, |s| s.elapsed().as_secs()) })
+    Some(Paused { on: p.on(), programs: p.programs, services: p.services, secs: p.since.map_or(0, |s| s.elapsed().as_secs()), stuck: p.stuck(), left_out: locked(&LEFT_OUT).clone() })
 }
 
 pub fn wsl_pause(app: &AppHandle, on: bool) -> Result<(), String> {
-    // Chosen by hand, so a mode that did the same no longer undoes it.
-    by_hand(app, &["wsl_pause"]);
     if on {
-        pause_now(app)
+        pause_now(app)?;
     } else {
-        resume_now(app)
+        resume_now(app)?;
     }
+    // Chosen by hand, so a mode that did the same no longer undoes it. The notes may be in use by
+    // a mode that is changing, which is no reason to keep the answer waiting.
+    let app = app.clone();
+    std::thread::spawn(move || by_hand(&app, &["wsl_pause"]));
+    Ok(())
 }
 
 // ---------- what the windows show ----------
@@ -577,7 +676,7 @@ pub fn state(app: &AppHandle) -> ModesState {
     ModesState { active: j.mode, by: j.by, busy, modes, changed, notes: locked(&NOTES).clone() }
 }
 
-/// Saves what a mode does. One that is on is turned on afresh with it.
+/// Saves what a mode does. One that is on takes it over at once, apart from its say over WSL.
 pub fn edit(app: &AppHandle, mode: Mode) -> Result<(), String> {
     let id = mode.id.clone();
     {
@@ -596,7 +695,7 @@ pub fn edit(app: &AppHandle, mode: Mode) -> Result<(), String> {
         (j.mode.clone(), j.by.clone())
     };
     if active == id {
-        return choose(app, &id, &by);
+        return change(app, &id, &by, true);
     }
     let _ = app.emit("modes", ());
     Ok(())
@@ -617,6 +716,8 @@ mod tests {
         gone: RefCell<Vec<String>>,
         stuck: RefCell<Vec<String>>,
         full: bool,
+        /// Values that no longer exist.
+        lost: RefCell<Vec<String>>,
         /// Stops working after this many writes, as a crash would.
         dies_after: RefCell<Option<u32>>,
     }
@@ -666,6 +767,9 @@ mod tests {
                 *self.disk.borrow_mut() = Some(j.clone());
             }
             Ok(())
+        }
+        fn lost(&self, _item: &str, value: &str) -> bool {
+            self.lost.borrow().iter().any(|v| v == value)
         }
     }
     fn steps(v: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -776,6 +880,61 @@ mod tests {
         f.stuck.borrow_mut().push("game_mode".into());
         let notes = enter(&f, &mut j, "gaming", "", &steps(&GAMING)).unwrap();
         assert_eq!((notes, j.entries.len()), (vec!["Windows Game Mode: refused".to_string()], 3));
+    }
+
+    #[test]
+    fn editing_a_mode_that_is_on_leaves_wsl_as_it_is() {
+        // Not paused, and "Pause" is passed over in the list.
+        let (f, mut j) = (Fake::new(), Journal::default());
+        let was = f.now.borrow().clone();
+        enter(&f, &mut j, "gaming", "vodka", &steps(&GAMING)).unwrap();
+        redo(&f, &mut j, &|| {
+            assert_eq!(f.get("mode@ac"), "balanced", "asked after the old way is undone");
+            (steps(&[("mode@ac", "efficiency"), ("wsl_pause", "on")]), vec![])
+        })
+        .unwrap();
+        assert_eq!((f.get("wsl_pause").as_str(), f.get("mode@ac").as_str(), f.get("game_mode").as_str()), ("off", "efficiency", "off"));
+        assert_eq!((j.mode.as_str(), j.by.as_str()), ("gaming", "vodka"));
+        leave(&f, &mut j);
+        assert_eq!(*f.now.borrow(), was);
+        // Limited, and that is taken out of the mode: it stays, and leaving still puts it back.
+        enter(&f, &mut j, "gaming", "", &steps(&[("wsl_limits", "4 threads, 8 GB"), ("game_mode", "on")])).unwrap();
+        redo(&f, &mut j, &|| (steps(&[("keep_awake", "on")]), vec![])).unwrap();
+        assert_eq!((f.get("wsl_limits").as_str(), f.get("game_mode").as_str(), f.get("keep_awake").as_str()), ("4 threads, 8 GB", "off", "on"));
+        assert!(f.disk.borrow().as_ref().unwrap().entries.iter().any(|e| e.item == "wsl_limits"));
+        leave(&f, &mut j);
+        assert_eq!(*f.now.borrow(), was);
+    }
+
+    #[test]
+    fn a_power_plan_that_was_deleted_is_let_go_of_once() {
+        let (f, mut j) = (Fake::new(), Journal::default());
+        enter(&f, &mut j, "quiet", "", &steps(&[("plan", "balanced plan")])).unwrap();
+        f.stuck.borrow_mut().push("plan".into());
+        f.lost.borrow_mut().push("high".into());
+        assert!(leave(&f, &mut j)[0].contains("no longer on this PC"));
+        assert!(j.entries.is_empty() && leave(&f, &mut j).is_empty());
+        assert!(plan_lost(["a", "b"].into_iter(), "c") && !plan_lost(["a", "C"].into_iter(), "c") && !plan_lost([].into_iter(), "c"));
+    }
+
+    /// WSL not having been looked at yet is an error from `read`, not "stopped".
+    #[test]
+    fn limits_wait_for_the_first_look_at_wsl() {
+        let (f, mut j) = (Fake::new(), Journal::default());
+        enter(&f, &mut j, "gaming", "", &steps(&[("wsl_limits", "4 threads, 8 GB")])).unwrap();
+        f.gone.borrow_mut().push("wsl_limits".into());
+        leave(&f, &mut j);
+        assert_eq!(j.entries.len(), 1);
+        let (known, asks) = (include_str!("lib.rs"), include_str!("modes.rs"));
+        assert!(known.contains("fn wsl_known(") && asks.contains("running().is_none() => Err("));
+    }
+
+    #[test]
+    fn a_pause_is_only_kept_while_it_is_offered() {
+        let like = &defaults()[0];
+        let m = Mode { wsl: "pause".into(), ..like.clone() };
+        assert_eq!(clean_with(m.clone(), like, false).wsl, "");
+        assert_eq!(clean_with(m, like, true).wsl, "pause");
     }
 
     /// The game watch's change lies on top. `crate::under_watch` decides which value is ours.

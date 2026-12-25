@@ -269,7 +269,7 @@ async function matchTaskbar() {
   built = ''; if (snap) build();
 }
 // Fresh facts for the tab that is showing.
-function openTab() { asking = null; if (menuTab === 'switches') loadBoard(); if (menuTab === 'quick' || menuTab === 'wsl') loadQuick(); }
+function openTab() { asking = asked = null; if (menuTab === 'switches') loadBoard(); if (menuTab === 'quick' || menuTab === 'wsl') loadQuick(); }
 (async function init() {
   settings = await invoke('get_settings');
   applyTheme(settings.theme);

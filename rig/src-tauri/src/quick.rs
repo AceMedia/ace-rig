@@ -3,7 +3,7 @@
 
 use crate::{board, data_dir, game, modes, panel, power, switches, win, AppState};
 use serde::Serialize;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, WebviewWindow};
 
 #[derive(Serialize)]
 pub struct Quick {
@@ -24,6 +24,15 @@ fn state(app: &AppHandle) -> Quick {
     Quick { power: power::state(), modes: modes::state(app), switches: board(app), muted: os::muted(), paused: modes::paused() }
 }
 
+/// The wallpaper may play a video or a scene from elsewhere, and has no business here.
+fn from_our_controls(label: &str) -> Result<(), String> {
+    if ["popup", "main"].contains(&label) {
+        Ok(())
+    } else {
+        Err("Not from this window.".into())
+    }
+}
+
 /// `poll` is for refreshing what is shown: it answers nothing while the panel is closed.
 #[tauri::command]
 pub async fn quick_state(app: AppHandle, poll: bool) -> Result<Option<Quick>, String> {
@@ -41,8 +50,8 @@ pub async fn quick_power_mode(app: AppHandle, mode: String) -> Result<Quick, Str
         if let Some(why) = now.mode_off {
             return Err(why);
         }
-        modes::by_hand(&app, &[if now.battery { "mode@dc" } else { "mode@ac" }]);
         power::set_mode(&mode, now.battery)?;
+        modes::by_hand(&app, &[if now.battery { "mode@dc" } else { "mode@ac" }]);
         Ok(state(&app))
     })
     .await
@@ -54,15 +63,16 @@ pub async fn quick_power_plan(app: AppHandle, guid: String) -> Result<Quick, Str
         if !win::power_plans()?.iter().any(|p| p.guid == guid) {
             return Err("That power plan is not on this PC.".into());
         }
-        modes::by_hand(&app, &["plan"]);
         power::set_plan(&guid)?;
+        modes::by_hand(&app, &["plan"]);
         Ok(state(&app))
     })
     .await
 }
 
 #[tauri::command]
-pub async fn quick_mode(app: AppHandle, id: String) -> Result<Quick, String> {
+pub async fn quick_mode(app: AppHandle, window: WebviewWindow, id: String) -> Result<Quick, String> {
+    from_our_controls(window.label())?;
     off_thread(move || {
         modes::choose(&app, &id, "")?;
         Ok(state(&app))
@@ -71,7 +81,8 @@ pub async fn quick_mode(app: AppHandle, id: String) -> Result<Quick, String> {
 }
 
 #[tauri::command]
-pub async fn quick_mode_edit(app: AppHandle, mode: modes::Mode) -> Result<Quick, String> {
+pub async fn quick_mode_edit(app: AppHandle, window: WebviewWindow, mode: modes::Mode) -> Result<Quick, String> {
+    from_our_controls(window.label())?;
     off_thread(move || {
         modes::edit(&app, mode)?;
         Ok(state(&app))
@@ -80,9 +91,10 @@ pub async fn quick_mode_edit(app: AppHandle, mode: modes::Mode) -> Result<Quick,
 }
 
 #[tauri::command]
-pub async fn quick_pause(app: AppHandle, on: bool) -> Result<Quick, String> {
+pub async fn quick_pause(app: AppHandle, window: WebviewWindow, on: bool) -> Result<Quick, String> {
+    from_our_controls(window.label())?;
     off_thread(move || {
-        if on && !crate::wsl_up(&app.state::<AppState>()) {
+        if on && crate::wsl_known(&app.state::<AppState>()) == Some(false) {
             return Err("WSL is not running.".into());
         }
         modes::wsl_pause(&app, on)?;
@@ -164,5 +176,39 @@ mod os {
     }
     pub fn lock() -> Result<(), String> {
         Err("Only on Windows so far.".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_wallpaper_cannot_press_our_buttons() {
+        assert!(from_our_controls("popup").is_ok() && from_our_controls("main").is_ok());
+        for other in ["wallpaper", "", "popup2"] {
+            assert!(from_our_controls(other).is_err());
+        }
+        let text = include_str!("quick.rs");
+        for name in ["quick_mode", "quick_mode_edit", "quick_pause"] {
+            let body = text.split_once(&format!("pub async fn {name}(")).unwrap().1;
+            assert!(body[..body.find("off_thread").unwrap()].contains("from_our_controls(window.label())?;"), "{name}");
+        }
+    }
+
+    /// A change that failed is not one the user made: the mode must still put things back.
+    #[test]
+    fn a_change_counts_as_made_by_hand_only_once_it_is_made() {
+        let quick = include_str!("quick.rs");
+        let lib = include_str!("lib.rs");
+        for (text, does, notes) in [
+            (quick, "power::set_mode(&mode, now.battery)?;", "modes::by_hand(&app, &[if"),
+            (quick, "power::set_plan(&guid)?;", "modes::by_hand(&app, &[\"plan\"])"),
+            (lib, "win::set_power_plan(&guid)?;", "modes::by_hand(&app, &[\"plan\"])"),
+            (lib, "switches::set(&id, on)?;", "modes::by_hand(&app, &[&id])"),
+            (lib, "let failed = !apply_live(", "modes::by_hand(&app, &[\"wsl_limits\"])"),
+        ] {
+            assert!(text.find(does).unwrap() < text.find(notes).unwrap(), "{does}");
+        }
     }
 }

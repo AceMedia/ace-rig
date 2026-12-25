@@ -57,11 +57,13 @@ async function switchCard(ids, box, title) {
   } catch { box.replaceChildren(); }
 }
 
+const agreeToPauseInMode = (m) => confirmBox(`Let ${m.name} pause WSL?`, PAUSE_COSTS + '\nYou are asked when you turn the mode on yourself. A rule that turns it on when a game starts pauses WSL without asking.', 'Let it', true);
+
 // What each gaming mode does. The tray panel has the same controls, and turns them on and off.
 function modeCards() {
   return (settings.modes || []).map((m) => {
     const card = el('div', { class: 'card' });
-    const draw = (now) => redrawKeeping(card, () => card.replaceChildren(el('h3', {}, now.name), el('p', { class: 'muted' }, sentence(modeSays(now, hasWsl(snap))) + ' Turn it on from the tray panel. Leaving it puts back what it changed.'), modeEditor(now, settings.presets, hasWsl(snap), save)));
+    const draw = (now) => redrawKeeping(card, () => card.replaceChildren(el('h3', {}, now.name), el('p', { class: 'muted' }, sentence(modeSays(now, hasWsl(snap))) + ' Turn it on from the tray panel. Leaving it puts back what it changed.'), modeEditor(now, settings.presets, hasWsl(snap), save, agreeToPauseInMode)));
     const save = async (next) => { try { await invoke('quick_mode_edit', { mode: next }); m = next; } catch (e) { toast(e, true); } draw(m); };
     draw(m);
     return card;

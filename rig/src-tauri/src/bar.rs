@@ -862,7 +862,19 @@ pub fn dock_popup(app: &AppHandle, at: PhysicalPosition<f64>) {
         (p.x, p.y, p.x + s.width as i32, p.y + s.height as i32)
     };
     let Some(m) = monitors.iter().find(|m| contains(rect(m), point)).cloned().or_else(|| w.primary_monitor().ok().flatten()) else { return };
-    let screen = rect(&m);
+    place_popup(&w, &m, rect(&m), Some(point));
+}
+
+/// The game's question, in the middle of the main screen.
+pub fn centre_popup(app: &AppHandle) {
+    let Some(w) = app.get_webview_window("popup") else { return };
+    let Some(m) = w.primary_monitor().ok().flatten() else { return };
+    let (p, s) = (m.position(), m.size());
+    place_popup(&w, &m, (p.x, p.y, p.x + s.width as i32, p.y + s.height as i32), None);
+}
+
+/// Beside the taskbar nearest to `point`, or in the middle without one.
+fn place_popup(w: &tauri::WebviewWindow, m: &tauri::Monitor, screen: Rect, point: Option<(i32, i32)>) {
     // The popup takes the scale of the screen it moves to.
     let scale = m.scale_factor() / w.scale_factor().unwrap_or(1.0);
     let bars = taskbar::bars();
@@ -870,8 +882,8 @@ pub fn dock_popup(app: &AppHandle, at: PhysicalPosition<f64>) {
     let area = m.work_area();
     let work = (area.position.x, area.position.y, area.position.x + area.size.width as i32, area.position.y + area.size.height as i32);
     let room = panel::room(work, screen, bar.map(|b| (b.edge, if is_side(b.edge) { b.rect.2 - b.rect.0 } else { b.rect.3 - b.rect.1 })));
-    let size = panel::size(&crate::popup_mode(app.state()), room, m.scale_factor());
-    let (x, y) = panel::inside(place(point, size, screen, bar), size, room);
+    let size = panel::size(&crate::popup_mode(w.state()), room, m.scale_factor());
+    let (x, y) = point.map_or_else(|| panel::middle(size, room), |p| panel::inside(place(p, size, screen, bar), size, room));
     let to = PhysicalPosition::new(x, y);
     let _ = w.set_position(to);
     // After the move, so that it is not scaled once more on the way to another screen.

@@ -113,8 +113,16 @@ pub fn summary(memory_gb: u32, processors: u32, vm: &LiveState, cpu_cap: Option<
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// The shell that comes with Git for Windows, on the path or next to git.
+    #[cfg(windows)]
+    pub fn shell() -> Option<std::path::PathBuf> {
+        let find = |name: &str| std::process::Command::new("where.exe").arg(name).output().map(|o| String::from_utf8_lossy(&o.stdout).lines().map(|l| std::path::PathBuf::from(l.trim())).collect::<Vec<_>>()).unwrap_or_default();
+        let beside = find("git").into_iter().filter_map(|g| Some(g.parent()?.parent()?.join(r"bin\sh.exe")));
+        find("sh").into_iter().chain(beside).find(|p| p.is_file())
+    }
 
     fn vm() -> LiveState {
         LiveState { vm_cpus: 16, vm_mem_gb: 24, cpu_cap: None, cap_gb: None, terminals: false }
@@ -161,11 +169,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn the_script_sets_changes_and_lifts_on_stand_ins() {
-        let find = |name: &str| std::process::Command::new("where.exe").arg(name).output().map(|o| String::from_utf8_lossy(&o.stdout).lines().map(|l| std::path::PathBuf::from(l.trim())).collect::<Vec<_>>()).unwrap_or_default();
-        // Git for Windows has one, on the path or next to git.
-        let beside = find("git").into_iter().filter_map(|g| Some(g.parent()?.parent()?.join(r"bin\sh.exe")));
-        let sh = find("sh").into_iter().chain(beside).find(|p| p.is_file());
-        let Some(sh) = sh else { eprintln!("no sh here, so the script was not run"); return };
+        let Some(sh) = shell() else { eprintln!("no sh here, so the script was not run"); return };
         let root = std::env::temp_dir().join(format!("ace-rig-live-{}", std::process::id()));
         for g in ["init.scope", "user.slice", "system.slice"] {
             std::fs::create_dir_all(root.join(g)).unwrap();
