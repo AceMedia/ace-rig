@@ -1722,7 +1722,7 @@ mod os {
                 w
             }
 
-            fn bar(&self, class: &'static str, r: Rect) -> HWND {
+            pub(crate) fn bar(&self, class: &'static str, r: Rect) -> HWND {
                 self.window(class, WS_POPUP, r, SW_SHOWNA, true)
             }
 
@@ -2272,6 +2272,8 @@ mod os {
                 let o = HideOptions { reveal_ms: 0, linger_ms: 50, slide_ms: 50 };
                 let (mut w, mut now) = (Watcher { tuck: Tuck::Away, ..Watcher::default() }, 1000);
                 let away = (s.0 + 300, s.1 + 300);
+                desk.pointer.set(away);
+                pass(&mut w, &desk, &mut now, 300, o);
                 desk.pointer.set((s.2 - 1, s.1 + 300));
                 pass(&mut w, &desk, &mut now, 500, o);
                 assert!(!visible(bar), "its edge belongs to the dock now");

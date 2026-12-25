@@ -29,9 +29,9 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
-use windows_sys::Win32::Graphics::Dwm::{DwmFlush, DwmSetWindowAttribute, DWMWA_USE_HOSTBACKDROPBRUSH};
+use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_HOSTBACKDROPBRUSH};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::System::Threading::{CreateWaitableTimerExW, GetCurrentThreadId, SetWaitableTimer, WaitForSingleObject, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS};
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON, VK_SHIFT};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -574,6 +574,8 @@ struct Desk<'a> {
     attention: Vec<(isize, u64)>,
     pressed: Option<(Button, Spot)>,
     hover: Option<(Spot, u64)>,
+    /// Pressed, so its preview does not come up again until the pointer has been elsewhere.
+    quiet: Option<Spot>,
     /// What the preview belongs to, and since when the pointer is off both.
     open: Option<(Spot, Option<u64>)>,
     animate: bool,
@@ -619,6 +621,7 @@ fn run(shared: &Shared, work: &Sender<Job>, tray: &Sender<TrayJob>, up: &Sender<
         attention: Vec::new(),
         pressed: None,
         hover: None,
+        quiet: None,
         open: None,
         animate: true,
         mirrored: false,
@@ -641,14 +644,56 @@ fn run(shared: &Shared, work: &Sender<Job>, tray: &Sender<TrayJob>, up: &Sender<
     result
 }
 
-/// Whether two presses are on the same thing.
-fn same(a: &Spot, b: &Spot) -> bool {
-    a == b
+/// Waits from one frame to the next, at the rate of the fastest screen. A timer rather than
+/// DwmFlush: that waits until Windows has something to compose, which with the screen off may be
+/// never, and would look like a hang.
+struct Frames {
+    timer: isize,
+    /// In units of 100 ns.
+    each: i64,
+    next: Instant,
+}
+
+impl Frames {
+    fn new() -> Frames {
+        let timer = unsafe { CreateWaitableTimerExW(null(), null(), CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS) } as isize;
+        Frames { timer, each: 10_000_000 / shell::refresh_rate() as i64, next: Instant::now() }
+    }
+
+    fn wait(&mut self) {
+        let each = Duration::from_nanos(self.each as u64 * 100);
+        let now = Instant::now();
+        // Kept in step, so a late frame does not make the next ones late too.
+        self.next = (self.next + each).max(now);
+        if self.next > now + each {
+            self.next = now + each;
+        }
+        let left = self.next - now;
+        let due = -(left.as_nanos() as i64 / 100);
+        unsafe {
+            if due < 0 && (self.timer == 0 || SetWaitableTimer(self.timer as _, &due, 0, None, null(), 0) == 0 || WaitForSingleObject(self.timer as _, 100) != 0) {
+                std::thread::sleep(left);
+            }
+        }
+    }
+}
+
+impl Drop for Frames {
+    fn drop(&mut self) {
+        if self.timer != 0 {
+            unsafe { windows_sys::Win32::Foundation::CloseHandle(self.timer as _) };
+        }
+    }
+}
+
+fn text_size(thickness: f32, scale: f32) -> f32 {
+    (thickness * 0.22).clamp(11.0 * scale, 15.0 * scale)
 }
 
 impl Desk<'_> {
     fn go(&mut self, shared: &Shared) -> Result<(), String> {
         let mut looked = 0;
+        let mut frames = Frames::new();
         loop {
             shared.beat.store(now_ms(), Ordering::SeqCst);
             unsafe {
@@ -689,10 +734,7 @@ impl Desk<'_> {
             };
             unsafe {
                 if busy {
-                    // Until the screen has shown this one: as many frames as it has.
-                    if DwmFlush() != 0 {
-                        std::thread::sleep(Duration::from_millis(8));
-                    }
+                    frames.wait();
                 } else {
                     MsgWaitForMultipleObjectsEx(0, null(), IDLE_MS, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
                 }
@@ -753,7 +795,7 @@ impl Desk<'_> {
         for (n, (screen, main, scale)) in self.screens.iter().enumerate() {
             for model in self.orders.dock.strips.iter().filter(|s| room::here(s.screens, *main)) {
                 let px = |v: u32| v as f32 * scale;
-                let text = (px(model.thickness) * 0.22).clamp(11.0 * scale, 15.0 * scale);
+                let text = text_size(px(model.thickness), *scale);
                 let strip = layout::Strip {
                     edge: model.edge,
                     screen: *screen,
@@ -822,6 +864,19 @@ impl Desk<'_> {
             s.strip.groups.clear();
             for (g, model) in s.groups.iter_mut().zip(&s.model.groups) {
                 g.cells = pieces::group(&model.pieces, &facts, side);
+            }
+            // Down a side a line of text is as wide as the strip lets it be: a long date is
+            // written smaller rather than cut off.
+            s.text = text_size(s.strip.thickness, s.scale);
+            if side {
+                let lines = s.groups.iter().flat_map(|g| &g.cells).filter_map(|c| if let Face::Text(l) = &c.0.face { Some(l) } else { None });
+                let widest = lines.map(|l| painter.measure(l, s.text).0).fold(0.0, f32::max);
+                let room = s.strip.thickness - 8.0 * s.scale;
+                if widest > room {
+                    s.text = (s.text * room / widest).max(7.0 * s.scale);
+                }
+            }
+            for (g, model) in s.groups.iter_mut().zip(&s.model.groups) {
                 for c in &mut g.cells {
                     if let Target::App(id) = &c.1 {
                         let flashes = facts.apps.iter().find(|a| a.id == *id).is_some_and(|a| a.windows.iter().any(|w| self.attention.iter().any(|x| x.0 == *w)));
@@ -951,6 +1006,7 @@ impl Desk<'_> {
         let on_item = spot.filter(|s| matches!(s.hit, Hit::Item(_)));
         if on_item != self.hover.as_ref().map(|h| h.0.clone()) {
             self.hover = on_item.map(|s| (s, now));
+            self.quiet = None;
         }
         if let Some((open, gone)) = &mut self.open {
             let on_it = on_preview || self.hover.as_ref().is_some_and(|h| h.0 == *open);
@@ -963,7 +1019,7 @@ impl Desk<'_> {
         }
         if let Some((s, since)) = self.hover.clone() {
             // The next one comes at once while one is open.
-            if self.open.is_none() && now >= since + PREVIEW_MS && self.pressed.is_none() {
+            if self.open.is_none() && self.quiet.as_ref() != Some(&s) && now >= since + PREVIEW_MS && self.pressed.is_none() {
                 self.show_preview(&s, false);
             }
         }
@@ -1031,13 +1087,17 @@ impl Desk<'_> {
                     self.refill();
                 }
             }
-            Event::Up(b, at) if preview => self.press_preview(b, at),
+            Event::Up(b, at) if preview => {
+                self.quiet = self.hover.as_ref().map(|h| h.0.clone());
+                self.press_preview(b, at);
+            }
             Event::Down(b, at) => self.pressed = self.spot_of(window, at).map(|s| (b, s)),
             Event::Up(b, at) => {
                 let was = self.pressed.take();
                 let Some(spot) = self.spot_of(window, at) else { return Ok(()) };
                 // As with any button: let go somewhere else and nothing happens.
-                if was.is_some_and(|(with, s)| with == b && same(&s, &spot)) {
+                if was.is_some_and(|(with, s)| with == b && s == spot) {
+                    self.quiet = Some(spot.clone());
                     self.press(&spot, b, at, shared);
                 }
             }
@@ -1164,7 +1224,7 @@ pub(super) mod tests {
     use crate::colour::{Colour, Fill};
     use crate::dock::model::Paint;
     use crate::dock_tray::{Health, TrayChange, TrayIcon};
-    use crate::taskbar::stand_ins::{on_private_desktop, StandIns, APP};
+    use crate::taskbar::stand_ins::{on_private_desktop, StandIns, APP, BAR};
     use crate::taskbar::Edge;
     use std::sync::atomic::{AtomicIsize, AtomicUsize};
     use windows_sys::Win32::System::StationsAndDesktops::SetThreadDesktop;
@@ -1181,7 +1241,14 @@ pub(super) mod tests {
         assert!(unsafe { SetThreadDesktop(DESKTOP.load(Ordering::SeqCst) as _) } != 0);
     }
 
+    /// The pointer goes up and down in here, wherever it is asked for.
+    static SWEEP: Mutex<Option<(Rect, Instant)>> = Mutex::new(None);
+
     pub(super) fn pointer() -> (i32, i32) {
+        if let Some((r, since)) = *locked(&SWEEP) {
+            let y = r.1 as f64 + (r.3 - r.1) as f64 * (0.5 + 0.45 * (since.elapsed().as_secs_f64() * 12.0).sin());
+            return ((r.0 + r.2) / 2, y as i32);
+        }
         *locked(&POINTER)
     }
 
@@ -1435,6 +1502,27 @@ pub(super) mod tests {
         });
     }
 
+    /// As after a size from inside Explorer: Windows' taskbar cannot be hidden until the next
+    /// sign-in, and the dock shares the edge with it.
+    #[test]
+    fn beside_a_taskbar_that_has_to_stay_it_lies_over_it_only_while_shown() {
+        with_dock("dock-both", |all| {
+            let s = shell::screens().into_iter().find(|s| s.1).unwrap().0;
+            let bar = all.bar(BAR, (s.2 - 48, s.1, s.2, s.3));
+            let run = Run::start(all, side(Show::Hide, Show::Hide));
+            let at = (s.2 - 1, (s.1 + s.3) / 2);
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(class_at(at), BAR);
+            point_at(at);
+            soon("the apps come over it", || class_at(at) == TOUCH_CLASS);
+            assert_eq!(class_at((at.0, s.1 + 100)), BAR, "the rest of it can still be used");
+            point_at((s.0 + 200, s.1 + 200));
+            soon("it is free again", || class_at(at) == BAR);
+            assert!(unsafe { IsWindowVisible(bar) } != 0);
+            run.stop();
+        });
+    }
+
     /// What brings Windows' taskbar back: `alive` says no, or `ended` is called.
     #[test]
     fn a_hang_and_a_fault_are_both_noticed() {
@@ -1524,11 +1612,47 @@ pub(super) mod tests {
         (whole(&t[2]) + whole(&t[3])) / 10_000
     }
 
-    fn private_mb() -> f64 {
+    fn held_mb() -> f64 {
         let pid = sysinfo::get_current_pid().unwrap();
         let mut s = sysinfo::System::new();
         s.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
-        s.process(pid).unwrap().virtual_memory() as f64 / 1048576.0
+        s.process(pid).unwrap().memory() as f64 / 1048576.0
+    }
+
+    /// Where the memory goes. Run by hand, once for each DOCK_GPU: software, quiet or unset.
+    #[test]
+    #[ignore]
+    fn measures_what_the_parts_take() {
+        with_dock("dock-parts", |all| {
+            DESKTOP.store(all.desktop, Ordering::SeqCst);
+            std::thread::spawn(|| {
+                enter();
+                let say = |what: &str| println!("PART {what}: {:.0} MB in memory", held_mb());
+                say("nothing");
+                let mut p = Painter::new().unwrap();
+                say("painter");
+                p.measure(&["12:30".to_string()], 14.0);
+                say("text");
+                register();
+                let w = window(PAINT_CLASS, "", WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT).unwrap();
+                let mut c = Canvas::new(&p, w as isize).unwrap();
+                p.set_picture("x", pieces::start_mark(70));
+                let node = |id: &str, what| Node { id: id.into(), rect: (0.0, 0.0, 70.0, 70.0), opacity: 1.0, what };
+                c.show(&mut p, (0, 0), &[node("a", What::Picture("x".into()))]).unwrap();
+                say("one picture");
+                drop(c);
+                unsafe { DestroyWindow(w) };
+                unsafe {
+                    let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+                }
+                shell::picture("", r"C:\Windows\explorer.exe", "", 70);
+                say("icon from Windows");
+                drop(p);
+                say("painter gone");
+            })
+            .join()
+            .unwrap();
+        });
     }
 
     /// Run by hand, alone: `DOCK_SECONDS=20 cargo test ... --ignored measures --nocapture`.
@@ -1542,12 +1666,12 @@ pub(super) mod tests {
                 app(all, &format!("App {n}"), (s.0 + 50 + n * 20, s.1 + 50, s.0 + 650, s.1 + 450));
             }
             std::thread::sleep(Duration::from_secs(1));
-            let before = private_mb();
+            let before = held_mb();
             let over = |what: &str, wait: &dyn Fn(u64)| {
                 let (cpu, rounds, begun) = (cpu_ms(), ROUNDS.load(Ordering::SeqCst), Instant::now());
                 wait(secs);
                 let t = begun.elapsed().as_secs_f64();
-                println!("COST {what}: {:.2}% of one core, {:.0} rounds a second, {:.1} MB more than without", (cpu_ms() - cpu) as f64 / t / 10.0, (ROUNDS.load(Ordering::SeqCst) - rounds) as f64 / t, private_mb() - before);
+                println!("COST {what}: {:.2}% of one core, {:.0} rounds a second, {:.1} MB more in memory than without", (cpu_ms() - cpu) as f64 / t / 10.0, (ROUNDS.load(Ordering::SeqCst) - rounds) as f64 / t, held_mb() - before);
             };
             let rest = |n: u64| std::thread::sleep(Duration::from_secs(n));
             let run = Run::start(all, side(Show::Hide, Show::Hide));
@@ -1557,17 +1681,11 @@ pub(super) mod tests {
             std::thread::sleep(Duration::from_secs(2));
             over("standing, nobody near", &rest);
             let r = shown(TOUCH_CLASS).into_iter().min_by_key(|t| t.1 .1).unwrap().1;
-            over("pointer going up and down it", &|n| {
-                let begun = Instant::now();
-                while begun.elapsed() < Duration::from_secs(n) {
-                    let t = begun.elapsed().as_secs_f64();
-                    let y = r.1 as f64 + (r.3 - r.1) as f64 * (0.5 + 0.45 * (t * 2.0).sin());
-                    point_at(((r.0 + r.2) / 2, y as i32));
-                    std::thread::sleep(Duration::from_millis(2));
-                }
-            });
+            *locked(&SWEEP) = Some((r, Instant::now()));
+            over("pointer going up and down it", &rest);
+            *locked(&SWEEP) = None;
             run.stop();
-            println!("COST after it is gone: {:.1} MB more", private_mb() - before);
+            println!("COST after it is gone: {:.1} MB more", held_mb() - before);
         });
     }
 }

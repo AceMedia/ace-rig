@@ -16,7 +16,7 @@ use windows::Win32::Foundation::{HMODULE, HWND, POINT};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_U};
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
-use windows::Win32::Graphics::Direct3D11::{D3D11CreateDevice, ID3D11Device, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION};
+use windows::Win32::Graphics::Direct3D11::{D3D11CreateDevice, ID3D11Device, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_FLAG, D3D11_SDK_VERSION};
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
@@ -48,15 +48,26 @@ pub struct Painter {
     _queue: DispatcherQueueController,
 }
 
-fn d3d(kind: D3D_DRIVER_TYPE) -> Result<ID3D11Device> {
+fn d3d(kind: D3D_DRIVER_TYPE, more: D3D11_CREATE_DEVICE_FLAG) -> Result<ID3D11Device> {
     let mut device = None;
-    unsafe { D3D11CreateDevice(None, kind, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut device), None, None)? };
+    unsafe { D3D11CreateDevice(None, kind, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT | more, None, D3D11_SDK_VERSION, Some(&mut device), None, None)? };
     device.ok_or_else(windows::core::Error::empty)
+}
+
+fn choose() -> Result<ID3D11Device> {
+    let none = D3D11_CREATE_DEVICE_FLAG::default();
+    #[cfg(test)]
+    match std::env::var("DOCK_GPU").as_deref() {
+        Ok("software") => return d3d(D3D_DRIVER_TYPE_WARP, none),
+        Ok("quiet") => return d3d(D3D_DRIVER_TYPE_HARDWARE, windows::Win32::Graphics::Direct3D11::D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS),
+        _ => {}
+    }
+    d3d(D3D_DRIVER_TYPE_HARDWARE, none).or_else(|_| d3d(D3D_DRIVER_TYPE_WARP, none))
 }
 
 fn d2d() -> Result<ID2D1Device> {
     // Without a graphics card that will do, Windows draws in software.
-    let device = d3d(D3D_DRIVER_TYPE_HARDWARE).or_else(|_| d3d(D3D_DRIVER_TYPE_WARP))?;
+    let device = choose()?;
     unsafe { D2D1CreateDevice(&device.cast::<IDXGIDevice>()?, None) }
 }
 

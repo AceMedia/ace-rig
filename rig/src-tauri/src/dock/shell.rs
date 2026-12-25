@@ -335,6 +335,26 @@ pub fn open_start() -> Result<(), String> {
     }
 }
 
+/// Frames a second of the fastest screen.
+pub fn refresh_rate() -> u32 {
+    use windows_sys::Win32::Graphics::Gdi::{EnumDisplaySettingsW, DEVMODEW, ENUM_CURRENT_SETTINGS, MONITORINFOEXW};
+    unsafe extern "system" fn each(m: HMONITOR, _: HDC, _: *mut RECT, out: LPARAM) -> i32 {
+        let mut i: MONITORINFOEXW = std::mem::zeroed();
+        i.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        let mut mode: DEVMODEW = std::mem::zeroed();
+        mode.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+        if GetMonitorInfoW(m, (&mut i as *mut MONITORINFOEXW).cast()) != 0 && EnumDisplaySettingsW(i.szDevice.as_ptr(), ENUM_CURRENT_SETTINGS, &mut mode) != 0 {
+            let best = &mut *(out as *mut u32);
+            *best = (*best).max(mode.dmDisplayFrequency);
+        }
+        1
+    }
+    let mut best = 0u32;
+    unsafe { EnumDisplayMonitors(std::ptr::null_mut(), std::ptr::null(), Some(each), &mut best as *mut _ as LPARAM) };
+    // 0 and 1 stand for "whatever the screen does".
+    if best < 24 { 60 } else { best.min(500) }
+}
+
 /// Whether the user wants things to move ("Animation effects" in Windows).
 pub fn animations() -> bool {
     let mut on = 1i32;

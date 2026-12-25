@@ -497,7 +497,8 @@ mod tests {
         // The one under the pointer is the largest, and the same on both sides of it.
         assert!(size(&big, 4) > 70.0 && size(&big, 4) <= 48.0 * 1.6);
         for i in 0..4 {
-            assert!(size(&big, i) <= size(&big, i + 1) && near(size(&big, i), size(&big, 8 - i)));
+            // Two that are both out of reach differ by a rounding error.
+            assert!(size(&big, i) <= size(&big, i + 1) + 0.01 && near(size(&big, i), size(&big, 8 - i)));
         }
         assert!(near(size(&big, 0), 48.0));
         for w in big.items.windows(2) {

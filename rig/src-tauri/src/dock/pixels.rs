@@ -74,8 +74,9 @@ pub fn halo(size: f32, radius: f32, colour: Colour) -> Halo {
     let flat = half - out as f32 - radius;
     for y in 0..side {
         for x in 0..side {
-            let (dx, dy) = (((x as f32 + 0.5 - half).abs() - flat).max(0.0), ((y as f32 + 0.5 - half).abs() - flat).max(0.0));
-            let away = (dx * dx + dy * dy).sqrt() - radius;
+            let (qx, qy) = ((x as f32 + 0.5 - half).abs() - flat, (y as f32 + 0.5 - half).abs() - flat);
+            // Below zero inside the shape, also when it has no round corners.
+            let away = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - radius;
             let part = if away <= -1.0 {
                 0.0
             } else {

@@ -16,7 +16,7 @@ Saved in `settings.json` under `dock`; `rig/src-tauri/src/dock/model.rs` is the 
 
 | What | Limits | Default |
 |---|---|---|
-| strips, groups in a strip, pieces in a group, pins | 12, 12, 40, 200 | the macOS layout |
+| strips, groups in a strip, pieces in a group, pins | 12, 12, 40, 200 | the side split |
 | `thickness`, `margin`, `ends`, `split` | 20-200, 0-80, 0-400, 0-400 px | 64, 8, 8, 12 |
 | `icon`, `grow`, `reach` | 12 to the thickness, 100-250 %, 1-6 icons (saved times ten) | 44, 100, 2.5 |
 | `show` | `hide`, `cover`, `always`; a group may differ from its strip | `hide` |
@@ -91,15 +91,28 @@ Seams for that work: a new piece is a field in `pieces::Facts`, an arm in `piece
 - Over a game in exclusive full screen nothing can be drawn, and the dock does not try.
 - Windows' taskbar comes out only on its own edge, for a tray visit too.
 
+## Proved on private desktops
+
+With a pointer the tests move themselves, as a private desktop has none:
+
+- Nothing lies over anything while hidden. Each group comes at its own part of the edge. Its touch window takes the pointer; the shadow beside it does not.
+- A group can give way to a window while the other stays. A full-screen app has the screen to itself.
+- Growth, previews, a press on a preview, a click on an app, and a click passed to the tray source.
+- The strip is drawn in its click-through window: background, border, glow, icons and clock, read back with PrintWindow.
+- `Host` reports a hang after 5 seconds and a fault at once, and its windows go.
+- The taskbar code tucks a stand-in taskbar away and gives it back with the windows' room, also from the note alone, as after a crash.
+
 ## Not proved yet
 
-1. That it compiles, and that the Rust tests pass.
-2. A layered, click-through window without a surface of its own together with the host backdrop. If it fails, the blur gets a window of its own.
-3. That a window at 1/255 opacity takes the pointer everywhere it should.
-4. Start, search, quick settings, notifications, Win+number and Alt+Tab while the taskbar is tucked away.
-5. That Windows still tells where a tray icon is while its taskbar is hidden.
-6. Frame rate, delay and memory.
+1. **The blur.** The host backdrop is accepted, but the picture read back shows only the colour over it. Whether it blurs what is below can only be seen on a real desktop. If it fails, the blur gets a window of its own.
+2. The whole way back in the running app: `dock::check` and `fell` calling `bar::dock_changed` after a hang or a fault, and the guard after Ace Rig is ended. Their parts are tested, not the chain.
+3. Start, search, quick settings, notifications, Win+number and Alt+Tab while the real taskbar is tucked away.
+4. That Windows still tells where a tray icon is while its taskbar is hidden.
+5. That the dock stays above a real taskbar which cannot be hidden yet; Explorer may raise its own.
+6. That the preview pictures show the windows. Their place and their clicks are tested, not what is in them.
+7. Several screens, and screens with different scaling.
 
+One failure is unexplained: `quitting_midway_leaves_a_taskbar_in_its_place` failed once, when three test programs ran side by side, because the part inside Explorer was refused as "another build". The library had not changed. It passed in the eight other runs, one of them the whole program alone.
 ### Shortest live check
 
 Only with the owner's yes, as it is his desktop. Turn the dock on; press Win, Win+1, Win+T, Alt+Tab, Win+A and Win+N; right-click a tray icon; start a full-screen video; end Ace Rig in Task Manager. The taskbar has to be back within a few seconds.
