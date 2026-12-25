@@ -702,7 +702,11 @@ fn run(shared: &Shared, work: &Sender<Job>, tray: &Sender<TrayJob>, up: &Sender<
     shared.beat.store(now_ms(), Ordering::SeqCst);
     // Nothing is typed here. With text input on, taking the keyboard for a menu can take 2 seconds,
     // and it can only be put off before the first window.
-    unsafe { windows_sys::Win32::UI::Input::Ime::ImmDisableIME(0) };
+    #[link(name = "imm32")]
+    extern "system" {
+        fn ImmDisableIME(thread: u32) -> i32;
+    }
+    unsafe { ImmDisableIME(0) };
     register();
     let painter = Painter::new().map_err(|e| failed(format!("Windows' compositor is not there: {e}")))?;
     let preview = window(PREVIEW_CLASS, "", 0).map_err(failed)?;
@@ -1858,9 +1862,10 @@ pub(super) mod tests {
             soon("it knows the window", || locked(&shared.found).windows.iter().any(|w| w.id == film as isize));
             soon("it stands", || shown(TOUCH_CLASS).len() == 2);
             std::thread::sleep(Duration::from_millis(300));
-            // Right after a look of the worker, which has its next one a second later.
+            // The worker is busy, so the drawing thread has to see it by itself.
+            WORK_STALL_MS.store(3000, Ordering::SeqCst);
+            soon("the worker is held up", || WORK_STALL_MS.load(Ordering::SeqCst) == 0);
             let beat = shared.work_beat.load(Ordering::SeqCst);
-            soon("the worker has just looked", || shared.work_beat.load(Ordering::SeqCst) != beat);
             unsafe {
                 SetWindowLongPtrW(film, GWL_STYLE, (WS_POPUP | WS_VISIBLE) as isize);
                 SetWindowPos(film, null_mut(), s.0, s.1, s.2 - s.0, s.3 - s.1, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
@@ -1868,6 +1873,7 @@ pub(super) mod tests {
             let begun = Instant::now();
             soon("the dock is gone", || shown(PAINT_CLASS).is_empty() && shown(TOUCH_CLASS).is_empty());
             assert!(begun.elapsed() < Duration::from_millis(600), "{:?}", begun.elapsed());
+            soon("the worker goes on", || shared.work_beat.load(Ordering::SeqCst) != beat);
             run.stop();
         });
     }
