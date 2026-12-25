@@ -6,11 +6,11 @@ let settings = null;
 let built = '';
 let note = null;
 // Which section of the tray menu is showing; kept while the app runs.
-let menuTab = 'pc';
+let menuTab = 'quick';
 // The sections, in order. The WSL one is only there when WSL is installed.
-const menuTabs = () => [['pc', 'This PC'], ['switches', 'Switches'], ...(hasWsl(snap) ? [['wsl', 'WSL']] : [])];
+const menuTabs = () => [['quick', 'Quick'], ['pc', 'This PC'], ['switches', 'Switches'], ...(hasWsl(snap) ? [['wsl', 'WSL']] : [])];
 // What --popup may name: the sections, and what they were called before.
-const TAB_NAMES = { pc: 'pc', charts: 'pc', switches: 'switches', wsl: 'wsl', limits: 'wsl' };
+const TAB_NAMES = { quick: 'quick', pc: 'pc', charts: 'pc', switches: 'switches', wsl: 'wsl', limits: 'wsl' };
 // The quick switches as Windows last reported them; read again each time the tab opens.
 let board = null;
 // The taskbar as the core last described it, and whether its menu was opened from the tray menu.
@@ -69,25 +69,25 @@ function buildTaskbar() {
       item('Ace Rig taskbar page', () => invoke('show_main', { tab: 'taskbar' })))));
 }
 
-// Up and down go through the rows, left and right along a row's keys.
-function moveInTaskbar(e) {
+// Up and down go through the rows, left and right along a row's keys. Lists and sliders keep
+// the arrow keys for themselves.
+function moveInPanel(e) {
   const at = document.activeElement, step = { ArrowDown: 1, ArrowUp: -1, ArrowRight: 1, ArrowLeft: -1 }[e.key];
-  if (!step) return;
+  if (!step || at?.matches('select, input[type="range"]')) return;
+  if (at?.getAttribute('role') === 'tab' && /Left|Right/.test(e.key)) return;
   e.preventDefault();
   let stops;
   if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
     stops = $$('.btn:not([disabled])', at?.closest('.bar-row') || el('i'));
   } else {
     const group = at?.closest('.bar-row');
-    stops = [...$$('.bar-row, .bar-hide input, .menu button', pop)].map((n) => (!n.matches('.bar-row') ? n : n === group ? at : $('.btn[aria-pressed="true"]:not([disabled])', n) || $('.btn:not([disabled])', n))).filter(Boolean);
+    stops = [...$$('.pop-tabs [aria-selected="true"], .bar-row, .bar-hide input, .mode-line :is(input, select), .pop-switches input, .settings-link, .menu button:not([disabled])', pop)].map((n) => (!n.matches('.bar-row') ? n : n === group ? at : $('.btn[aria-pressed="true"]:not([disabled])', n) || $('.btn:not([disabled])', n))).filter(Boolean);
   }
   if (stops.length) stops[(stops.indexOf(at) + step + stops.length) % stops.length].focus();
 }
 
 async function loadBoard() { try { board = await invoke('get_switches'); } catch { board = null; } built = ''; build(); }
 
-// What a shutdown stops, beside the item that does it.
-const stops = (s) => { const n = runningDistros(s).length; return n ? `stops ${n} ${n === 1 ? 'distro' : 'distros'}` : ''; };
 const kv = (v, k) => el('div', { class: 'kv' }, el('b', {}, v), el('span', {}, k));
 const item = (label, onclick, hint, disabled) => el('button', { type: 'button', onclick, disabled: !!disabled }, el('span', {}, label), hint ? el('small', {}, hint) : null);
 
@@ -145,13 +145,13 @@ function build() {
   const s = snap;
   if (!s) return;
   if (mode === 'menu') {
-    if (!menuTabs().some(([id]) => id === menuTab)) menuTab = 'pc';
+    if (!menuTabs().some(([id]) => id === menuTab)) menuTab = 'quick';
     const linux = hasWsl(s), shown = ['cpu', 'mem', 'gpu', 'net'].filter((k) => !METRICS[k].seen || METRICS[k].seen(s));
-    const sig = 'menu' + menuTab + JSON.stringify(menuTab === 'switches' ? board : 0) + linux + s.wsl_running + runningDistros(s).length + s.distros.length + s.limit_mem_gb + s.limit_cpus + shown + JSON.stringify(settings?.presets);
+    const sig = 'menu' + menuTab + JSON.stringify(menuTab === 'switches' ? board : 0) + (menuTab === 'quick' || menuTab === 'wsl' ? quickSig() + runningDistros(s).map((d) => d.name) + (s.wsl_running ? fmtGb(s.wsl_mem, 0) : '') : '') + linux + s.wsl_running + runningDistros(s).length + s.distros.length + s.limit_mem_gb + s.limit_cpus + shown + JSON.stringify(settings?.presets);
     if (built !== sig) {
       built = sig;
-      const tab = (id, label) => el('button', { type: 'button', role: 'tab', 'aria-selected': String(menuTab === id), tabindex: menuTab === id ? 0 : -1, onclick: () => { menuTab = id; if (id === 'switches') loadBoard(); built = ''; build(); $('.pop-tabs [aria-selected=true]', pop)?.focus(); } }, label);
-      const body = menuTab === 'pc'
+      const tab = (id, label) => el('button', { type: 'button', role: 'tab', 'aria-selected': String(menuTab === id), tabindex: menuTab === id ? 0 : -1, 'data-k': 'tab-' + id, onclick: () => { menuTab = id; openTab(); built = ''; build(); $('.pop-tabs [aria-selected=true]', pop)?.focus(); } }, label);
+      const body = menuTab === 'quick' ? quickPanel(s) : menuTab === 'pc'
         ? el('div', { class: 'pop-charts', role: 'tabpanel' },
           ...shown.map((k) => el('section', {},
             el('div', { class: 'chart-head' }, el('span', { class: 'pixel muted' }, METRICS[k].title), el('b', { id: 'pc-big-' + k }), el('small', { class: 'muted', id: 'pc-sub-' + k })),
@@ -159,21 +159,24 @@ function build() {
           linux ? legend(s) : null)
         : menuTab === 'switches'
           ? el('div', { class: 'ace-controls pop-switches', role: 'tabpanel' }, board ? switchRows(board, (b) => { board = b; built = ''; build(); }, true, openTaskbar) : el('p', { class: 'muted' }, 'Reading Windows settings...'))
-          : el('div', { role: 'tabpanel' }, limitsPanel(s), el('div', { class: 'menu' },
-            s.wsl_running
-              ? item('Shut down WSL', () => { invoke('hide_popup'); invoke('wsl_shutdown'); }, stops(s))
-              : item('Start WSL', () => { invoke('hide_popup'); invoke('wsl_start'); }),
+          : el('div', { role: 'tabpanel' }, limitsPanel(s), el('div', { class: 'ace-controls pop-limits pop-quick' }, linuxPart(s, quick)), el('div', { class: 'menu' },
             item('Distros', () => invoke('show_main', { tab: 'distros' }), s.distros.length + ' registered')));
-      pop.replaceChildren(
+      body.classList.add('pop-body');
+      // The same place in the list, unless another tab was opened.
+      const old = $('.pop-body', pop), top = old?.dataset.tab === menuTab ? old.scrollTop : 0;
+      body.dataset.tab = menuTab;
+      redrawKeeping(pop, () => pop.replaceChildren(
         el('header', {}, wordmark(), el('span', { class: 'muted', id: 'p-state' })),
         el('div', { class: 'pop-tabs', role: 'tablist', 'aria-label': 'Tray menu sections' }, menuTabs().map(([id, label]) => tab(id, label))),
         body,
         el('div', { class: 'menu', role: 'menu' },
           el('hr'),
           item('Open Ace Rig', () => invoke('show_main', { tab: 'overview' })),
-          item('Task Manager', () => invoke('open_task_manager').then(() => invoke('hide_popup')).catch((e) => toast(e, true))),
+          // The Quick tab has a key for it.
+          menuTab === 'quick' ? null : item('Task Manager', () => invoke('open_task_manager').then(() => invoke('hide_popup')).catch((e) => toast(e, true))),
           item('Options', () => invoke('show_main', { tab: 'options' })),
-          item('Quit', () => invoke('quit'))));
+          item('Quit', () => invoke('quit')))));
+      body.scrollTop = top;
     }
     $('#p-state').textContent = !linux ? '' : s.wsl_running ? `WSL ${fmtGb(s.wsl_mem)}` : 'WSL stopped';
     if (menuTab === 'pc') {
@@ -244,66 +247,55 @@ function build() {
 // The tray menu dresses as an extension of the taskbar: its light or dark mode and, when
 // Windows shows the accent colour on the taskbar, that colour. The game prompt keeps the
 // app's own theme.
-// The colours the controls use, worked out from the taskbar's colour so that keys, switches,
-// sliders, hovers and the active tab all sit in the same family as the taskbar.
-const PALETTE = ['--bg', '--bg-2', '--bg-3', '--below', '--accent', '--accent-text', '--on-accent', '--hairline', '--muted'];
-function paletteFrom(hex) {
-  const n = parseInt(hex.slice(1), 16), rgb = [n >> 16 & 255, n >> 8 & 255, n & 255];
-  const mix = (to, k) => '#' + rgb.map((v) => Math.round(v + (to - v) * k).toString(16).padStart(2, '0')).join('');
-  // The accent keeps the taskbar's hue, pushed bright enough to read on it.
-  const [r, g, b] = rgb.map((v) => v / 255), max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
-  const hue = d === 0 ? 0 : max === r ? ((g - b) / d + 6) % 6 * 60 : max === g ? ((b - r) / d + 2) * 60 : ((r - g) / d + 4) * 60;
-  const sat = d === 0 ? 0 : Math.max(78, Math.round(d / (1 - Math.abs(max + min - 1)) * 100));
-  return {
-    '--bg': hex, '--bg-2': mix(255, 0.07), '--bg-3': mix(255, 0.16), '--below': mix(0, 0.42),
-    '--accent': `hsl(${hue.toFixed(0)} ${sat}% 74%)`, '--accent-text': `hsl(${hue.toFixed(0)} ${sat}% 84%)`, '--on-accent': mix(0, 0.72),
-    '--hairline': 'rgb(255 255 255 / 20%)', '--muted': 'rgb(255 255 255 / 72%)',
-  };
-}
-
+// panel.rs says how the taskbar looks now, and look.js makes colours of it that can be read.
+let dressed = '';
+let dressing = false;
 async function matchTaskbar() {
-  const root = document.documentElement;
-  const plain = () => PALETTE.forEach((p) => root.style.removeProperty(p));
-  if (mode === 'game' || settings?.match_taskbar === false) { plain(); root.style.removeProperty('--taskbar'); document.body.classList.remove('on-accent'); applyTheme(settings.theme); return; }
+  if (dressing) return;
+  dressing = true;
   let look = null;
-  try { look = await invoke('taskbar_look'); } catch { /* keep the app theme */ }
-  if (!look) { applyTheme(settings.theme); return; }
-  applyTheme(look.accent ? 'dark' : look.light ? 'light' : 'dark');
-  root.style.setProperty('--taskbar', look.accent || (look.light ? '#f3f3f3' : '#1c1c1c'));
-  document.body.classList.toggle('on-accent', !!look.accent);
-  plain();
-  if (look.accent) for (const [p, v] of Object.entries(paletteFrom(look.accent))) root.style.setProperty(p, v);
-  built = ''; if (typeof build === 'function' && snap) build();
+  try { look = await invoke('panel_look'); } catch { /* keep the app's theme */ }
+  dressing = false;
+  if (mode === 'game') look = { ...look, matched: false };
+  const sig = JSON.stringify([look, settings?.theme]);
+  if (sig === dressed) return;
+  const root = document.documentElement, { theme, vars } = PanelColours.panel(look);
+  for (const p of matchTaskbar.set || []) root.style.removeProperty(p);
+  matchTaskbar.set = Object.keys(vars);
+  for (const [p, v] of Object.entries(vars)) root.style.setProperty(p, v);
+  applyTheme(theme || settings?.theme);
+  document.body.classList.toggle('is-dock', !!look?.dock);
+  dressed = sig;
+  built = ''; if (snap) build();
 }
-
+// Fresh facts for the tab that is showing.
+function openTab() { asking = null; if (menuTab === 'switches') loadBoard(); if (menuTab === 'quick' || menuTab === 'wsl') loadQuick(); }
 (async function init() {
   settings = await invoke('get_settings');
   applyTheme(settings.theme);
   mode = await invoke('popup_mode');
   // --popup switches opens the menu on that section.
-  if (TAB_NAMES[mode]) { menuTab = TAB_NAMES[mode]; mode = 'menu'; if (menuTab === 'switches') loadBoard(); }
+  if (TAB_NAMES[mode]) { menuTab = TAB_NAMES[mode]; mode = 'menu'; }
+  if (mode === 'menu') openTab();
   if (mode === 'game') note = await invoke('get_game_note');
   if (mode === 'taskbar') loadBar();
   await matchTaskbar();
   snap = await invoke('get_snapshot');
   if (snap.cores) pushSnap(snap);
   build();
-  listen('snapshot', (e) => { snap = e.payload; pushSnap(snap); build(); });
+  let ticks = 0;
+  listen('snapshot', (e) => { snap = e.payload; pushSnap(snap); build(); matchTaskbar(); if (mode === 'menu' && ++ticks % 4 === 0 && (menuTab === 'quick' || menuTab === 'wsl')) loadQuick(true); });
+  listen('modes', () => loadQuick(true));
   listen('settings', async (e) => { settings = e.payload; await matchTaskbar(); built = ''; build(); });
-  listen('popup-mode', async (e) => { if (TAB_NAMES[e.payload]) menuTab = TAB_NAMES[e.payload]; if (menuTab === 'switches') loadBoard(); fromMenu = false; mode = METRICS[e.payload] || e.payload === 'game' || e.payload === 'taskbar' ? e.payload : 'menu'; if (mode === 'taskbar') { bar = null; await matchTaskbar(); await loadBar(); focusBar(); return; } if (mode === 'game') note = await invoke('get_game_note'); await matchTaskbar(); built = ''; build(); if (mode === 'game') return; const f = $('.menu button, .btn', pop); if (f) f.focus(); });
+  listen('popup-mode', async (e) => { if (TAB_NAMES[e.payload]) menuTab = TAB_NAMES[e.payload]; fromMenu = false; mode = METRICS[e.payload] || e.payload === 'game' || e.payload === 'taskbar' ? e.payload : 'menu'; if (mode === 'taskbar') { bar = null; await matchTaskbar(); await loadBar(); focusBar(); return; } if (mode === 'game') note = await invoke('get_game_note'); await matchTaskbar(); built = ''; build(); if (mode === 'game') return; if (mode === 'menu') openTab(); ($('.pop-tabs [aria-selected=true]', pop) || $('.menu button, .btn', pop))?.focus(); });
   listen('taskbar', (e) => { if (barSend.waiting()) return; bar = e.payload; if (mode === 'taskbar') build(); });
   // Test hook: the core only sends this in a dry run started with ACE_RIG_TEST_CHOICE.
   listen('game-test-choice', (e) => invoke('game_choice', { choice: e.payload }));
   addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') { if (mode === 'game') invoke('game_choice', { choice: 'leave' }); else invoke('hide_popup'); }
-    if (mode === 'taskbar') moveInTaskbar(e);
+    if (e.key === 'Escape') { if (mode === 'menu' && asking) ask(null); else if (mode === 'game') invoke('game_choice', { choice: 'leave' }); else invoke('hide_popup'); }
+    if (mode === 'taskbar') moveInPanel(e);
     if (mode === 'game' && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { const items = $$('.menu button', pop); const i = items.indexOf(document.activeElement); items[(i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus(); e.preventDefault(); }
-    if (mode === 'menu' && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && document.activeElement?.getAttribute('role') === 'tab') { { const order = menuTabs().map(([id]) => id); menuTab = order[(order.indexOf(menuTab) + (e.key === 'ArrowRight' ? 1 : -1) + order.length) % order.length]; if (menuTab === 'switches') loadBoard(); } built = ''; build(); $('.pop-tabs [aria-selected=true]', pop)?.focus(); e.preventDefault(); }
-    if (mode === 'menu' && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
-      const items = $$('.menu button:not([disabled])', pop);
-      const i = items.indexOf(document.activeElement);
-      items[(i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus();
-      e.preventDefault();
-    }
+    if (mode === 'menu' && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && document.activeElement?.getAttribute('role') === 'tab') { { const order = menuTabs().map(([id]) => id); menuTab = order[(order.indexOf(menuTab) + (e.key === 'ArrowRight' ? 1 : -1) + order.length) % order.length]; openTab(); } built = ''; build(); $('.pop-tabs [aria-selected=true]', pop)?.focus(); e.preventDefault(); }
+    else if (mode === 'menu') moveInPanel(e);
   });
 })();

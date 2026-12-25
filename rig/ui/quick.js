@@ -1,0 +1,134 @@
+// The tray panel's first tab: power, gaming modes, WSL and quick actions. Everything shown is
+// what Windows and WSL last said. `quick` is null until they have.
+let quick = null;
+let quickWait = '';     // what is being done, while it is
+let asking = null;      // the question to answer first: 'pause', 'stop' or 'restart'
+let editing = null;     // the mode whose settings are open
+
+const quickDraw = () => { if (mode === 'menu') build(); };
+async function loadQuick(poll = false) {
+  if (quickWait) return;
+  try { const q = await invoke('quick_state', { poll }); if (q && !quickWait) { quick = q; quickDraw(); } }
+  catch (e) { if (!poll) toast(e, true); }
+}
+// One thing at a time. The answer is how things are afterwards, also when it went wrong.
+async function quickDo(wait, cmd, args) {
+  if (quickWait) return;
+  quickWait = wait; asking = null; quickDraw();
+  try { const q = await invoke(cmd, args); if (q?.power) quick = q; }
+  catch (e) { toast(e, true); }
+  quickWait = '';
+  await loadQuick();
+  quickDraw();
+}
+function ask(what) { asking = what; build(); $(`[data-k="${what ? 'ask-no' : 'wsl-' + (ask.last || 'pause')}"]`, pop)?.focus(); ask.last = what || ask.last; }
+
+// A row of keys to choose one from, under a small label.
+function chooser(id, label, opts, value, pick, disabled) {
+  const group = cassette(opts.map(([v, t, title]) => {
+    const b = key(t, () => pick(v));
+    b.dataset.k = `${id}-${v}`; b.disabled = !!disabled;
+    if (title) b.title = title;
+    b.setAttribute('aria-pressed', String(v === value && !disabled));
+    return b;
+  }));
+  group.setAttribute('aria-label', label);
+  return el('div', { class: 'bar-row' }, el('span', { class: 'pixel muted', 'aria-hidden': 'true' }, label), group);
+}
+const small = (text, attrs = {}) => el('p', { class: 'muted bar-why', ...attrs }, text);
+const forLong = (secs) => (secs < 60 ? 'less than a minute' : secs < 7200 ? Math.round(secs / 60) + ' min' : Math.round(secs / 3600) + ' hours');
+
+function powerPart(q) {
+  const p = q.power, held = !p.mode_off && p.working && p.working !== p.mode && POWER_WORDS[p.working];
+  const plan = el('select', { 'data-ace': true, 'aria-label': 'Power plan', 'data-k': 'plan', disabled: !!p.plan_off || !!quickWait }, p.plans.map((x) => el('option', { value: x.guid }, x.name)));
+  plan.value = p.plans.find((x) => x.active)?.guid ?? '';
+  plan.onchange = () => quickDo('Changing the power plan...', 'quick_power_plan', { guid: plan.value });
+  return el('section', { class: 'quick-part' },
+    chooser('power', p.battery ? 'Power mode on battery' : 'Power mode', [['efficiency', 'Efficiency', 'Best power efficiency'], ['balanced', 'Balanced'], ['performance', 'Performance', 'Best performance']], p.mode_off ? null : p.mode, (v) => quickDo('Changing the power mode...', 'quick_power_mode', { mode: v }), !!p.mode_off || !!quickWait),
+    p.mode_off ? small(p.mode_off) : held ? small(`Windows is working with ${held} for now, for example to save the battery.`) : null,
+    p.plans.length ? el('label', { class: 'mode-line' }, el('span', {}, 'Power plan'), plan) : null,
+    p.plan_off && p.plan_off !== p.mode_off ? small(p.plan_off) : null);
+}
+
+function modePart(q, wsl) {
+  const m = q.modes, on = m.modes.find((x) => x.id === m.active), open = m.modes.find((x) => x.id === editing);
+  const edit = el('button', { type: 'button', class: 'settings-link', 'data-k': 'mode-edit', 'aria-expanded': String(!!open), onclick: () => { editing = open ? null : on?.id || m.modes[0].id; build(); } }, open ? 'Done' : 'Change');
+  return el('section', { class: 'quick-part' },
+    chooser('mode', 'Gaming mode', [['', 'Off'], ...m.modes.map((x) => [x.id, x.name, sentence(modeSays(x, wsl))])], m.active, (v) => { if (v !== m.active) quickDo(v ? 'Turning the mode on...' : 'Putting things back...', 'quick_mode', { id: v }); }, !!quickWait || m.busy),
+    el('div', { class: 'mode-says' },
+      small(on ? sentence(modeSays(on, wsl)) + (m.by ? ` On while ${m.by} runs.` : '') + ' Off puts back what it changed.' : 'Off. Nothing is changed for games.', { role: 'status' }), edit),
+    m.notes.length ? el('ul', { class: 'bar-why mode-notes' }, m.notes.map((n) => el('li', {}, n))) : null,
+    open ? el('div', { class: 'mode-open' },
+      chooser('which', 'Change what a mode does', m.modes.map((x) => [x.id, x.name]), open.id, (v) => { editing = v; build(); }),
+      modeEditor(open, settings?.presets, wsl, (next) => quickDo('Saving...', 'quick_mode_edit', { mode: next })),
+      el('div', { class: 'mode-says' }, small('Windows has no supported way for an app to silence notifications. It can do so by itself while you play.'),
+        el('button', { type: 'button', class: 'settings-link', 'data-k': 'dnd', onclick: () => invoke('open_settings', { id: 'focus' }).then(() => invoke('hide_popup')).catch((e) => toast(e, true)) }, 'Settings'))) : null);
+}
+
+const ASK = {
+  pause: ['Pause WSL?', 'Everything in it stops where it is and goes on when you resume. That frees processor time, not memory. Connections and tunnels through WSL stop answering meanwhile, and some may have to connect again.', 'Pause'],
+  stop: ['Stop WSL?', 'Everything running inside WSL will be stopped.', 'Stop'],
+  restart: ['Restart WSL?', 'Everything running inside WSL will be stopped, then WSL starts again with the saved settings.', 'Restart'],
+};
+const wslDo = {
+  pause: () => quickDo('Pausing WSL...', 'quick_pause', { on: true }),
+  resume: () => quickDo('Resuming WSL...', 'quick_pause', { on: false }),
+  stop: () => quickDo('Stopping WSL...', 'wsl_shutdown'),
+  restart: () => quickDo('Restarting WSL...', 'wsl_restart'),
+  start: () => quickDo('Starting WSL...', 'wsl_start'),
+};
+// Stop and Restart ask when something is running, unless that is turned off in Options. Pause
+// always says what it does first.
+function wslPress(what) {
+  const names = runningDistros(snap);
+  const asks = what === 'pause' || ((what === 'stop' || what === 'restart') && names.length && settings?.confirm_shutdown !== false);
+  if (asks) ask(what); else wslDo[what]();
+}
+
+function linuxPart(s, q) {
+  const names = runningDistros(s).map((d) => d.name), paused = s.wsl_running && !!q?.paused?.on;
+  const state = quickWait && /WSL/.test(quickWait) ? quickWait : !s.wsl_running ? 'WSL is stopped.'
+    : paused ? `Paused for ${forLong(q.paused.secs)}: ${q.paused.programs} programs and ${q.paused.services} services. They use no processor time but keep their memory. Connections and tunnels through WSL do not answer until you resume.`
+      : `Running${names.length ? ': ' + names.join(', ') : ''}. ${fmtGb(s.wsl_mem)} in use.`;
+  const does = (id, label, cls) => { const b = key(label, () => wslPress(id), cls); b.dataset.k = 'wsl-' + id; b.disabled = !!quickWait; return b; };
+  if (asking) {
+    const [title, text, yes] = ASK[asking], what = asking;
+    const no = key('Cancel', () => ask(null), 'btn-ghost'), ok = key(yes, wslDo[what]);
+    no.dataset.k = 'ask-no'; ok.dataset.k = 'ask-yes';
+    const keys = cassette(no, ok);
+    keys.setAttribute('aria-label', title);
+    return el('section', { class: 'quick-part ask', role: 'alertdialog', 'aria-label': title, 'aria-describedby': 'ask-text' },
+      el('b', {}, title), el('p', { class: 'bar-why', id: 'ask-text' }, text + (what !== 'pause' && names.length ? ` Running now: ${names.join(', ')}.` : '')), el('div', { class: 'bar-row' }, keys));
+  }
+  const keys = cassette(s.wsl_running ? [paused ? does('resume', 'Resume') : does('pause', 'Pause'), does('restart', 'Restart'), does('stop', 'Stop')] : [does('start', 'Start')]);
+  keys.setAttribute('aria-label', 'Linux (WSL)');
+  return el('section', { class: 'quick-part' }, el('div', { class: 'bar-row' }, el('span', { class: 'pixel muted', 'aria-hidden': 'true' }, 'Linux (WSL)'), keys), small(state, { role: 'status' }));
+}
+
+function actionPart(q) {
+  const is = (id) => q.switches.switches.find((x) => x.id === id)?.on;
+  const flip = (id, label) => {
+    const on = is(id), b = key(label, async () => {
+      b.disabled = true;
+      try { quick.switches = await invoke('set_switch', { id, on: !on }); board = quick.switches; } catch (e) { toast(e, true); }
+      if (id === 'dark') matchTaskbar();
+      built = ''; build();
+    });
+    b.dataset.k = 'do-' + id; b.setAttribute('aria-pressed', String(!!on)); return b;
+  };
+  const run = (id, label, act) => { const b = key(label, act); b.dataset.k = 'do-' + id; return b; };
+  const mute = run('mute', 'Mute', () => quickDo('Changing the sound...', 'quick_mute', { on: !q.muted }));
+  mute.disabled = q.muted == null; mute.setAttribute('aria-pressed', String(!!q.muted));
+  if (q.muted == null) mute.title = 'Nothing here plays sound';
+  const row = (...b) => { const c = cassette(b); c.setAttribute('aria-label', 'Quick actions'); return el('div', { class: 'bar-row' }, c); };
+  const leave = (cmd) => () => invoke(cmd).then(() => invoke('hide_popup')).catch((e) => toast(e, true));
+  return el('section', { class: 'quick-part' }, el('span', { class: 'pixel muted', 'aria-hidden': 'true' }, 'Quick actions'),
+    row(flip('keep_awake', 'Keep awake'), flip('dark', 'Dark mode'), flip('taskbar_hide', 'Hide taskbar')),
+    row(mute, run('lock', 'Lock', leave('quick_lock')), run('taskmgr', 'Task Manager', leave('open_task_manager'))));
+}
+
+const quickPanel = (s) => (quick
+  ? el('div', { class: 'ace-controls pop-limits pop-quick', role: 'tabpanel', 'aria-label': 'Quick' }, powerPart(quick), modePart(quick, hasWsl(s)), hasWsl(s) ? linuxPart(s, quick) : null, actionPart(quick))
+  : el('div', { class: 'pop-quick', role: 'tabpanel' }, el('p', { class: 'muted' }, 'Reading Windows settings...')));
+// What the drawing depends on. The minutes of a pause count, its seconds do not.
+const quickSig = () => JSON.stringify([quick && { ...quick, paused: quick.paused && { ...quick.paused, secs: Math.floor(quick.paused.secs / 60) } }, quickWait, asking, editing]);
