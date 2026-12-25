@@ -48,7 +48,7 @@ function switchRows(board, onBoard, compact, onTaskbar) {
   for (const g of [...board.switches, ...board.links].map((x) => x.group)) if (!groups.includes(g)) groups.push(g);
   return groups.map((g) => {
     const toggles = board.switches.filter((s) => s.group === g).map((s) => {
-      const input = el('input', { type: 'checkbox', 'data-ace': 'switch', role: 'switch', 'aria-label': s.label });
+      const input = el('input', { type: 'checkbox', 'data-ace': 'switch', role: 'switch', 'aria-label': s.label, 'data-k': 'switch-' + s.id });
       input.checked = s.on;
       input.onchange = async () => {
         input.disabled = true;
