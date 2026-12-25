@@ -692,6 +692,22 @@ pub mod tests {
         json!({ "type": "Feature", "properties": { "meta": {}, "timeseries": all } }).to_string()
     }
 
+    /// How often the stand-in below was asked.
+    pub static ASKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// A station that never goes out: its forecast is made up.
+    #[cfg(windows)]
+    pub fn stand_in() -> Station {
+        struct Made;
+        impl Source for Made {
+            fn get(&self, _: &str, _: Option<&str>) -> Result<Answer, String> {
+                ASKED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(good(&forecast(now(), true)))
+            }
+        }
+        Station::new(Arc::new(Made), None)
+    }
+
     fn good(body: &str) -> Answer {
         Answer { status: 200, date: Some("Fri, 25 Dec 2026 11:20:00 GMT".into()), expires: Some("Fri, 25 Dec 2026 11:51:00 GMT".into()), modified: Some("Fri, 25 Dec 2026 11:18:00 GMT".into()), body: body.into(), ..Answer::default() }
     }

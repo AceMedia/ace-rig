@@ -390,7 +390,7 @@ const dockPage = (() => {
     };
     show();
     const none = p.options.town ? key('Remove the town', () => { const { town, country, region, lat, lon, ...rest } = p.options; p.options = rest; changed(true); }, 'btn-ghost') : null;
-    return [row('Town', p.options.town ? `${DockLook.townName({ ...p.options, name: p.options.town })}. Search to choose another.` : 'Nothing is asked for until you have chosen one. The search does not leave this PC.', input), list, said, ...(none ? [el('div', { class: 'actions' }, none)] : [])];
+    return [row('Town', p.options.town ? `${DockLook.townName({ ...p.options, name: p.options.town })}. Search to choose another.` : 'Nothing is asked for until you have chosen one. The search does not leave this PC.', input), list, said, ...(none ? [el('div', { class: 'actions end' }, none)] : [])];
   }
 
   function groupCard(s) {

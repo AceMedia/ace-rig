@@ -2006,6 +2006,7 @@ pub(super) mod tests {
     use super::*;
     use crate::colour::{Colour, Fill};
     use crate::dock::model::Paint;
+    use crate::dock::weather;
     use crate::dock_tray::{Health, TrayChange, TrayIcon};
     use crate::taskbar::stand_ins::{on_private_desktop, StandIns, APP, BAR};
     use crate::taskbar::Edge;
@@ -2038,6 +2039,7 @@ pub(super) mod tests {
     /// A PC that says how often it was asked, and what it was to do.
     struct FakePc;
     static LOOKS: AtomicUsize = AtomicUsize::new(0);
+    static SKY: std::sync::LazyLock<weather::Station> = std::sync::LazyLock::new(weather::tests::stand_in);
     static MEASURING: AtomicBool = AtomicBool::new(false);
     static PLAYER: std::sync::LazyLock<pc::Player> = std::sync::LazyLock::new(Default::default);
     static DONE: Mutex<Vec<Do>> = Mutex::new(Vec::new());
@@ -2057,8 +2059,15 @@ pub(super) mod tests {
                 }
                 return;
             }
+            if needs == pc::need::WEATHER {
+                k.weather = SKY.look(weather::now(), weather::offset(), &|| true);
+                return;
+            }
             assert_eq!(needs, pc::need::SYSTEM, "only what the pieces show");
             k.volume = Some(dock_tray::Volume { percent: 40 + LOOKS.load(Ordering::SeqCst) as u8 % 2, muted: false });
+        }
+        fn towns(&self, places: Vec<(i32, i32)>) {
+            SKY.want(places);
         }
         fn act(&self, what: Do) -> Result<(), String> {
             locked(&DONE).push(what);
@@ -2639,6 +2648,57 @@ pub(super) mod tests {
         }
     }
 
+    /// Writes a picture to the file that this variable names, if it is set.
+    fn keep_picture(name: &str, r: Rect, d: &[u8]) {
+        let Ok(to) = std::env::var(name) else { return };
+        // A plain bitmap file.
+        let (iw, ih, n) = (r.2 - r.0, r.3 - r.1, d.len() as u32);
+        let mut f = b"BM".to_vec();
+        for v in [54 + n, 0, 54, 40, iw as u32, (-ih) as u32, 1 | 32 << 16, 0, n, 0, 0, 0, 0] {
+            f.extend(v.to_le_bytes());
+        }
+        f.extend(d);
+        std::fs::write(to, f).unwrap();
+    }
+
+    #[test]
+    fn the_weather_is_asked_for_once_it_is_in_view_and_agreed_to() {
+        with_dock("dock-weather", |all| {
+            let asked = || weather::tests::ASKED.load(Ordering::SeqCst);
+            let mut dock = side(Show::Hide, Show::Hide);
+            dock.strips[0].groups.truncate(1);
+            dock.strips[0].groups[0].pieces = vec![Piece::of("weather").with("town", "Oslo").with("country", "NO").with("lat", 5991).with("lon", 1075)];
+            let run = Run::start(all, dock.clone());
+            let at = (run.screen.2 - 1, (run.screen.1 + run.screen.3) / 2);
+            point_at(at);
+            soon("it comes", || shown(TOUCH_CLASS).len() == 1);
+            std::thread::sleep(Duration::from_millis(1500));
+            assert_eq!(asked(), 0, "nobody agreed to that");
+            point_at((run.screen.0 + 200, run.screen.1 + 200));
+            soon("it goes", || shown(TOUCH_CLASS).is_empty());
+            // Until it is all the way out.
+            std::thread::sleep(Duration::from_millis(400));
+            dock.weather = true;
+            run.host.as_ref().unwrap().give(Orders { dock, times: TIMES });
+            std::thread::sleep(Duration::from_millis(1500));
+            assert_eq!(asked(), 0, "nor while it is out of view");
+            point_at(at);
+            soon("it asks and shows it", || asked() == 1 && locked(&run.host.as_ref().unwrap().shared.found).facts.known.weather.iter().any(|w| w.now.is_some()));
+            // With the pointer resting on it, the hours and days are beside it.
+            soon("it stands", || shown(TOUCH_CLASS).len() == 1);
+            std::thread::sleep(Duration::from_millis(600));
+            point_at(middle(shown(TOUCH_CLASS)[0].1));
+            soon("the forecast is shown", || shown(PREVIEW_CLASS).first().is_some_and(|p| p.1 .3 - p.1 .1 > 200));
+            std::thread::sleep(Duration::from_millis(1200));
+            for (class, name) in [(PREVIEW_CLASS, "WEATHER_PICTURE"), (PAINT_CLASS, "WEATHER_STRIP")] {
+                let (w, r) = shown(class)[0];
+                keep_picture(name, r, &picture_of(w, r).unwrap());
+            }
+            assert_eq!(asked(), 1);
+            run.stop();
+        });
+    }
+
     /// What Windows will say of a drawn strip without showing it to anyone. Run by hand: it is
     /// a question, and its answer is in docs/DOCK.md.
     #[test]
@@ -2657,16 +2717,7 @@ pub(super) mod tests {
                     let lit = d.chunks_exact(4).filter(|p| p[..3] != [0, 0, 0]).count();
                     let red = d.chunks_exact(4).filter(|p| p[2] > 80 && p[2] > p[1].saturating_mul(2)).count();
                     println!("PICTURE {}x{}: {lit} pixels not black, {red} of the red background", r.2 - r.0, r.3 - r.1);
-                    if let Ok(to) = std::env::var("DOCK_PICTURE") {
-                        // A plain bitmap file.
-                        let (iw, ih, n) = (r.2 - r.0, r.3 - r.1, d.len() as u32);
-                        let mut f = b"BM".to_vec();
-                        for v in [54 + n, 0, 54, 40, iw as u32, (-ih) as u32, 1 | 32 << 16, 0, n, 0, 0, 0, 0] {
-                            f.extend(v.to_le_bytes());
-                        }
-                        f.extend(&d);
-                        std::fs::write(to, f).unwrap();
-                    }
+                    keep_picture("DOCK_PICTURE", r, &d);
                 }
             }
             run.stop();
