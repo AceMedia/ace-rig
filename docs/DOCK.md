@@ -28,7 +28,7 @@ Sizes are pixels at 100% scaling. Unreadable entries fall back on their own and 
 
 A background is drawn in this order: glass, colour or gradient, picture, grain, and then the border or the cassette's frame. With the cassette look the border and the corner radius do not count. A picture is any kind Windows has a preview for; it is taken at 2048 pixels at most, fills the shape and is cut to it. Text and signs are black or white, whichever has more contrast with what is under that very text, picture included, as it is cut and scaled there. What is behind the dock is not known, so black and white are both reckoned with. Where a picture leaves neither at 4.5 to 1, the text gets a soft shade behind it. Over a plain colour or gradient there is no shade: that is the user's own choice. `wallpaper` is the strongest hue in Windows' own wallpaper, looked for every 5 seconds while a look uses it; Ace Rig's live wallpaper is not seen by it.
 
-A shared layout never holds pins, commands or paths. Pictures may only come from a local drive: a network path would make Windows sign in to someone else's computer.
+A shared layout never holds pins, commands, paths or towns, and whatever of these is in a file is dropped when it is opened. A folder piece opens its path only if it is a folder. A PNG of more than 64 million points is not unpacked. Pictures may only come from a local drive: a network path would make Windows sign in to someone else's computer.
 
 ## How it is drawn
 
@@ -67,8 +67,9 @@ Each strip has one window that is only drawn on and lets the pointer through. Ea
 - `host.rs`, drawing thread: windows, input, frames. It never waits for another program.
 - `host.rs`, worker: lists apps, reads icons, carries out clicks.
 - `host.rs`, tray thread: talks to the tray source, whose answers may take a second.
-- `host.rs`, `dock-facts`: volume, network, stats, what plays and so on, once a second, and only what the pieces in view show. With none in view it waits without a clock. A player that does not answer holds up only this thread.
+- `host.rs`, `dock-facts`: volume, network, stats, what plays and so on, once a second, and only what the pieces in view show. With none in view it waits without a clock. The Recycle Bin is looked at every 10 seconds.
 - `host.rs`, one short thread for each app that is started, as that may wait for a network drive.
+- `lanes.rs`: threads for what may never answer, one of each for all of Ace Rig, so a dock that starts anew leaves none behind. Pictures from drives in this PC, pictures from other drives and the wallpaper, and the question what plays. A press on a player has a thread of its own, one at a time, and gives up after 3 seconds.
 - `running.rs`, the keeper: watches the dock and has the emergency shortcut. It takes no lock that is held for long and asks no window anything. While the dock is off it sleeps.
 
 Pure and tested without a screen: `model`, `layout`, `show`, `room`, `visit`, `apps`, `pieces`, `signs`, `ink`, `keys`, `scene`, `pixels`, `live`, and the arranging in `preview`. Windows itself is in `shell`, `paint`, `host`, `reader` and part of `pc`, `preview` and `weather`.
@@ -102,7 +103,7 @@ From MET Norway, `locationforecast/2.0/compact`, data under CC BY 4.0. The piece
 
 - **Nothing is asked** before the user has added the piece, chosen a town and agreed to a text that says what goes to whom (`Dock::weather`). Nor while no weather piece is in view, or without the internet.
 - **What is sent:** the town's position with two decimals, and `AceRig/<version> https://rig.acemedia.ninja`. Never where the PC is. A shared layout never holds a town, and one that is opened never brings one.
-- **How often:** never before the answer's `Expires`, reckoned by the service's own clock, plus 1 to 10 minutes by chance, and with `If-Modified-Since`. The answer and that time are kept in `weather.json` in the data folder, so a restart does not ask sooner. After 429 it waits 15 minutes, doubling up to 6 hours, or as long as `Retry-After` says. When nothing comes, 5 minutes up to an hour. After 403 this version never asks again and says so.
+- **How often:** never before the answer's `Expires`, reckoned by the service's own clock, plus 1 to 10 minutes by chance, and with `If-Modified-Since`. The answer and that time are kept in `weather.json` in the data folder, so a restart does not ask sooner. A town that is taken away is dropped from it at once, and all of them when the agreement is. After 429 no town is asked for during 15 minutes, doubling up to 6 hours, or as long as `Retry-After` says, in seconds or as a time. When nothing comes, 5 minutes up to an hour. After 403 this version never asks again and says so.
 - **Times** are by the clock of this PC, also for a town far away. "Today" is too.
 - **Towns:** `data/towns.tsv.gz`, 1 MB, 64,789 towns, from GeoNames `cities5000` of 25 December 2026, CC BY 4.0, changed: fewer fields, two decimals, no parts of towns. It is unpacked for a search and let go of after; about 0.5 seconds in an unoptimised build. What is typed stays in Ace Rig. Made by the test `makes_the_town_list` in `towns.rs`, with `GEONAMES_FILE` naming the unpacked download.
 - Asked once for Oslo by hand on 25 December 2026: the answer was read as it should be. All other tests use a made-up forecast.
@@ -111,6 +112,8 @@ From MET Norway, `locationforecast/2.0/compact`, data under CC BY 4.0. The piece
 **Names, jumps, numbers and progress.** The name of an app is under the pointer, beside its icon or off. Icons jump while an app starts and three times when it wants attention, not with animations off. Numbers and progress come from window titles, "(3) Chat" and "45% complete": Windows gives the real ones to Explorer only. A percentage counts once it has moved.
 
 ## Without a mouse
+
+A dock saved before this shortcut existed has none until the user picks one. New docks have the first.
 
 **Ctrl+Alt+Home**, or another or none, brings every part out and gives it the keyboard. Arrows, Home, End and letters move, Tab goes to the next group, Enter opens, the menu key or Shift+F10 shows the menu, Escape or the shortcut goes back. For an app with several windows Enter opens the menu, which lists them. A full-screen app keeps the screen.
 
@@ -122,7 +125,7 @@ From MET Norway, `locationforecast/2.0/compact`, data under CC BY 4.0. The piece
 
 It is tucked away by the code that already hides it, with the same guard process. If the guard cannot start, the taskbar stays.
 
-It is away only while the dock has something to click on a screen that is there. So it comes back when the last group is removed, a screen is unplugged, or the pieces are empty or unknown. A hidden group counts, as a touch brings it.
+It is away only while the dock has an Apps or a Start piece on a screen that is there. So it comes back when the last of them is removed or a screen is unplugged. A hidden group counts, as a touch brings it, and so does an Apps piece with no app to show right now.
 
 ### Ways back
 
