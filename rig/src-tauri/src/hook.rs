@@ -322,7 +322,7 @@ mod os {
         #[cfg(test)]
         return lock(&STAND_IN).as_ref().map(|s| s.0.clone()).ok_or_else(|| "A test never gets the real taskbar.".into());
         #[cfg(not(test))]
-        control::LiveConsent::given().map(Target::Live).ok_or_else(|| "Only ace-rig.exe may work inside Explorer.".into())
+        control::LiveConsent::given().map(Target::Live).ok_or_else(|| "Only the installed Ace Rig may work inside Explorer. This copy was not built for the installer (--features installer).".into())
     }
 
     /// Whether this Windows has a taskbar that the library can work on. Looks only.

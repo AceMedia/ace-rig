@@ -55,11 +55,11 @@ jobs:
         run: |
           if ($env:TAURI_SIGNING_PRIVATE_KEY) {
             Write-Host 'Signing key found: building with updater artifacts.'
-            npx tauri build --config src-tauri/tauri.updater.conf.json
+            npx tauri build --features installer --config src-tauri/tauri.updater.conf.json
           } else {
             Write-Host '::notice::No TAURI_SIGNING_PRIVATE_KEY secret: installer built without an update signature.'
             Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY, Env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD -ErrorAction SilentlyContinue
-            npx tauri build
+            npx tauri build --features installer
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
