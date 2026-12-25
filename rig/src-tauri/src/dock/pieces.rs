@@ -3,8 +3,10 @@
 //! does, an arm of `Target` in `host`. The layout, the drawing and the hiding know nothing of it.
 
 use super::apps::App;
-use super::model::Piece;
+use super::model::{local_path, Piece};
+use super::pc::{need, Chord, Do, Known};
 use super::scene::{Cell, Face, Marks};
+use crate::dock_tray::{Battery, Network, SystemPanel, Volume};
 
 /// What the pieces are made from, as the worker thread last found it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -13,6 +15,8 @@ pub struct Facts {
     pub tray: Vec<Tray>,
     /// The time, and the date.
     pub clock: Vec<String>,
+    /// What the other pieces show.
+    pub known: Known,
 }
 
 /// A tray icon, as far as the dock shows it.
@@ -33,10 +37,271 @@ pub enum Target {
     HiddenTray,
     Clock,
     Start,
+    Control(Control),
+    Stats,
+    /// Back, play or pause, next.
+    Media(i32),
+    Desktop(usize),
+    Chord(Chord),
+    Bin,
+    Folder { path: String, newest: bool },
     None,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Control {
+    Volume,
+    Network,
+    Battery,
+    Brightness,
+    Power,
+    Mode,
+    Wsl,
+}
+
+/// Each by its option, and whether it is there without being asked for.
+const CONTROLS: [(&str, Control, bool); 7] = [
+    ("volume", Control::Volume, true),
+    ("network", Control::Network, true),
+    ("battery", Control::Battery, true),
+    ("brightness", Control::Brightness, true),
+    ("power", Control::Power, true),
+    ("mode", Control::Mode, false),
+    ("wsl", Control::Wsl, false),
+];
+
+/// Signs in Windows' own symbol fonts, which Windows 10 and 11 both have.
+mod sign {
+    pub const SEARCH: char = '\u{e721}';
+    pub const OVERVIEW: char = '\u{e7c4}';
+    pub const DESKTOP: char = '\u{e7f4}';
+    pub const BRIGHT: char = '\u{e706}';
+    pub const GAME: char = '\u{e7fc}';
+    pub const LINUX: char = '\u{e756}';
+    pub const BACK: char = '\u{e892}';
+    pub const PLAY: char = '\u{e768}';
+    pub const PAUSE: char = '\u{e769}';
+    pub const NEXT: char = '\u{e893}';
+    pub const MUSIC: char = '\u{ec4f}';
+}
+
 pub const START_PICTURE: &str = "mark:start";
+const BINS: [&str; 2] = ["bin:empty", "bin:full"];
+
+/// Windows draws the bin as it is at that moment, so there is a picture for each.
+pub fn bin_picture(full: bool) -> &'static str {
+    BINS[full as usize]
+}
+
+pub fn folder_picture(path: &str) -> String {
+    format!("folder:{path}")
+}
+
+/// The folder of a stack, if it is one that may be shown.
+pub fn folder_of(p: &Piece) -> Option<&str> {
+    p.options.get("path").and_then(|v| v.as_str()).filter(|t| p.kind == "folder" && local_path(t))
+}
+
+/// What a piece wants to know, as `pc::need` has it. 0 for what the worker finds anyway.
+pub fn needs(p: &Piece) -> u32 {
+    match p.kind.as_str() {
+        "controls" => CONTROLS.iter().filter(|c| p.flag(c.0, c.2)).fold(0, |all, c| {
+            all | match c.1 {
+                Control::Volume | Control::Network | Control::Battery => need::SYSTEM,
+                Control::Brightness => 0,
+                Control::Power => need::POWER,
+                Control::Mode => need::MODE,
+                Control::Wsl => need::WSL,
+            }
+        }),
+        "stats" => need::STATS,
+        "media" => need::MEDIA,
+        "desktops" => need::DESKTOPS,
+        "bin" => need::BIN,
+        _ => 0,
+    }
+}
+
+fn volume_sign(v: Volume) -> char {
+    match v.percent {
+        _ if v.muted => '\u{e74f}',
+        0 => '\u{e992}',
+        1..=33 => '\u{e993}',
+        34..=66 => '\u{e994}',
+        _ => '\u{e995}',
+    }
+}
+
+fn battery_sign(b: Battery) -> char {
+    let step = (b.percent.min(100) as u32 + 5) / 10;
+    let at = match (b.charging, step) {
+        (false, 10) => 0xe83f,
+        (false, n) => 0xe850 + n,
+        (true, 10) => 0xea93,
+        (true, 9) => 0xe83e,
+        (true, n) => 0xe85a + n,
+    };
+    char::from_u32(at).unwrap_or('\u{e83f}')
+}
+
+fn power_name(id: &str) -> &str {
+    match id {
+        "efficiency" => "Best power efficiency",
+        "balanced" => "Balanced",
+        "performance" => "Best performance",
+        other => other,
+    }
+}
+
+const POWERS: [&str; 3] = ["efficiency", "balanced", "performance"];
+
+/// The sign of a control, whether it is pale, the number beside it, and its name. None for what
+/// this PC does not have.
+fn control(c: Control, k: &Known) -> Option<(char, bool, Option<u8>, String)> {
+    Some(match c {
+        Control::Volume => {
+            let v = k.volume?;
+            let name = if v.muted { "Volume, muted".into() } else { format!("Volume {}%", v.percent) };
+            (volume_sign(v), false, (!v.muted).then_some(v.percent), name)
+        }
+        Control::Network => match k.network? {
+            Network::Internet => ('\u{e774}', false, None, "Connected to the internet".into()),
+            Network::Local => ('\u{e774}', true, None, "Connected, without internet".into()),
+            Network::SignIn => ('\u{e7ba}', false, None, "This network wants you to sign in".into()),
+            Network::None => ('\u{f384}', true, None, "Not connected".into()),
+        },
+        Control::Battery => {
+            let b = k.battery?;
+            let how = if b.charging { ", charging" } else if b.plugged_in { ", plugged in" } else { "" };
+            (battery_sign(b), false, Some(b.percent), format!("Battery {}%{how}", b.percent))
+        }
+        Control::Brightness => (sign::BRIGHT, false, None, "Screen brightness".into()),
+        Control::Power => {
+            let p = k.power.as_deref()?;
+            let sign = match p {
+                "efficiency" => '\u{ec48}',
+                "performance" => '\u{ec4a}',
+                _ => '\u{ec49}',
+            };
+            (sign, false, None, format!("Power mode: {}", power_name(p)))
+        }
+        Control::Mode => {
+            let on = k.modes.iter().find(|m| m.0 == k.mode);
+            (sign::GAME, on.is_none(), None, on.map_or("No gaming mode is on".into(), |m| format!("{} mode is on", m.1)))
+        }
+        Control::Wsl => {
+            let runs = k.wsl?;
+            (sign::LINUX, !runs, None, if runs { "WSL is running" } else { "WSL is stopped" }.into())
+        }
+    })
+}
+
+/// A percentage that keeps its width, so that nothing beside it moves.
+fn percent(n: u32) -> String {
+    let t = n.min(999).to_string();
+    format!("{}{t}%", "\u{2007}".repeat(3 - t.len()))
+}
+
+/// Bytes a second in four places at most.
+fn speed(n: u64) -> String {
+    const KB: f64 = 1024.0;
+    let n = n as f64;
+    if n >= KB * KB * 10.0 {
+        format!("{:.0} MB/s", n / KB / KB)
+    } else if n >= KB * KB {
+        format!("{:.1} MB/s", n / KB / KB)
+    } else {
+        format!("{:.0} KB/s", n / KB)
+    }
+}
+
+pub fn cut(text: &str, most: usize) -> String {
+    let short: String = text.chars().filter(|c| !c.is_control()).take(most).collect();
+    if text.chars().count() > most { format!("{}\u{2026}", short.trim_end()) } else { short }
+}
+
+/// What is pressed on a piece.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Tap {
+    Left,
+    Right,
+    Middle,
+    /// Notches, away from the user is positive.
+    Wheel(i32),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Then {
+    Nothing,
+    Do(Do),
+    /// Lines to choose from. An empty one is a dividing line.
+    Menu(Vec<(String, Option<Do>)>),
+}
+
+/// What a press does, for every target but apps, tray icons, the clock and Start.
+pub fn tap(target: &Target, tap: Tap, k: &Known) -> Then {
+    let line = |text: &str, what: Do| (text.to_string(), Some(what));
+    let picked = |on: bool, text: &str| if on { format!("{text}  \u{2713}") } else { text.to_string() };
+    let panel = |p: SystemPanel| Then::Do(Do::Panel(p));
+    match (target, tap) {
+        (_, Tap::Wheel(0)) => Then::Nothing,
+        (Target::Control(c), t) => match (c, t) {
+            (Control::Volume, Tap::Wheel(n)) => Then::Do(Do::Volume(n)),
+            (Control::Volume, Tap::Middle) => Then::Do(Do::Mute),
+            (Control::Volume, Tap::Right) => panel(SystemPanel::SoundSettings),
+            (Control::Network, Tap::Right) => panel(SystemPanel::NetworkSettings),
+            (Control::Battery, Tap::Right) => panel(SystemPanel::BatterySettings),
+            (Control::Volume | Control::Network | Control::Battery, Tap::Left) => panel(SystemPanel::QuickSettings),
+            (Control::Brightness, Tap::Wheel(n)) => Then::Do(Do::Brighter(n > 0)),
+            (Control::Brightness, Tap::Left | Tap::Right) => Then::Menu(vec![line("Brighter", Do::Brighter(true)), line("Darker", Do::Brighter(false)), (String::new(), None), line("More in Ace Rig", Do::Rig("switches"))]),
+            (Control::Power, Tap::Wheel(n)) => {
+                let now = POWERS.iter().position(|p| Some(*p) == k.power.as_deref()).unwrap_or(1) as i32;
+                let to = (now + n.signum()).clamp(0, 2);
+                if to == now { Then::Nothing } else { Then::Do(Do::Power(POWERS[to as usize].into())) }
+            }
+            (Control::Power, Tap::Left | Tap::Right) => Then::Menu(POWERS.iter().rev().map(|p| line(&picked(k.power.as_deref() == Some(*p), power_name(p)), Do::Power(p.to_string()))).collect()),
+            (Control::Mode, Tap::Left | Tap::Right) => {
+                let mut all: Vec<_> = k.modes.iter().map(|m| line(&picked(m.0 == k.mode, &m.1), Do::Mode(m.0.clone()))).collect();
+                all.push(line(&picked(k.mode.is_empty(), "None"), Do::Mode(String::new())));
+                all.extend([(String::new(), None), line("Change what they do", Do::Rig("gaming"))]);
+                Then::Menu(all)
+            }
+            (Control::Wsl, Tap::Left | Tap::Right) => Then::Do(Do::Rig("distros")),
+            _ => Then::Nothing,
+        },
+        (Target::Stats, Tap::Left) => Then::Do(Do::TaskManager),
+        (Target::Stats, Tap::Right) => Then::Do(Do::Rig("overview")),
+        (Target::Media(to), Tap::Left) if k.media.is_some() => Then::Do(Do::Media(*to)),
+        (Target::Desktop(n), Tap::Left) if *n != k.desktop => Then::Do(Do::Desktop(*n, k.desktop)),
+        (Target::Desktop(_), Tap::Wheel(n)) => {
+            // Rolling towards the user goes on, as in a list.
+            let to = k.desktop as i32 - n.signum();
+            if (0..k.desktops.len() as i32).contains(&to) { Then::Do(Do::Desktop(to as usize, k.desktop)) } else { Then::Nothing }
+        }
+        (Target::Desktop(_), Tap::Right) => {
+            let mut all = vec![line("Show all windows", Do::Chord(Chord::Overview)), line("New desktop", Do::Chord(Chord::NewDesktop))];
+            if k.desktops.len() > 1 {
+                all.push(line("Close the desktop you are on", Do::Chord(Chord::CloseDesktop)));
+            }
+            Then::Menu(all)
+        }
+        (Target::Chord(c), Tap::Left) => Then::Do(Do::Chord(*c)),
+        (Target::Bin, Tap::Left) => Then::Do(Do::Open(BIN.into())),
+        (Target::Bin, Tap::Right) => {
+            let mut all = vec![line("Open", Do::Open(BIN.into()))];
+            if k.bin != Some(false) {
+                all.push(line("Empty Recycle Bin", Do::EmptyBin));
+            }
+            Then::Menu(all)
+        }
+        (Target::Folder { path, newest }, Tap::Left) => Then::Do(Do::Folder { path: path.clone(), newest: *newest }),
+        (Target::Folder { path, .. }, Tap::Right | Tap::Middle) => Then::Do(Do::Open(path.clone())),
+        _ => Then::Nothing,
+    }
+}
+
+/// The Recycle Bin, as Windows' shell knows it.
+pub const BIN: &str = "shell:RecycleBinFolder";
 
 pub fn app_picture(id: &str) -> String {
     format!("app:{}", id.to_lowercase())
@@ -44,6 +309,35 @@ pub fn app_picture(id: &str) -> String {
 
 pub fn tray_picture(id: &str) -> String {
     format!("tray:{id}")
+}
+
+/// The name of an app: beside its icon under the pointer, always beside it, or not at all.
+pub const LABELS: [&str; 3] = ["hover", "beside", "none"];
+
+/// What a screen reader says of a cell: its name and what its marks show.
+pub fn spoken(c: &Cell, target: &Target) -> String {
+    let mut all = vec![c.name.clone()];
+    if let Target::App(_) = target {
+        match c.marks.open {
+            0 => {}
+            1 => all.push("1 window".into()),
+            n => all.push(format!("{n} windows")),
+        }
+        if c.marks.active {
+            all.push("in front".into());
+        }
+        if c.marks.attention {
+            all.push("wants attention".into());
+        }
+        if c.marks.badge > 0 {
+            all.push(format!("{} new", c.marks.badge));
+        }
+        all.extend(c.marks.progress.map(|p| format!("{p}% done")));
+    }
+    if matches!(target, Target::Desktop(_)) && c.marks.active {
+        all.push("in view".into());
+    }
+    all.join(", ")
 }
 
 /// The cells of one piece. None for a kind this version does not draw.
@@ -59,9 +353,19 @@ pub fn put(p: &Piece, f: &Facts, side: bool) -> Vec<(Cell, Target)> {
             f.apps
                 .iter()
                 .filter(|a| (pinned && a.pinned) || (running && !a.windows.is_empty()))
-                .map(|a| {
-                    let marks = Marks { open: if p.flag("dots", true) { a.windows.len() } else { 0 }, active: a.active, attention: a.attention, faint: false };
-                    (Cell { marks, ..cell(&a.id, Face::Picture(app_picture(&a.id)), &a.name) }, Target::App(a.id.clone()))
+                .flat_map(|a| {
+                    let marks = Marks {
+                        open: if p.flag("dots", true) { a.windows.len() } else { 0 },
+                        active: a.active,
+                        attention: a.attention,
+                        faint: false,
+                        badge: if p.flag("badges", true) { a.badge } else { 0 },
+                        progress: a.progress.filter(|_| p.flag("progress", true)),
+                    };
+                    let icon = Cell { marks, ..cell(&a.id, Face::Picture(app_picture(&a.id)), &a.name) };
+                    // Down a side there is no room beside an icon.
+                    let text = (!side && p.word("labels", &LABELS) == "beside").then(|| cell(&format!("{}/text", a.id), Face::Text(vec![cut(&a.name, 20)]), ""));
+                    [Some(icon), text].into_iter().flatten().map(move |c| (c, Target::App(a.id.clone())))
                 })
                 .collect()
         }
@@ -85,6 +389,90 @@ pub fn put(p: &Piece, f: &Facts, side: bool) -> Vec<(Cell, Target)> {
             vec![(cell("clock", Face::Text(lines), &name), Target::Clock)]
         }
         "launcher" => vec![(cell("start", Face::Picture(START_PICTURE.into()), "Start"), Target::Start)],
+        "search" => vec![(cell("search", Face::Sign(sign::SEARCH), "Search"), Target::Chord(Chord::Search))],
+        "overview" => vec![(cell("overview", Face::Sign(sign::OVERVIEW), "All windows and desktops"), Target::Chord(Chord::Overview))],
+        "peek" => vec![(cell("peek", Face::Sign(sign::DESKTOP), "Show the desktop"), Target::Chord(Chord::ShowDesktop))],
+        "controls" => CONTROLS
+            .iter()
+            .filter(|c| p.flag(c.0, c.2))
+            .filter_map(|c| Some((c, control(c.1, &f.known)?)))
+            .flat_map(|((key, which, _), (sign, faint, number, name))| {
+                let icon = Cell { marks: Marks { faint, ..Marks::default() }, ..cell(key, Face::Sign(sign), &name) };
+                let text = number.filter(|_| p.flag("numbers", false)).map(|n| cell(&format!("{key}/text"), Face::Text(vec![percent(n as u32)]), ""));
+                [Some(icon), text].into_iter().flatten().map(move |c| (c, Target::Control(*which)))
+            })
+            .collect(),
+        "stats" => {
+            let s = f.known.stats;
+            let part = |n: Option<u32>| n.map_or("\u{2007}\u{2007}\u{2013}".to_string(), percent);
+            // Two lines of the network are as long as they are, so they come last.
+            let all = [
+                ("cpu", true, "CPU", part(s.map(|s| s.cpu)), "Processor"),
+                ("memory", true, "RAM", part(s.map(|s| s.memory)), "Memory"),
+                ("gpu", false, "GPU", part(s.and_then(|s| s.gpu)), "Graphics card"),
+                ("disk", false, "Disk", part(s.map(|s| s.disk)), "Windows' drive, in use"),
+            ];
+            let mut cells: Vec<_> = all
+                .into_iter()
+                .filter(|a| p.flag(a.0, a.1))
+                .map(|(key, _, short, now, long)| {
+                    let name = format!("{long} {}", now.trim_start_matches('\u{2007}'));
+                    let lines = if side || p.flag("stacked", false) { vec![short.to_string(), now] } else { vec![format!("{short} {now}")] };
+                    (cell(key, Face::Text(lines), &name), Target::Stats)
+                })
+                .collect();
+            if p.flag("net", false) {
+                let (down, up) = s.map_or((0, 0), |s| (s.down, s.up));
+                let lines = vec![format!("\u{2193} {}", speed(down)), format!("\u{2191} {}", speed(up))];
+                cells.push((cell("net", Face::Text(lines), "Network, down and up"), Target::Stats));
+            }
+            cells
+        }
+        "media" => {
+            let button = |key: &str, sign: char, name: &str, to: i32, on: bool| (Cell { marks: Marks { faint: !on, ..Marks::default() }, ..cell(key, Face::Sign(sign), name) }, Target::Media(to));
+            // A sign stays while nothing plays: an empty group would never come out again.
+            let Some(m) = &f.known.media else { return vec![button("play", sign::MUSIC, "Nothing is playing", 0, false)] };
+            let what = if m.artist.is_empty() { m.title.clone() } else { format!("{} \u{2013} {}", m.title, m.artist) };
+            let play = button("play", if m.playing { sign::PAUSE } else { sign::PLAY }, &format!("{}: {what}", if m.playing { "Pause" } else { "Play" }), 0, true);
+            let more = p.flag("buttons", true);
+            // Down a side its name is shown at the button only.
+            let title = (!side && p.flag("title", true)).then(|| (cell("title", Face::Text(vec![cut(&what, 32)]), &what), Target::Media(0)));
+            let back = more.then(|| button("back", sign::BACK, "Back", -1, m.back));
+            let next = more.then(|| button("next", sign::NEXT, "Next", 1, m.next));
+            [back, Some(play), next, title].into_iter().flatten().collect()
+        }
+        "desktops" => {
+            let k = &f.known;
+            if k.desktops.is_empty() {
+                return vec![(cell("overview", Face::Sign(sign::OVERVIEW), "All windows and desktops"), Target::Chord(Chord::Overview))];
+            }
+            k.desktops
+                .iter()
+                .enumerate()
+                .map(|(n, own)| {
+                    let here = n == k.desktop;
+                    let name = if own.is_empty() { format!("Desktop {}", n + 1) } else { own.clone() };
+                    let shown = if p.flag("names", false) && !side { cut(&name, 16) } else { (n + 1).to_string() };
+                    let marks = Marks { open: here as usize, active: here, faint: !here, ..Marks::default() };
+                    (Cell { marks, ..cell(&n.to_string(), Face::Text(vec![shown]), &name) }, Target::Desktop(n))
+                })
+                .collect()
+        }
+        "bin" => {
+            let full = f.known.bin.unwrap_or(false);
+            vec![(cell("bin", Face::Picture(bin_picture(full).into()), if full { "Recycle Bin" } else { "Recycle Bin, empty" }), Target::Bin)]
+        }
+        "folder" => folder_of(p)
+            .map(|path| {
+                let name = path.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next().unwrap_or(path);
+                (cell("folder", Face::Picture(folder_picture(path)), name), Target::Folder { path: path.into(), newest: p.word("sort", &["newest", "name"]) == "newest" })
+            })
+            .into_iter()
+            .collect(),
+        "text" => {
+            let text = cut(p.options.get("text").and_then(|t| t.as_str()).unwrap_or("Text"), 40);
+            if text.trim().is_empty() { Vec::new() } else { vec![(cell("text", Face::Text(vec![text.clone()]), &text), Target::None)] }
+        }
         "spacer" => vec![(cell("space", Face::Space(p.number("size", 12, 1, 400)), ""), Target::None)],
         "divider" => vec![(cell("line", Face::Divider, ""), Target::None)],
         _ => Vec::new(),
@@ -138,7 +526,7 @@ mod tests {
     fn facts() -> Facts {
         let app = |id: &str, pinned: bool, windows: &[isize]| App { id: id.into(), name: id.into(), pinned, windows: windows.into(), ..App::default() };
         let tray = |id: &str, hidden| Tray { id: id.into(), name: id.into(), hidden };
-        Facts { apps: vec![app("Mail", true, &[]), app("web", true, &[1, 2]), app("chat", false, &[3])], tray: vec![tray("a", false), tray("b", true)], clock: vec!["12:30".into(), "2/1/2026".into()] }
+        Facts { apps: vec![app("Mail", true, &[]), app("web", true, &[1, 2]), app("chat", false, &[3])], tray: vec![tray("a", false), tray("b", true)], clock: vec!["12:30".into(), "2/1/2026".into()], ..Facts::default() }
     }
 
     fn keys(all: &[(Cell, Target)]) -> Vec<&str> {
@@ -181,7 +569,107 @@ mod tests {
         let f = facts();
         let of = |kinds: &[&str]| group(&kinds.iter().map(|k| Piece::of(k)).collect::<Vec<_>>(), &f, false).iter().map(|c| c.0.key.clone()).collect::<Vec<_>>();
         assert_eq!(of(&["divider", "launcher", "divider", "folder", "divider", "clock", "divider"]), ["start", "line", "clock"]);
-        assert!(of(&["divider", "bin"]).is_empty());
+        assert!(of(&["divider", "weather"]).is_empty());
+    }
+
+    fn known() -> Known {
+        Known {
+            volume: Some(Volume { percent: 40, muted: false }),
+            network: Some(Network::Internet),
+            power: Some("balanced".into()),
+            modes: vec![("gaming".into(), "Gaming".into()), ("quiet".into(), "Quiet".into())],
+            wsl: Some(false),
+            desktops: vec![String::new(), "Work".into(), String::new()],
+            desktop: 1,
+            ..Known::default()
+        }
+    }
+
+    #[test]
+    fn controls_show_what_there_is_and_leave_out_the_rest() {
+        let f = Facts { known: known(), ..Facts::default() };
+        let all = |options| put(&piece("controls", options), &f, false);
+        // No battery in this PC, and the last two only when asked for.
+        assert_eq!(keys(&all(json!({}))), ["volume", "network", "brightness", "power"]);
+        assert_eq!(keys(&all(json!({ "network": false, "mode": true, "wsl": true, "numbers": true }))), ["volume", "volume/text", "brightness", "power", "mode", "wsl"]);
+        assert!(all(json!({ "wsl": true })).last().unwrap().0.marks.faint);
+        assert_eq!(all(json!({}))[0].0.name, "Volume 40%");
+        let battery = |percent, charging| battery_sign(Battery { percent, charging, plugged_in: charging }) as u32;
+        assert_eq!([battery(0, false), battery(96, false), battery(100, true), battery(50, true)], [0xe850, 0xe83f, 0xea93, 0xe85f]);
+    }
+
+    #[test]
+    fn a_piece_asks_only_for_what_it_shows() {
+        let of = |kind: &str, options| needs(&piece(kind, options));
+        assert_eq!(of("controls", json!({})), need::SYSTEM | need::POWER);
+        assert_eq!(of("controls", json!({ "volume": false, "network": false, "battery": false, "power": false, "mode": true })), need::MODE);
+        for kind in ["apps", "clock", "tray", "launcher", "spacer", "divider", "search", "overview", "peek", "folder", "text"] {
+            assert_eq!(of(kind, json!({})), 0, "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_piece_that_knows_nothing_yet_is_there_all_the_same() {
+        // Or a hidden group with only that would never come out, and nobody would look.
+        for kind in ["stats", "media", "desktops", "bin", "search", "overview", "peek"] {
+            for side in [false, true] {
+                let all = put(&Piece::of(kind), &Facts::default(), side);
+                assert!(all.iter().any(|c| c.1 != Target::None), "{kind}");
+            }
+        }
+    }
+
+    #[test]
+    fn stats_do_not_move_when_a_number_gets_longer() {
+        let with = |cpu, side| match &put(&piece("stats", json!({ "memory": false })), &Facts { known: Known { stats: Some(crate::dock::pc::Stats { cpu, ..Default::default() }), ..Known::default() }, ..Facts::default() }, side)[0].0.face {
+            Face::Text(l) => l.clone(),
+            _ => panic!(),
+        };
+        assert_eq!(with(7, false)[0].chars().count(), with(100, false)[0].chars().count());
+        assert_eq!(with(100, true), ["CPU", "100%"]);
+        assert_eq!([speed(0), speed(1536), speed(5 << 20), speed(50 << 20)], ["0 KB/s", "2 KB/s", "5.0 MB/s", "50 MB/s"]);
+    }
+
+    #[test]
+    fn labels_and_signs_of_apps() {
+        let mut f = facts();
+        (f.apps[1].badge, f.apps[1].progress) = (3, Some(40));
+        assert_eq!(keys(&put(&piece("apps", json!({ "labels": "beside" })), &f, false)), ["Mail", "Mail/text", "web", "web/text", "chat", "chat/text"]);
+        assert_eq!(keys(&put(&piece("apps", json!({ "labels": "beside" })), &f, true)), ["Mail", "web", "chat"]);
+        let web = |options| put(&piece("apps", options), &f, false)[1].0.marks;
+        assert_eq!((web(json!({})).badge, web(json!({})).progress), (3, Some(40)));
+        assert_eq!((web(json!({ "badges": false, "progress": false })).badge, web(json!({ "progress": false })).progress), (0, None));
+        let (c, t) = &put(&Piece::of("apps"), &f, false)[1];
+        assert_eq!(spoken(c, t), "web, 2 windows, 3 new, 40% done");
+    }
+
+    #[test]
+    fn presses_do_what_one_expects() {
+        let k = known();
+        let c = |c, t| tap(&Target::Control(c), t, &k);
+        assert_eq!(c(Control::Volume, Tap::Wheel(-2)), Then::Do(Do::Volume(-2)));
+        assert_eq!(c(Control::Volume, Tap::Middle), Then::Do(Do::Mute));
+        assert_eq!(c(Control::Power, Tap::Wheel(1)), Then::Do(Do::Power("performance".into())));
+        let Then::Menu(modes) = c(Control::Mode, Tap::Left) else { panic!() };
+        assert_eq!(modes[0], ("Gaming".into(), Some(Do::Mode("gaming".into()))));
+        assert!(modes[2].0.starts_with("None  "), "the one that is on is marked");
+        // Pausing WSL is not offered, here as elsewhere.
+        assert_eq!(c(Control::Wsl, Tap::Left), Then::Do(Do::Rig("distros")));
+        assert_eq!(tap(&Target::Desktop(1), Tap::Left, &k), Then::Nothing, "already there");
+        assert_eq!(tap(&Target::Desktop(0), Tap::Left, &k), Then::Do(Do::Desktop(0, 1)));
+        assert_eq!(tap(&Target::Desktop(0), Tap::Wheel(-1), &k), Then::Do(Do::Desktop(2, 1)));
+        assert_eq!(tap(&Target::Desktop(0), Tap::Wheel(-1), &Known { desktop: 2, ..k.clone() }), Then::Nothing);
+        assert_eq!(tap(&Target::Media(0), Tap::Left, &k), Then::Nothing, "nothing plays");
+        // The bin is only emptied from the menu, and Windows asks.
+        assert_eq!(tap(&Target::Bin, Tap::Left, &k), Then::Do(Do::Open(BIN.into())));
+        assert_eq!(c(Control::Volume, Tap::Wheel(0)), Then::Nothing);
+    }
+
+    #[test]
+    fn a_folder_has_to_be_on_a_drive() {
+        let at = |path: &str| put(&piece("folder", json!({ "path": path })), &Facts::default(), false);
+        assert_eq!(at(r"C:\Users\A\Downloads\")[0].0.name, "Downloads");
+        assert!(at(r"\\server\share").is_empty() && at("shell:x").is_empty() && at("").is_empty());
     }
 
     #[test]

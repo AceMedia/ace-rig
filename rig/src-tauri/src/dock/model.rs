@@ -3,6 +3,7 @@
 //! All of it is data. It may come from the page, the settings file or a layout someone sent, so
 //! `Dock::clean` brings every value into range, and one bad entry never loses the rest.
 
+use super::keys::REVEALS;
 use crate::colour::{Colour, Fill};
 use crate::taskbar::Edge;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -55,6 +56,8 @@ pub struct Dock {
     pub kept: bool,
     /// The shortcut that always turns it off, one of `ESCAPES`.
     pub escape: String,
+    /// The one that brings all of it out for the keyboard, one of `keys::REVEALS`. "" is none.
+    pub reveal: String,
 }
 
 /// Every one with Ctrl, Alt and Shift, and the key's number in Windows. Few programs use these.
@@ -66,7 +69,7 @@ pub fn escape_key(name: &str) -> u32 {
 
 impl Default for Dock {
     fn default() -> Self {
-        Dock { on: false, version: VERSION, layout: "split".into(), strips: preset("split").unwrap_or_default(), pins: Vec::new(), taskbar_with_start: false, kept: false, escape: ESCAPES[0].0.into() }
+        Dock { on: false, version: VERSION, layout: "split".into(), strips: preset("split").unwrap_or_default(), pins: Vec::new(), taskbar_with_start: false, kept: false, escape: ESCAPES[0].0.into(), reveal: REVEALS[1].0.into() }
     }
 }
 
@@ -194,17 +197,17 @@ pub const KINDS: [(&str, &str, bool); 17] = [
     ("divider", "Divider", true),
     ("launcher", "Start", true),
     ("tray", "Tray icons", true),
-    ("search", "Search", false),
-    ("overview", "Overview", false),
-    ("controls", "System controls", false),
-    ("stats", "Live stats", false),
-    ("media", "Now playing", false),
+    ("search", "Search", true),
+    ("overview", "Overview", true),
+    ("controls", "System controls", true),
+    ("stats", "Live stats", true),
+    ("media", "Now playing", true),
     ("weather", "Weather", false),
-    ("folder", "Folder stack", false),
-    ("bin", "Recycle Bin", false),
-    ("desktops", "Virtual desktops", false),
-    ("peek", "Show desktop", false),
-    ("text", "Text", false),
+    ("folder", "Folder stack", true),
+    ("bin", "Recycle Bin", true),
+    ("desktops", "Virtual desktops", true),
+    ("peek", "Show desktop", true),
+    ("text", "Text", true),
 ];
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -334,7 +337,7 @@ impl Default for Skin {
 }
 /// A full path on a drive. A network path in a layout from somebody else would make Windows sign
 /// in to their computer just to look at the picture.
-fn local_path(text: &str) -> bool {
+pub fn local_path(text: &str) -> bool {
     let b = text.as_bytes();
     b.len() > 3 && b.len() <= LONGEST && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/') && !text.chars().any(char::is_control)
 }
@@ -482,6 +485,9 @@ impl Dock {
         if self.layout != "own" && preset(&self.layout).is_none() {
             self.layout = "own".into();
         }
+        if !REVEALS.iter().any(|e| e.0 == self.reveal) {
+            self.reveal = REVEALS[1].0.into();
+        }
         if !ESCAPES.iter().any(|e| e.0 == self.escape) {
             self.escape = ESCAPES[0].0.into();
         }
@@ -589,7 +595,7 @@ pub fn preset(id: &str) -> Option<Vec<Strip>> {
         }],
         "kde" => vec![Strip {
             skin: Skin::plain("#1a1b1eeb"),
-            ..bar("panel", "Panel", Edge::Bottom, 44, vec![group("panel-apps", "Apps", Place::Start, vec![Piece::of("launcher"), Piece::of("desktops"), Piece::of("apps").with("labels", true)]), group("panel-end", "Tray and clock", Place::End, all(&["tray", "controls", "clock", "peek"]))])
+            ..bar("panel", "Panel", Edge::Bottom, 44, vec![group("panel-apps", "Apps", Place::Start, vec![Piece::of("launcher"), Piece::of("desktops"), Piece::of("apps").with("labels", "beside")]), group("panel-end", "Tray and clock", Place::End, all(&["tray", "controls", "clock", "peek"]))])
         }],
         "gnome" => vec![
             Strip {
@@ -715,6 +721,9 @@ mod tests {
 
     #[test]
     fn there_is_always_a_shortcut_to_turn_it_off() {
+        // None is a choice, and nothing at all is not.
+        let reveal = |v: Value| lenient(v).unwrap().reveal;
+        assert_eq!([reveal(serde_json::json!({ "reveal": "" })), reveal(serde_json::json!({})), reveal(serde_json::json!({ "reveal": "Ctrl+C" }))], ["", "Ctrl+Alt+Home", "Ctrl+Alt+Home"]);
         let read = |v: Value| lenient(v).unwrap().escape;
         assert_eq!(read(serde_json::json!({ "escape": "Ctrl+Alt+Shift+K" })), "Ctrl+Alt+Shift+K");
         assert_eq!((read(serde_json::json!({ "escape": "D" })), read(serde_json::json!({}))), (ESCAPES[0].0.into(), ESCAPES[0].0.into()));

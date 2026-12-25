@@ -307,15 +307,29 @@ pub fn picture(id: &str, path: &str, own: &str, side: u32) -> Option<Pixels> {
 /// Asks for a picture file with Windows' own dialog, over the window `owner`. None if the user
 /// chose nothing. For a thread of its own.
 pub fn choose_picture(owner: isize) -> Result<Option<String>, String> {
+    choose(owner, false)
+}
+
+/// The same for a folder.
+pub fn choose_folder(owner: isize) -> Result<Option<String>, String> {
+    choose(owner, true)
+}
+
+fn choose(owner: isize, folder: bool) -> Result<Option<String>, String> {
     use windows::core::w;
     use windows::Win32::Foundation::ERROR_CANCELLED;
     use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
-    use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, FOS_DONTADDTORECENT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, SIGDN_FILESYSPATH};
+    use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, FOS_DONTADDTORECENT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, SIGDN_FILESYSPATH};
     let ask = || unsafe {
         let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
-        dialog.SetOptions(dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_DONTADDTORECENT)?;
-        dialog.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("Pictures"), pszSpec: w!("*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp;*.ico") }])?;
+        let options = dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_DONTADDTORECENT;
+        if folder {
+            dialog.SetOptions(options | FOS_PICKFOLDERS)?;
+        } else {
+            dialog.SetOptions(options)?;
+            dialog.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("Pictures"), pszSpec: w!("*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp;*.ico") }])?;
+        }
         dialog.Show(Some(ComWindow(owner as *mut _)))?;
         let text = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
         let path = text.to_string();
@@ -382,6 +396,70 @@ pub fn start(pin: &Pin) -> Result<(), String> {
         return Ok(());
     }
     Err(format!("{name} did not start."))
+}
+
+/// File names as one argument each. Windows takes a backslash before a quote as a part of the
+/// name, which the root of a drive ends with.
+fn quoted(files: &[String]) -> String {
+    let one = |f: &String| {
+        let more = f.len() - f.trim_end_matches('\\').len();
+        format!("\"{f}{}\"", "\\".repeat(more))
+    };
+    files.iter().map(one).collect::<Vec<_>>().join(" ")
+}
+
+/// Opens files with an app, as when they are dropped on it. May wait.
+pub fn open_with(pin: &Pin, files: &[String]) -> Result<(), String> {
+    let name = if pin.name.is_empty() { "The app" } else { &pin.name };
+    // An app from the Store takes files only by its id, and has no program one may start.
+    if is_app_id(&pin.id) && pin.id.contains('!') {
+        return activate_for(&pin.id, files).map_err(|e| format!("{name} did not take that: {}", e.message()));
+    }
+    if pin.path.is_empty() {
+        return Err(format!("Ace Rig does not know the program of {name}, so nothing can be dropped on it."));
+    }
+    let args = format!("{} {}", pin.args.trim(), quoted(files)).trim_start().to_string();
+    if elevated() {
+        return open_through_explorer(&pin.path, &args).map_err(|e| format!("{name} was not started: {e}"));
+    }
+    if open(&pin.path, &args) { Ok(()) } else { Err(format!("{name} did not start.")) }
+}
+
+fn activate_for(id: &str, files: &[String]) -> windows::core::Result<()> {
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_LOCAL_SERVER};
+    use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+    use windows::Win32::UI::Shell::{ApplicationActivationManager, IApplicationActivationManager, ILCreateFromPathW, ILFree, SHCreateShellItemArrayFromIDLists};
+    unsafe {
+        let starts: IApplicationActivationManager = CoCreateInstance(&ApplicationActivationManager, None, CLSCTX_LOCAL_SERVER)?;
+        let all: Vec<*const ITEMIDLIST> = files.iter().map(|f| ILCreateFromPathW(&HSTRING::from(f.as_str())).cast_const()).filter(|p| !p.is_null()).collect();
+        let done = SHCreateShellItemArrayFromIDLists(&all).and_then(|items| starts.ActivateForFile(&HSTRING::from(id), &items, windows::core::w!("open")));
+        all.into_iter().for_each(|p| ILFree(Some(p)));
+        done.map(|_| ())
+    }
+}
+
+/// What was dropped on a window, and where on the screen. Lets go of the message's own copy.
+pub fn dropped(drop: usize, w: HWND) -> (Vec<String>, (i32, i32)) {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::Shell::{DragFinish, DragQueryFileW, DragQueryPoint};
+    const MOST: u32 = 100;
+    let drop = drop as *mut core::ffi::c_void;
+    unsafe {
+        let count = DragQueryFileW(drop, u32::MAX, std::ptr::null_mut(), 0).min(MOST);
+        let files = (0..count)
+            .map(|n| {
+                let mut b = vec![0u16; DragQueryFileW(drop, n, std::ptr::null_mut(), 0) as usize + 1];
+                let len = DragQueryFileW(drop, n, b.as_mut_ptr(), b.len() as u32) as usize;
+                String::from_utf16_lossy(&b[..len])
+            })
+            .filter(|f| !f.is_empty())
+            .collect();
+        let mut p = POINT { x: 0, y: 0 };
+        DragQueryPoint(drop, &mut p);
+        windows_sys::Win32::Graphics::Gdi::ClientToScreen(w, &mut p);
+        DragFinish(drop);
+        (files, (p.x, p.y))
+    }
 }
 
 /// Whether Ace Rig runs with more rights than the user's other programs. Not so where Windows
@@ -469,6 +547,29 @@ pub fn open_start() -> Result<(), String> {
     } else {
         Err("Windows did not let Ace Rig open Start.".into())
     }
+}
+
+/// One of Windows' published shortcuts: the Windows key, perhaps with Ctrl, and another.
+pub fn chord(ctrl: bool, key: u16) -> Result<(), String> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, VK_CONTROL, VK_LEFT, VK_LWIN, VK_MENU, VK_RIGHT, VK_RWIN, VK_SHIFT};
+    // Held with another key it would be a different shortcut.
+    if [VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN].iter().any(|k| (unsafe { GetAsyncKeyState(*k as i32) }) < 0) {
+        return Err("Let go of the keyboard first.".into());
+    }
+    let held: Vec<u16> = std::iter::once(VK_LWIN).chain(ctrl.then_some(VK_CONTROL)).chain([key]).collect();
+    let one = |k: u16, up: bool| {
+        let more = if [VK_LWIN, VK_LEFT, VK_RIGHT].contains(&k) { KEYEVENTF_EXTENDEDKEY } else { 0 };
+        INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: k, wScan: 0, dwFlags: more | if up { KEYEVENTF_KEYUP } else { 0 }, time: 0, dwExtraInfo: 0 } } }
+    };
+    let send = |keys: &[INPUT]| unsafe { SendInput(keys.len() as u32, keys.as_ptr(), std::mem::size_of::<INPUT>() as i32) } as usize;
+    let up: Vec<INPUT> = held.iter().rev().map(|k| one(*k, true)).collect();
+    let all: Vec<INPUT> = held.iter().map(|k| one(*k, false)).chain(held.iter().rev().map(|k| one(*k, true))).collect();
+    if send(&all) == all.len() {
+        return Ok(());
+    }
+    // None of them may stay down.
+    send(&up);
+    Err("Windows did not take the shortcut.".into())
 }
 
 /// Presses a key and lets go of it. `send` takes what to do in order, true for letting go, and says
@@ -584,6 +685,12 @@ mod tests {
         assert_eq!(run(&[2]), (true, vec![vec![false, true]]));
         assert_eq!(run(&[0]), (false, vec![vec![false, true]]));
         assert_eq!(run(&[1, 0, 1]), (true, vec![vec![false, true], vec![true], vec![true]]));
+    }
+
+    #[test]
+    fn dropped_files_are_one_argument_each() {
+        let all = [r"C:\My files\a b.txt", r"D:\"].map(String::from);
+        assert_eq!(quoted(&all), r#""C:\My files\a b.txt" "D:\\""#);
     }
 
     #[test]
