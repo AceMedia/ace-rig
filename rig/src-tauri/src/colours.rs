@@ -1,0 +1,664 @@
+//! The Colours page: colours kept for the picker, Ace Rig's own accent, and the few colours of
+//! Windows that one user can set.
+//!
+//! Before a colour of Windows is changed for the first time, what was there is written down,
+//! including "nothing", and undo puts exactly that back. If someone else changed it in the
+//! meantime, theirs is what counts as "before" from then on.
+
+use crate::colour::{contrast, Colour, Fill};
+use crate::controls::{Choice, Control, Kind};
+use crate::reg::{Data, Reg, Root};
+use crate::windows_tools::{read_saved, write_saved};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+// ---------- colours kept for the picker ----------
+
+const MOST_SAVED: usize = 48;
+const MOST_RECENT: usize = 12;
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Kept {
+    #[serde(deserialize_with = "those_that_are")]
+    saved: Vec<Fill>,
+    #[serde(deserialize_with = "those_that_are")]
+    recent: Vec<Fill>,
+}
+
+/// One entry that makes no sense does not take the others along.
+fn those_that_are<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Fill>, D::Error> {
+    let list = Value::deserialize(d)?;
+    Ok(list.as_array().map(|l| l.iter().filter_map(Fill::read).collect()).unwrap_or_default())
+}
+
+impl Kept {
+    fn save(&mut self, list: &[Value]) -> Result<(), String> {
+        if list.len() > MOST_SAVED {
+            return Err(format!("There is room for {MOST_SAVED} saved colours. Remove one first."));
+        }
+        let mut new: Vec<Fill> = Vec::new();
+        for v in list {
+            let f = Fill::read(v).ok_or("That is not a colour.")?;
+            if !new.contains(&f) {
+                new.push(f);
+            }
+        }
+        self.saved = new;
+        Ok(())
+    }
+
+    fn used(&mut self, v: &Value) -> Result<(), String> {
+        let f = Fill::read(v).ok_or("That is not a colour.")?;
+        self.recent.retain(|r| *r != f);
+        self.recent.insert(0, f);
+        self.recent.truncate(MOST_RECENT);
+        Ok(())
+    }
+}
+
+// ---------- the colours of Windows ----------
+
+const ACCENT: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent";
+const DWM: &str = r"Software\Microsoft\Windows\DWM";
+const DESKTOP: &str = r"Control Panel\Desktop";
+const COLOURS: &str = r"Control Panel\Colors";
+const AUTO: (&str, &str) = (DESKTOP, "AutoColorization");
+
+const ODD: &str = "Windows keeps this colour in a way Ace Rig does not know, so it was left alone.";
+
+/// The parts that are not in the registry.
+pub trait Live {
+    /// The plain colour behind the wallpaper.
+    fn desktop(&self) -> Option<[u8; 3]>;
+    fn set_desktop(&self, c: [u8; 3]) -> Result<(), String>;
+    /// One of the colours older programs draw with, by Windows' number for it.
+    fn system(&self, which: i32) -> [u8; 3];
+    fn set_system(&self, colours: &[(i32, [u8; 3])]) -> Result<(), String>;
+    /// Tells running programs that the colours changed.
+    fn announce(&self);
+}
+
+const HIGHLIGHT: i32 = 13;
+const HIGHLIGHT_TEXT: i32 = 14;
+const HOT: i32 = 26;
+
+/// One place a colour is kept, and what was or is in it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+enum Place {
+    Value { key: String, name: String, data: Option<Data> },
+    Desktop([u8; 3]),
+    System(i32, [u8; 3]),
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+struct Change {
+    was: Vec<Place>,
+    ours: Vec<Place>,
+}
+
+type Memory = BTreeMap<String, Change>;
+
+/// (id, label, help)
+const FIELDS: [(&str, &str, &str); 4] = [
+    ("accent", "Accent colour", "On keys, switches and links in Windows and many apps. Also on Start, the taskbar and title bars if you turned that on in Windows Settings. Apps that are open may need restarting."),
+    ("desktop", "Behind the wallpaper", "The plain colour of the desktop. Seen where a picture leaves room, or with no picture at all."),
+    ("selection", "Selected text and items", "In older programs, such as those with classic menus and lists. The text on it turns black or white so that it can be read."),
+    ("selection_box", "Selection box and links", "The box you draw around files on the desktop, after you sign in again. Links in some older programs too."),
+];
+
+/// What the page says cannot be done, so that nobody has to look for it.
+const CANNOT: [&str; 5] = [
+    "The taskbar and Start on their own: Windows gives them the accent colour or its own light or dark.",
+    "The backgrounds of Windows' light and dark themes. Contrast themes in Windows Settings can change them, along with everything else.",
+    "The sign-in screen. It takes its colour from the accent.",
+    "The colours inside apps, unless the app follows the accent colour.",
+    "Any colour for other people who use this PC. Ace Rig only changes yours.",
+];
+
+fn bgr(c: [u8; 3]) -> u32 {
+    0xff00_0000 | (c[2] as u32) << 16 | (c[1] as u32) << 8 | c[0] as u32
+}
+
+fn from_bgr(v: u32) -> [u8; 3] {
+    [v as u8, (v >> 8) as u8, (v >> 16) as u8]
+}
+
+/// Windows' eight shades of an accent: three lighter, itself, three darker, and one more of
+/// its own that is kept as it was.
+fn palette(c: [u8; 3], last: [u8; 4]) -> Vec<u8> {
+    let mix = |to: u8, part: f32| c.map(|v| (v as f32 + (to as f32 - v as f32) * part).round() as u8);
+    let shades = [mix(255, 0.65), mix(255, 0.46), mix(255, 0.26), c, mix(0, 0.26), mix(0, 0.45), mix(0, 0.68)];
+    shades.iter().flat_map(|s| [s[0], s[1], s[2], 0]).chain(last).collect()
+}
+
+fn text(c: [u8; 3]) -> Data {
+    Data::Text(format!("{} {} {}", c[0], c[1], c[2]))
+}
+
+fn ink_on(c: [u8; 3]) -> [u8; 3] {
+    if contrast([255; 3], c) >= 4.5 { [255; 3] } else { [0; 3] }
+}
+
+struct Colours<'a> {
+    reg: &'a dyn Reg,
+    live: &'a dyn Live,
+    file: PathBuf,
+}
+
+impl Colours<'_> {
+    fn memory(&self) -> Result<Memory, String> {
+        read_saved(&self.file)
+    }
+
+    /// What is in the same places now.
+    fn now(&self, places: &[Place]) -> Vec<Place> {
+        places
+            .iter()
+            .map(|p| match p {
+                Place::Value { key, name, .. } => Place::Value { key: key.clone(), name: name.clone(), data: self.reg.get(Root::User, key, name) },
+                Place::Desktop(old) => Place::Desktop(self.live.desktop().unwrap_or(*old)),
+                Place::System(which, _) => Place::System(*which, self.live.system(*which)),
+            })
+            .collect()
+    }
+
+    fn put(&self, places: &[Place]) -> Result<(), String> {
+        for p in places {
+            match p {
+                Place::Value { key, name, data: Some(d) } => self.reg.set(key, name, d)?,
+                Place::Value { key, name, data: None } => self.reg.remove(key, name)?,
+                Place::Desktop(c) => self.live.set_desktop(*c)?,
+                Place::System(..) => {}
+            }
+        }
+        // Together, so that text and what it is on never differ by a step.
+        let system: Vec<(i32, [u8; 3])> = places.iter().filter_map(|p| if let Place::System(n, c) = p { Some((*n, *c)) } else { None }).collect();
+        if system.is_empty() { Ok(()) } else { self.live.set_system(&system) }
+    }
+
+    fn read(&self, id: &str) -> Value {
+        let colour = |c: [u8; 3]| json!(Colour::rgb(c).write());
+        match id {
+            "accent" if self.reg.num(Root::User, AUTO.0, AUTO.1) == Some(1) => json!("auto"),
+            "accent" => self.reg.num(Root::User, DWM, "AccentColor").map_or(Value::Null, |v| colour(from_bgr(v))),
+            "desktop" => self.live.desktop().map_or(Value::Null, colour),
+            "selection" => colour(self.live.system(HIGHLIGHT)),
+            "selection_box" => colour(self.live.system(HOT)),
+            _ => Value::Null,
+        }
+    }
+
+    /// Everything that has to be written for this choice.
+    fn wanted(&self, id: &str, v: &str) -> Result<Vec<Place>, String> {
+        let value = |key: &str, name: &str, d: Data| Place::Value { key: key.into(), name: name.into(), data: Some(d) };
+        if (id, v) == ("accent", "auto") {
+            return Ok(vec![value(AUTO.0, AUTO.1, Data::Num(1))]);
+        }
+        // Windows' own colours are solid.
+        let c = Colour::read(v).filter(|c| c.0[3] == 255).ok_or("That is not a solid colour.")?.parts();
+        Ok(match id {
+            "accent" => {
+                let last = match self.reg.get(Root::User, ACCENT, "AccentPalette") {
+                    Some(Data::Bytes(b)) if b.len() == 32 => [b[28], b[29], b[30], b[31]],
+                    None => [0xf7, 0x63, 0x0c, 0],
+                    _ => return Err(ODD.into()),
+                };
+                let shades = palette(c, last);
+                let start = [shades[16], shades[17], shades[18]];
+                let argb = 0xc400_0000 | (c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32;
+                vec![
+                    // First: with this on, Windows would choose again by itself.
+                    value(AUTO.0, AUTO.1, Data::Num(0)),
+                    value(ACCENT, "AccentPalette", Data::Bytes(shades)),
+                    value(ACCENT, "AccentColorMenu", Data::Num(bgr(c))),
+                    value(ACCENT, "StartColorMenu", Data::Num(bgr(start))),
+                    value(DWM, "AccentColor", Data::Num(bgr(c))),
+                    value(DWM, "ColorizationColor", Data::Num(argb)),
+                    value(DWM, "ColorizationAfterglow", Data::Num(argb)),
+                ]
+            }
+            "desktop" => vec![Place::Desktop(c)],
+            "selection" => vec![value(COLOURS, "Hilight", text(c)), value(COLOURS, "HilightText", text(ink_on(c))), Place::System(HIGHLIGHT, c), Place::System(HIGHLIGHT_TEXT, ink_on(c))],
+            "selection_box" => vec![value(COLOURS, "HotTrackingColor", text(c)), Place::System(HOT, c)],
+            _ => return Err("Ace Rig does not know that colour.".into()),
+        })
+    }
+
+    fn set(&self, id: &str, v: &str) -> Result<(), String> {
+        let want = self.wanted(id, v)?;
+        let mut memory = self.memory()?;
+        let earlier = memory.get(id).filter(|c| self.now(&c.ours) == c.ours).cloned();
+        let before = self.now(&want);
+        if before.iter().any(|p| matches!(p, Place::Value { data: Some(Data::Other), .. })) {
+            return Err(ODD.into());
+        }
+        // The first change is the one to go back to. A place that is new to it is added.
+        let mut was = earlier.map(|c| c.was).unwrap_or_default();
+        let same = |a: &Place, b: &Place| match (a, b) {
+            (Place::Value { key: k, name: n, .. }, Place::Value { key, name, .. }) => k == key && n == name,
+            (Place::System(a, _), Place::System(b, _)) => a == b,
+            (a, b) => matches!((a, b), (Place::Desktop(_), Place::Desktop(_))),
+        };
+        for p in &before {
+            if !was.iter().any(|w| same(w, p)) {
+                was.push(p.clone());
+            }
+        }
+        // Written down before anything changes. If that fails, nothing has.
+        memory.insert(id.into(), Change { was: was.clone(), ours: want.clone() });
+        let old = self.memory()?;
+        write_saved(&self.file, &memory)?;
+        let done = self.put(&want);
+        if let Err(e) = done {
+            let _ = self.put(&before);
+            let _ = write_saved(&self.file, &old);
+            self.live.announce();
+            return Err(e);
+        }
+        // Windows may round a colour. What it says now is what "ours" looks like.
+        let ours = self.now(&was);
+        memory.insert(id.into(), Change { was, ours });
+        write_saved(&self.file, &memory)?;
+        self.live.announce();
+        Ok(())
+    }
+
+    fn undo(&self, id: &str) -> Result<(), String> {
+        let mut memory = self.memory()?;
+        let Some(c) = memory.get(id).cloned() else { return Ok(()) };
+        if self.now(&c.ours) == c.ours {
+            self.put(&c.was)?;
+            self.live.announce();
+        }
+        memory.remove(id);
+        write_saved(&self.file, &memory)
+    }
+
+    /// Those that can be put back: changed here, and not changed by anyone since.
+    fn changed(&self) -> Result<Vec<String>, String> {
+        Ok(self.memory()?.into_iter().filter(|(_, c)| self.now(&c.ours) == c.ours && c.was != c.ours).map(|(id, _)| id).collect())
+    }
+
+    fn board(&self) -> Vec<Control> {
+        FIELDS
+            .iter()
+            .map(|(id, label, help)| {
+                let value = self.read(id);
+                let auto = Choice { value: "auto".into(), label: "From the wallpaper".into() };
+                Control {
+                    id: (*id).into(),
+                    label: (*label).into(),
+                    help: (*help).into(),
+                    group: "Windows' own colours".into(),
+                    kind: Kind::Colour { choices: if *id == "accent" { vec![auto] } else { Vec::new() } },
+                    locked: (*id == "desktop" && value.is_null()).then(|| "Windows did not say what it is.".into()),
+                    value,
+                    default: Value::Null,
+                    confirm: false,
+                    needs: String::new(),
+                }
+            })
+            .collect()
+    }
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct WindowsColours {
+    controls: Vec<Control>,
+    changed: Vec<String>,
+    cannot: [&'static str; 5],
+}
+
+// ---------- commands ----------
+
+/// One change at a time: each reads a file, changes it and writes it back.
+static BUSY: Mutex<()> = Mutex::new(());
+
+fn file() -> PathBuf {
+    crate::data_dir().join("colours.json")
+}
+
+async fn later<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _one = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+        f()
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn keep(path: &Path, f: impl FnOnce(&mut Kept) -> Result<(), String>) -> Result<Kept, String> {
+    let mut k: Kept = read_saved(path)?;
+    f(&mut k)?;
+    write_saved(path, &k)?;
+    Ok(k)
+}
+
+#[tauri::command]
+pub async fn colours_kept() -> Result<Kept, String> {
+    later(|| read_saved(&file())).await
+}
+
+/// The whole list of saved colours, in order.
+#[tauri::command]
+pub async fn colours_save(saved: Vec<Value>) -> Result<Kept, String> {
+    later(move || keep(&file(), |k| k.save(&saved))).await
+}
+
+/// A colour was chosen, so it goes to the front of the recent ones.
+#[tauri::command]
+pub async fn colours_used(value: Value) -> Result<Kept, String> {
+    later(move || keep(&file(), |k| k.used(&value))).await
+}
+
+/// Lets the user point at a colour on the screen. None when they changed their mind.
+#[tauri::command]
+pub async fn colour_pick() -> Result<Option<String>, String> {
+    let c = tauri::async_runtime::spawn_blocking(crate::eyedropper::pick).await.map_err(|e| e.to_string())??;
+    Ok(c.map(|c| Colour::rgb(c).write()))
+}
+
+/// Windows' accent now, for a preview or for whatever follows it.
+#[tauri::command]
+pub fn colour_accent() -> String {
+    Colour::rgb(crate::windows_tools::accent()).write()
+}
+
+/// The accent chosen for Ace Rig: "" for its own, "windows", or a colour.
+pub fn tidy(accent: &str) -> String {
+    match accent {
+        "windows" => accent.into(),
+        other => Colour::read(other).filter(|c| c.0[3] == 255).map_or(String::new(), Colour::write),
+    }
+}
+
+/// That accent as a colour. None: Ace Rig's own.
+pub fn own_accent(accent: &str) -> Option<[u8; 3]> {
+    match accent {
+        "windows" => Some(crate::windows_tools::accent()),
+        other => Colour::read(other).map(Colour::parts),
+    }
+}
+
+/// The same for a page, "" for Ace Rig's own.
+#[tauri::command]
+pub fn colour_app(app: tauri::AppHandle) -> String {
+    use tauri::Manager;
+    let accent = app.state::<crate::AppState>().settings.lock().unwrap_or_else(|e| e.into_inner()).accent.clone();
+    own_accent(&accent).map_or(String::new(), |c| Colour::rgb(c).write())
+}
+
+#[cfg(windows)]
+fn with<T>(f: impl FnOnce(&Colours) -> Result<T, String>) -> Result<T, String> {
+    f(&Colours { reg: &crate::reg::Windows, live: &os::Desktop, file: crate::data_dir().join("windows-colours.json") })
+}
+
+#[cfg(not(windows))]
+fn with<T>(_f: impl FnOnce(&Colours) -> Result<T, String>) -> Result<T, String> {
+    Err("This only works on Windows.".into())
+}
+
+fn show(c: &Colours) -> Result<WindowsColours, String> {
+    Ok(WindowsColours { controls: c.board(), changed: c.changed()?, cannot: CANNOT })
+}
+
+#[tauri::command]
+pub async fn colours_windows() -> Result<WindowsColours, String> {
+    later(|| with(show)).await
+}
+
+#[tauri::command]
+pub async fn colours_windows_set(id: String, value: String) -> Result<WindowsColours, String> {
+    later(move || with(|c| c.set(&id, &value).and_then(|_| show(c)))).await
+}
+
+#[tauri::command]
+pub async fn colours_windows_undo(id: String) -> Result<WindowsColours, String> {
+    later(move || with(|c| c.undo(&id).and_then(|_| show(c)))).await
+}
+
+#[cfg(windows)]
+mod os {
+    use super::{from_bgr, Live};
+    use windows::Win32::Foundation::COLORREF;
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED};
+    use windows::Win32::UI::Shell::{DesktopWallpaper, IDesktopWallpaper};
+    use windows_sys::Win32::Foundation::LPARAM;
+    use windows_sys::Win32::Graphics::Gdi::{GetSysColor, SetSysColors};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_SETTINGCHANGE};
+
+    pub struct Desktop;
+
+    fn plain(c: [u8; 3]) -> u32 {
+        super::bgr(c) & 0xff_ffff
+    }
+
+    fn wallpaper<T>(f: impl FnOnce(&IDesktopWallpaper) -> windows::core::Result<T>) -> windows::core::Result<T> {
+        let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+        // The object has to be gone before COM is.
+        let done = unsafe { CoCreateInstance::<_, IDesktopWallpaper>(&DesktopWallpaper, None, CLSCTX_ALL) }.and_then(|w| f(&w));
+        if com {
+            unsafe { CoUninitialize() };
+        }
+        done
+    }
+
+    impl Live for Desktop {
+        fn desktop(&self) -> Option<[u8; 3]> {
+            wallpaper(|w| unsafe { w.GetBackgroundColor() }).ok().map(|c| from_bgr(c.0))
+        }
+        fn set_desktop(&self, c: [u8; 3]) -> Result<(), String> {
+            wallpaper(|w| unsafe { w.SetBackgroundColor(COLORREF(plain(c))) }).map_err(|e| format!("Windows did not change the colour: {}", e.message()))
+        }
+        fn system(&self, which: i32) -> [u8; 3] {
+            from_bgr(unsafe { GetSysColor(which) })
+        }
+        fn set_system(&self, colours: &[(i32, [u8; 3])]) -> Result<(), String> {
+            let (which, to): (Vec<i32>, Vec<u32>) = colours.iter().map(|(n, c)| (*n, plain(*c))).unzip();
+            if unsafe { SetSysColors(which.len() as i32, which.as_ptr(), to.as_ptr()) } == 0 {
+                return Err(format!("Windows did not change the colour: {}", std::io::Error::last_os_error()));
+            }
+            Ok(())
+        }
+        fn announce(&self) {
+            let what: Vec<u16> = "ImmersiveColorSet".encode_utf16().chain(Some(0)).collect();
+            unsafe { SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, what.as_ptr() as LPARAM, SMTO_ABORTIFHUNG, 200, std::ptr::null_mut()) };
+        }
+    }
+}
+
+/// Only on stand-ins: a registry in memory and a desktop that is a few numbers.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::reg::fake::Fake;
+    use std::cell::{Cell, RefCell};
+
+    struct Pretend {
+        desktop: Cell<[u8; 3]>,
+        system: RefCell<BTreeMap<i32, [u8; 3]>>,
+        refuse: bool,
+        told: Cell<u32>,
+    }
+
+    impl Pretend {
+        fn new() -> Pretend {
+            Pretend { desktop: Cell::new([1, 2, 3]), system: RefCell::new([(HIGHLIGHT, [0, 120, 212]), (HIGHLIGHT_TEXT, [255; 3]), (HOT, [0, 102, 204])].into()), refuse: false, told: Cell::new(0) }
+        }
+    }
+
+    impl Live for Pretend {
+        fn desktop(&self) -> Option<[u8; 3]> {
+            Some(self.desktop.get())
+        }
+        fn set_desktop(&self, c: [u8; 3]) -> Result<(), String> {
+            self.desktop.set(c);
+            Ok(())
+        }
+        fn system(&self, which: i32) -> [u8; 3] {
+            self.system.borrow()[&which]
+        }
+        fn set_system(&self, colours: &[(i32, [u8; 3])]) -> Result<(), String> {
+            if self.refuse {
+                return Err("refused".into());
+            }
+            self.system.borrow_mut().extend(colours.iter().copied());
+            Ok(())
+        }
+        fn announce(&self) {
+            self.told.set(self.told.get() + 1);
+        }
+    }
+
+    /// A folder of its own for each test, gone at the end.
+    struct Folder(PathBuf);
+    impl Folder {
+        fn new(name: &str) -> Folder {
+            let p = std::env::temp_dir().join(format!("ace-rig-colours-{}-{name}", std::process::id()));
+            std::fs::create_dir_all(&p).unwrap();
+            Folder(p)
+        }
+        fn file(&self) -> PathBuf {
+            self.0.join("memory.json")
+        }
+    }
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn registry() -> Fake {
+        let r = Fake::default();
+        r.put(Root::User, DWM, "AccentColor", Data::Num(0xffd4_7800));
+        r.put(Root::User, DWM, "ColorizationColor", Data::Num(0xc400_78d4));
+        r.put(Root::User, ACCENT, "AccentPalette", Data::Bytes((0..32).collect()));
+        r.put(Root::User, AUTO.0, AUTO.1, Data::Num(1));
+        r.put(Root::User, COLOURS, "Hilight", Data::Text("0 120 212".into()));
+        r
+    }
+
+    #[test]
+    fn every_colour_goes_on_and_comes_off_without_a_trace() {
+        let folder = Folder::new("round");
+        let (reg, live) = (registry(), Pretend::new());
+        let c = Colours { reg: &reg, live: &live, file: folder.file() };
+        let (before, system) = (reg.all(), live.system.borrow().clone());
+        assert_eq!(c.read("accent"), json!("auto"));
+        for (id, ..) in FIELDS {
+            c.set(id, "#ff4fd8").unwrap();
+            c.set(id, "#102030").unwrap();
+            assert_eq!(c.read(id), json!("#102030"), "{id}");
+            assert_eq!(c.changed().unwrap(), [id]);
+            c.undo(id).unwrap();
+            assert_eq!(reg.all(), before, "{id}");
+            assert_eq!((live.desktop.get(), &*live.system.borrow()), ([1, 2, 3], &system), "{id}");
+            assert!(c.changed().unwrap().is_empty());
+        }
+        assert!(live.told.get() >= 12);
+    }
+
+    #[test]
+    fn the_accent_as_windows_keeps_it() {
+        let folder = Folder::new("accent");
+        let (reg, live) = (registry(), Pretend::new());
+        let c = Colours { reg: &reg, live: &live, file: folder.file() };
+        c.set("accent", "#0078d4").unwrap();
+        assert_eq!(reg.num(Root::User, AUTO.0, AUTO.1), Some(0), "or Windows would choose again");
+        assert_eq!(reg.num(Root::User, DWM, "AccentColor"), Some(0xffd4_7800));
+        assert_eq!(reg.num(Root::User, DWM, "ColorizationColor"), Some(0xc400_78d4));
+        let Some(Data::Bytes(p)) = reg.get(Root::User, ACCENT, "AccentPalette") else { panic!() };
+        assert_eq!((p.len(), &p[12..15], &p[28..]), (32, &[0, 0x78, 0xd4][..], &[28, 29, 30, 31][..]));
+        let light: Vec<u32> = p.chunks(4).take(7).map(|s| s[0] as u32 + s[1] as u32 + s[2] as u32).collect();
+        assert!(light.windows(2).all(|w| w[0] > w[1]), "from light to dark: {light:?}");
+        // From the wallpaper again, and back: still to what was there first.
+        c.set("accent", "auto").unwrap();
+        assert_eq!(c.read("accent"), json!("auto"));
+        c.set("accent", "#112233").unwrap();
+        c.undo("accent").unwrap();
+        assert_eq!(reg.all(), registry().all());
+    }
+
+    #[test]
+    fn someone_elses_later_change_is_left_alone() {
+        let folder = Folder::new("others");
+        let (reg, live) = (registry(), Pretend::new());
+        let c = Colours { reg: &reg, live: &live, file: folder.file() };
+        c.set("desktop", "#ffffff").unwrap();
+        live.desktop.set([9, 9, 9]);
+        assert!(c.changed().unwrap().is_empty());
+        c.undo("desktop").unwrap();
+        assert_eq!(live.desktop.get(), [9, 9, 9]);
+        c.set("desktop", "#ffffff").unwrap();
+        live.desktop.set([8, 8, 8]);
+        c.set("desktop", "#000000").unwrap();
+        c.undo("desktop").unwrap();
+        assert_eq!(live.desktop.get(), [8, 8, 8]);
+    }
+
+    #[test]
+    fn a_change_that_fails_leaves_nothing_behind() {
+        let folder = Folder::new("fails");
+        let (reg, live) = (registry(), Pretend { refuse: true, ..Pretend::new() });
+        let c = Colours { reg: &reg, live: &live, file: folder.file() };
+        assert!(c.set("selection", "#ff4fd8").is_err());
+        assert_eq!(reg.all(), registry().all());
+        assert!(c.changed().unwrap().is_empty());
+        let reg = Fake { refuse: Some("ColorizationColor"), ..registry() };
+        let c = Colours { reg: &reg, live: &live, file: folder.file() };
+        assert!(c.set("accent", "#ff4fd8").is_err());
+        assert_eq!(c.read("accent"), json!("auto"));
+        assert_eq!(reg.num(Root::User, DWM, "AccentColor"), Some(0xffd4_7800));
+        // Kept in a way we do not know: not touched at all.
+        let reg = registry();
+        reg.put(Root::User, ACCENT, "AccentPalette", Data::Num(1));
+        let c = Colours { reg: &reg, live: &live, file: folder.file() };
+        assert_eq!(c.set("accent", "#ff4fd8"), Err(ODD.into()));
+    }
+
+    #[test]
+    fn only_solid_colours_and_known_names() {
+        let folder = Folder::new("bad");
+        let (reg, live) = (registry(), Pretend::new());
+        let c = Colours { reg: &reg, live: &live, file: folder.file() };
+        for (id, v) in [("accent", "#ff4fd880"), ("accent", "red"), ("desktop", "auto"), ("taskbar", "#ffffff"), ("", "")] {
+            assert!(c.set(id, v).is_err(), "{id} {v}");
+        }
+        assert_eq!(reg.all(), registry().all());
+        assert!(!folder.file().exists());
+    }
+
+    #[test]
+    fn selected_text_can_be_read_on_any_colour() {
+        for c in [[255, 255, 255], [0, 0, 0], [255, 79, 216], [0, 120, 212], [119, 119, 119], [255, 255, 0]] {
+            assert!(contrast(ink_on(c), c) >= 4.5, "{c:?}");
+        }
+    }
+
+    #[test]
+    fn saved_and_recent() {
+        let mut k = Kept::default();
+        k.save(&[json!("#112233"), json!("#112233"), json!("#11223344")]).unwrap();
+        assert_eq!(k.saved.len(), 2);
+        assert!(k.save(&[json!("pink")]).is_err());
+        assert!(k.save(&vec![json!("#112233"); MOST_SAVED + 1]).is_err());
+        assert_eq!(k.saved.len(), 2, "as it was");
+        for n in 0..20 {
+            k.used(&json!(format!("#0000{n:02x}"))).unwrap();
+        }
+        k.used(&json!("#00000f")).unwrap();
+        assert_eq!((k.recent.len(), k.recent[0].write(), k.recent[1].write()), (MOST_RECENT, json!("#00000f"), json!("#000013")));
+        let read: Kept = serde_json::from_value(json!({ "saved": ["#112233", 7, "x"], "recent": "no" })).unwrap();
+        assert_eq!((read.saved.len(), read.recent.len()), (1, 0));
+    }
+
+    #[test]
+    fn ace_rigs_own_accent() {
+        assert_eq!([tidy(""), tidy("windows"), tidy("#ABCDEF"), tidy("#abcdef80"), tidy("url(x)")], ["", "windows", "#abcdef", "", ""]);
+        assert_eq!((own_accent(""), own_accent("#0a0b0c")), (None, Some([10, 11, 12])));
+    }
+}

@@ -1,8 +1,11 @@
 //! Ace Rig: a control centre for this PC, with Linux (WSL) as one part of it.
 
 mod bar;
+mod colour;
+mod colours;
 #[allow(dead_code)]
 mod controls;
+mod eyedropper;
 mod game;
 mod gpu;
 mod hook;
@@ -92,6 +95,9 @@ pub struct Settings {
     tray_icon: String,
     /// #rrggbb to recolour the mark, or empty for its own colours.
     tray_tint: String,
+    /// The colour of Ace Rig's keys, marks and charts: empty for its own, "windows" for the accent
+    /// colour of Windows, or #rrggbb.
+    accent: String,
     /// Ask what to do with WSL when a listed game starts.
     game_watch: bool,
     rules: Vec<Rule>,
@@ -132,6 +138,7 @@ impl Default for Settings {
             presets: Vec::new(),
             tray_icon: "spliced".into(),
             tray_tint: String::new(),
+            accent: String::new(),
             game_watch: true,
             rules: Vec::new(),
             rules_imported: false,
@@ -340,6 +347,7 @@ fn get_settings(state: State<AppState>) -> Settings {
 fn save_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> Result<(), String> {
     let mut s = settings;
     s.sample_ms = s.sample_ms.clamp(500, 10_000);
+    s.accent = colours::tidy(&s.accent);
     let wallpaper_changed = {
         let mut now = state.settings.lock().unwrap();
         // These have their own commands. A window's copy of them may be out of date.
@@ -1637,14 +1645,15 @@ fn sampler(app: AppHandle) {
             // Each tray change waits for Explorer, on the thread that runs the windows. So hidden
             // icons and unchanged tips are skipped, and all of it while the taskbar is busy.
             let ready = taskbar::answers();
+            let accent = colours::own_accent(&settings.accent).unwrap_or(ACCENT);
             if let Some(t) = app.tray_by_id("cpu").filter(|_| ready && settings.show_cpu_icon) {
                 let v: Vec<_> = cpu_hist.iter().copied().collect();
-                let _ = t.set_icon(Some(icon(icons::chart(&v, ACCENT))));
+                let _ = t.set_icon(Some(icon(icons::chart(&v, accent))));
                 let _ = t.set_tooltip(Some(tips.cpu));
             }
             if let Some(t) = app.tray_by_id("mem").filter(|_| ready && settings.show_mem_icon) {
                 let v: Vec<_> = mem_hist.iter().copied().collect();
-                let _ = t.set_icon(Some(icon(icons::chart(&v, ACCENT))));
+                let _ = t.set_icon(Some(icon(icons::chart(&v, accent))));
                 let _ = t.set_tooltip(Some(tips.mem));
             }
             if let Some(t) = app.tray_by_id("rig") {
@@ -1784,7 +1793,16 @@ pub fn run() {
             style::style_export,
             style::style_skip,
             style::style_programs,
-            style::style_buttons
+            style::style_buttons,
+            colours::colours_kept,
+            colours::colours_save,
+            colours::colours_used,
+            colours::colour_pick,
+            colours::colour_accent,
+            colours::colour_app,
+            colours::colours_windows,
+            colours::colours_windows_set,
+            colours::colours_windows_undo
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
