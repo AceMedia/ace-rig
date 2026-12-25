@@ -3,7 +3,7 @@
 
 use crate::hook::{self, Align, HookConfig, HookEvent, HookStatus, Look, Shape};
 use crate::taskbar::{self, BarInfo, Edge, HideOptions, Rect};
-use crate::{data_dir, game, show_popup, store_settings, AppState};
+use crate::{data_dir, game, panel, show_popup, store_settings, AppState};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Mutex, TryLockError};
@@ -865,12 +865,17 @@ pub fn dock_popup(app: &AppHandle, at: PhysicalPosition<f64>) {
     let screen = rect(&m);
     // The popup takes the scale of the screen it moves to.
     let scale = m.scale_factor() / w.scale_factor().unwrap_or(1.0);
-    let size = w.outer_size().map(|s| (s.width as f64, s.height as f64)).unwrap_or((340.0, 590.0));
-    let size = ((size.0 * scale).round() as i32, (size.1 * scale).round() as i32);
     let bars = taskbar::bars();
-    let (x, y) = place(point, size, screen, bars.iter().find(|b| b.monitor == screen));
+    let bar = bars.iter().find(|b| b.monitor == screen);
+    let area = m.work_area();
+    let work = (area.position.x, area.position.y, area.position.x + area.size.width as i32, area.position.y + area.size.height as i32);
+    let room = panel::room(work, screen, bar.map(|b| (b.edge, if is_side(b.edge) { b.rect.2 - b.rect.0 } else { b.rect.3 - b.rect.1 })));
+    let size = panel::size(&crate::popup_mode(app.state()), room, m.scale_factor());
+    let (x, y) = panel::inside(place(point, size, screen, bar), size, room);
     let to = PhysicalPosition::new(x, y);
     let _ = w.set_position(to);
+    // After the move, so that it is not scaled once more on the way to another screen.
+    let _ = w.set_size(tauri::PhysicalSize::new(size.0 as u32, size.1 as u32));
     if scale != 1.0 {
         // Windows may shift the window as its scale changes.
         let _ = w.set_position(to);
@@ -1122,7 +1127,7 @@ mod tests {
 
     const MAIN: Rect = (0, 0, 2560, 1440);
     const SECOND: Rect = (-1920, 200, 0, 1280);
-    const POPUP: (i32, i32) = (340, 590);
+    const POPUP: (i32, i32) = (380, 760);
 
     fn bar(monitor: Rect, edge: Edge, on_screen: bool) -> BarInfo {
         let (l, t, r, b) = monitor;
@@ -1141,10 +1146,10 @@ mod tests {
     fn popup_docks_beside_the_bar_on_every_edge() {
         for shown in [true, false] {
             let at = |edge, p| place(p, POPUP, MAIN, Some(&bar(MAIN, edge, shown)));
-            assert_eq!(at(Edge::Left, (20, 700)), (48, 405));
-            assert_eq!(at(Edge::Right, (2540, 700)), (2512 - 340, 405));
-            assert_eq!(at(Edge::Top, (1000, 10)), (830, 48));
-            assert_eq!(at(Edge::Bottom, (1000, 1430)), (830, 1392 - 590));
+            assert_eq!(at(Edge::Left, (20, 700)), (48, 320));
+            assert_eq!(at(Edge::Right, (2540, 700)), (2512 - 380, 320));
+            assert_eq!(at(Edge::Top, (1000, 10)), (810, 48));
+            assert_eq!(at(Edge::Bottom, (1000, 1430)), (810, 1392 - 760));
         }
     }
 
@@ -1153,13 +1158,34 @@ mod tests {
     fn popup_docks_beside_a_dock_on_every_edge() {
         let (l, t, r, b) = MAIN;
         for (edge, rect, want) in [
-            (Edge::Left, (l, t, l + 108, b), (108, 405)),
-            (Edge::Right, (r - 108, t, r, b), (2452 - 340, 405)),
-            (Edge::Top, (l, t, r, t + 108), (830, 108)),
-            (Edge::Bottom, (l, b - 108, r, b), (830, 1332 - 590)),
+            (Edge::Left, (l, t, l + 108, b), (108, 320)),
+            (Edge::Right, (r - 108, t, r, b), (2452 - 380, 320)),
+            (Edge::Top, (l, t, r, t + 108), (810, 108)),
+            (Edge::Bottom, (l, b - 108, r, b), (810, 1332 - 760)),
         ] {
             let info = BarInfo { monitor: MAIN, primary: true, edge, rect, on_screen: true };
             assert_eq!(place((1000, 700), POPUP, MAIN, Some(&info)), want, "{edge:?}");
+        }
+    }
+
+    /// With its size as `dock_popup` works it out: beside the taskbar, never over it, whatever
+    /// the screen, the scale and the edge, also while the taskbar is away.
+    #[test]
+    fn popup_fits_beside_the_bar_on_small_and_scaled_screens() {
+        for (w, h, scale) in [(1366, 768, 1.0), (1280, 720, 1.5), (1920, 1080, 2.0), (3840, 2160, 3.0), (2560, 1440, 1.0)] {
+            let screen: Rect = (-w, 100, 0, 100 + h);
+            for edge in [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom] {
+                for shown in [true, false] {
+                    let b = bar(screen, edge, shown);
+                    let room = panel::room(screen, screen, Some((edge, 48)));
+                    let size = panel::size("menu", room, scale);
+                    for at in [(screen.0, screen.1), (screen.2 - 1, screen.3 - 1), (-w / 2, 100 + h / 2)] {
+                        let p = place(at, size, screen, Some(&b));
+                        assert_eq!(panel::inside(p, size, room), p, "{w}x{h} {scale} {edge:?} {shown}");
+                        assert!(p.0 >= room.0 && p.1 >= room.1 && p.0 + size.0 <= room.2 && p.1 + size.1 <= room.3);
+                    }
+                }
+            }
         }
     }
 

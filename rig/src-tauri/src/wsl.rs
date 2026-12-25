@@ -26,7 +26,7 @@ fn wsl_exe() -> PathBuf {
     PathBuf::from(root).join("System32").join("wsl.exe")
 }
 
-fn hidden(args: &[&str]) -> Command {
+pub fn hidden(args: &[&str]) -> Command {
     let mut c = Command::new(wsl_exe());
     c.args(args);
     #[cfg(windows)]
@@ -53,6 +53,26 @@ pub fn run(args: &[&str]) -> Result<String, String> {
         let err = decode(&out.stderr);
         Err(if err.trim().is_empty() { text.trim().to_string() } else { err.trim().to_string() })
     }
+}
+
+/// The same, given up on after a while.
+pub fn run_within(args: &[&str], wait: std::time::Duration) -> Result<String, String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let mut child = hidden(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| format!("could not run wsl.exe: {e}"))?;
+    let mut out = child.stdout.take().ok_or("no answer from wsl.exe")?;
+    let (send, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = out.read_to_end(&mut bytes);
+        let _ = send.send(decode(&bytes));
+    });
+    let text = answer.recv_timeout(wait);
+    if text.is_err() {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+    text.map_err(|_| "WSL did not answer in time.".into())
 }
 
 pub fn spawn(args: &[&str]) -> Result<(), String> {
