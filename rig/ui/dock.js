@@ -36,6 +36,10 @@ DockLook.trialStep = (open, state) => {
   const asked = state.dock.on && !state.dock.kept && state.trial != null;
   return asked === open ? '' : asked ? 'open' : 'close';
 };
+// The way back, in the words that are true now.
+DockLook.wayBack = (state) => (state.escape_taken
+  ? `Another program uses ${state.dock.escape}, so it does not turn the dock off now. Choose another emergency shortcut on the Dock page.`
+  : `${state.dock.escape} turns the dock off at any time and brings Windows' taskbar back, also when you cannot see this window.`);
 if (typeof module === 'object') module.exports = DockLook;
 
 const dockPage = (() => {
@@ -63,8 +67,9 @@ const dockPage = (() => {
   function trial() {
     const step = DockLook.trialStep(!!box, state);
     if (step === 'close') { box.close(); box = null; }
+    if (box) box.way.textContent = DockLook.wayBack(state);
     if (step !== 'open') return;
-    const left = el('b'), end = Date.now() + state.trial * 1000;
+    const left = el('b'), way = el('p', { role: 'status' }, DockLook.wayBack(state)), end = Date.now() + state.trial * 1000;
     const show = () => {
       const s = Math.max(0, Math.ceil((end - Date.now()) / 1000));
       left.textContent = s + (s === 1 ? ' second' : ' seconds');
@@ -79,17 +84,19 @@ const dockPage = (() => {
     const yes = key('Keep it', () => answer(true)), no = key('Go back', () => answer(false), 'btn-ghost');
     const close = openBox('Keep this dock?', () => answer(false),
       el('p', {}, 'Move the pointer to where your dock is and try it. Without an answer it goes, and Windows\' taskbar comes back, in ', left, '.'),
-      el('p', {}, `${state.escape} turns the dock off at any time, also when you cannot see this window.`),
+      way,
       el('div', { class: 'actions' }, cassette(no, yes)));
     const tick = setInterval(show, 250);
-    box = { asked: false, close: () => { clearInterval(tick); close(); } };
+    box = { asked: false, way, close: () => { clearInterval(tick); close(); } };
     show();
     no.focus();
   }
   async function turn(on) {
+    // Whether the shortcut is free may have changed since the page was read.
+    if (DockLook.asksFirst(state, on)) await invoke('dock_state').then(take).catch(() => {});
     if (DockLook.asksFirst(state, on) && !(await confirmBox('Turn on the dock?', [
-      'It takes the place of Windows\' taskbar, which is tucked away. If something is not right, there is a way back that needs neither the taskbar nor this window:',
-      `Press ${state.escape}. The dock goes, Windows' taskbar comes back, and it stays that way until you turn the dock on again here.`,
+      'It takes the place of Windows\' taskbar, which is tucked away.',
+      DockLook.wayBack(state),
       'After it is on you have 20 seconds to say that you want to keep it. If you do not, it goes again by itself.'], 'Turn it on'))) { draw(); return; }
     ask('dock_on', { on });
   }
@@ -273,7 +280,7 @@ const dockPage = (() => {
 
   function status() {
     if (state.error) return el('div', { class: 'banner bad', role: 'status' }, el('span', {}, state.error));
-    if (state.dock.on && state.escape_taken) return el('div', { class: 'banner bad', role: 'status' }, el('span', {}, `Another program uses ${state.escape}, so it does not turn the dock off now. Close that program, or turn the dock off here.`));
+    if (state.dock.on && state.escape_taken) return el('div', { class: 'banner bad', role: 'status' }, el('span', {}, DockLook.wayBack(state)));
     if (state.waiting) return el('div', { class: 'banner', role: 'status' }, el('span', {}, state.waiting), key('Sign out of Windows', signOut));
     if (state.dock.on && state.stays) return el('div', { class: 'banner', role: 'status' }, el('span', {}, state.stays));
     return null;
@@ -315,7 +322,7 @@ const dockPage = (() => {
       status(),
       el('div', { class: 'card' },
         toggle('on', 'Use Ace Rig\'s own dock', 'It takes the place of Windows\' taskbar, which is tucked away and comes straight back when you turn this off or Ace Rig closes. Start, Alt+Tab and the Windows key shortcuts keep working. Nothing is loaded into Windows Explorer.', d.on, turn),
-        el('p', { class: 'muted small after' }, `${state.escape} turns the dock off from anywhere and brings Windows' taskbar back. It works without this window.`),
+        choice('escape', 'Emergency shortcut', DockLook.wayBack(state), state.escapes.map((k) => [k, k]), d.escape, (v) => ask('dock_escape', { key: v })),
         toggle('with-start', 'Windows\' taskbar comes with Start', 'It shows while Start or search is open, and goes with them.', d.taskbar_with_start, (on) => ask('dock_with_start', { on }))),
       el('div', { id: 'dock-preview' }),
       el('h2', { class: 'group' }, 'Layout'),
@@ -358,6 +365,6 @@ const dockPage = (() => {
     return load();
   }
   // The dock changed by itself, as when an app was pinned on it.
-  open.heard = (s) => { if (sending && here()) { state = { ...state, trial: s.trial, escape_taken: s.escape_taken, dock: { ...state.dock, on: s.dock.on, kept: s.dock.kept } }; trial(); } else { take(s); draw(); } };
+  open.heard = (s) => { if (sending && here()) { state = { ...state, trial: s.trial, escape_taken: s.escape_taken, dock: { ...state.dock, on: s.dock.on, kept: s.dock.kept, escape: s.dock.escape } }; trial(); } else { take(s); draw(); } };
   return open;
 })();

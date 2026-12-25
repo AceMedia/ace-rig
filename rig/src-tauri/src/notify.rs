@@ -325,9 +325,14 @@ pub fn notify_test(app: AppHandle, window: tauri::WebviewWindow) -> Result<(), S
     if window.label() != "main" {
         return Err("Use the button on the Taskbar page.".into());
     }
+    say(&app, "This is a test", "Notifications show up here. Bring the taskbar in and this one makes room for it.")
+}
+
+/// A notification from Ace Rig's own tray icon.
+pub fn say(app: &AppHandle, title: &str, text: &str) -> Result<(), String> {
     let icon = app.tray_by_id("rig").ok_or("Ace Rig's tray icon is not there.")?;
     let owner = icon.with_inner_tray_icon(|i| tray_window(i.window_handle())).map_err(|e| e.to_string())?;
-    os::show_test(owner)
+    os::show(owner, title, text)
 }
 
 fn tray_window<T>(w: *mut T) -> isize {
@@ -894,15 +899,15 @@ mod os {
 
     /// Shows a notification from the tray icon that `owner` belongs to. The icon's number is
     /// not to be had, but it is small, and Windows refuses a wrong one.
-    pub fn show_test(owner: isize) -> Result<(), String> {
+    pub fn show(owner: isize, title: &str, text: &str) -> Result<(), String> {
         let mut d: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
         d.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
         d.hWnd = owner as _;
         d.uFlags = NIF_INFO;
         d.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
         let write = |to: &mut [u16], text: &str| to.iter_mut().zip(wide(text)).for_each(|(a, b)| *a = b);
-        write(&mut d.szInfoTitle, "This is a test");
-        write(&mut d.szInfo, "Notifications show up here. Bring the taskbar in and this one makes room for it.");
+        write(&mut d.szInfoTitle, title);
+        write(&mut d.szInfo, text);
         let sent = (0..=16).any(|id| {
             d.uID = id;
             unsafe { Shell_NotifyIconW(NIM_MODIFY, &d) != 0 }
@@ -910,7 +915,7 @@ mod os {
         if sent {
             Ok(())
         } else {
-            Err("Windows did not take the test notification. The taskbar may be busy: try again in a moment.".into())
+            Err("Windows did not take the notification. The taskbar may be busy: try again in a moment.".into())
         }
     }
 
@@ -1609,7 +1614,7 @@ mod os {
         false
     }
     pub fn follow(_sight: &Live, _choice: &dyn Fn() -> Choice) {}
-    pub fn show_test(_owner: isize) -> Result<(), String> {
+    pub fn show(_owner: isize, _title: &str, _text: &str) -> Result<(), String> {
         Err("Notifications can only be placed on Windows.".into())
     }
 }

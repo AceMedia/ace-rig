@@ -54,3 +54,9 @@ test('"Keep this dock?" opens once and closes when the dock has gone or stays', 
   assert.equal(Look.trialStep(false, at(true, true, null)), '');
   assert.equal(Look.trialStep(false, at(false, false, 5)), '');
 });
+
+test('no question promises a shortcut that another program has', () => {
+  const dock = { escape: 'Ctrl+Alt+Shift+K' };
+  assert.match(Look.wayBack({ dock, escape_taken: false }), /^Ctrl\+Alt\+Shift\+K turns the dock off/);
+  assert.match(Look.wayBack({ dock, escape_taken: true }), /^Another program uses Ctrl\+Alt\+Shift\+K.*Choose another/);
+});

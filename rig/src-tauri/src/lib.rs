@@ -1790,6 +1790,7 @@ pub fn run() {
             dock::dock_state,
             dock::dock_on,
             dock::dock_keep,
+            dock::dock_escape,
             dock::dock_strips,
             dock::dock_layout,
             dock::dock_pins,

@@ -701,16 +701,32 @@ fn tuck(stands: bool, with_start: bool) -> taskbar::Tuck {
     }
 }
 
+/// Whether the part inside Explorer is at work. Waits for a change to it that is under way.
+fn loaded() -> bool {
+    let _one = APPLYING.lock().unwrap_or_else(|e| e.into_inner());
+    APPLIED.lock().unwrap().is_some()
+}
+
+/// Whether the dock's coming or going changes the part inside Explorer. Only one that is at work:
+/// at sign-in Explorer is busy, and loading it then is left to `load_at_start`, which waits.
+fn refits(bar: &Bar, waits: bool, loaded: &dyn Fn() -> bool) -> bool {
+    bar.hook && !waits && loaded()
+}
+
 /// The dock came or went: the taskbar goes away or comes back, as the user has it without one.
 pub fn dock_changed(app: &AppHandle) -> Result<(), String> {
     let bar = saved(app);
+    if !dock::stands() {
+        // First of all: with the user's own hiding on, the edge brings the taskbar again from here.
+        taskbar::set_tuck(taskbar::Tuck::No);
+    }
     let going = hides(&bar);
     if !going {
         // Into view before anything else: the part inside Explorer may take seconds to answer.
         apply_hide(app);
     }
     // On its way out its own size has to go before it is hidden, as when hiding is turned on.
-    let result = if bar.hook && !waits() { apply_hook(app, false, None) } else { Ok(()) };
+    let result = if refits(&bar, waits(), &loaded) { apply_hook(app, false, None) } else { Ok(()) };
     if going {
         apply_hide(app);
     }
@@ -1066,6 +1082,9 @@ mod tests {
         assert_eq!((allowed(true, false, true, true), allowed(true, false, true, false)), ((true, true), (false, false)));
         assert_eq!((allowed(true, true, true, false), allowed(true, true, false, false)), ((true, false), (true, false)));
         assert_eq!(allowed(false, true, false, true), (false, false));
+        // It never loads the part inside Explorer, only fits one that is there.
+        assert!(!refits(&b, false, &|| false) && refits(&b, false, &|| true) && !refits(&b, true, &|| true));
+        assert!(!refits(&Bar { hook: false, ..b.clone() }, false, &|| true));
         let read: Bar = serde_json::from_value(serde_json::to_value(&b).unwrap()).unwrap();
         assert_eq!(read, Bar { slide_ms: 300, ..own });
     }
