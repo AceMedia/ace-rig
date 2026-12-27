@@ -22,7 +22,7 @@ const barSend = taskbarSender((s) => { bar = s; shapeAsked = null; built = ''; b
 async function loadBar() { try { bar = await invoke('taskbar_state'); } catch (e) { toast(e, true); } built = ''; build(); }
 async function openTaskbar() { fromMenu = true; mode = 'taskbar'; built = ''; await loadBar(); focusBar(); }
 function closeTaskbar() { mode = 'menu'; built = ''; build(); loadBoard().then(() => $('[data-k="open-taskbar"]', pop)?.focus()); }
-const focusBar = () => ($('.pop-bar [aria-pressed="true"]', pop) || $('.menu button', pop))?.focus();
+const focusBar = () => ($('.pop-bar [aria-pressed="true"]', pop) || $('.pop-foot button', pop))?.focus();
 
 // The taskbar's menu: a right-click on the taskbar opens it, and so does the Switches section.
 function buildTaskbar() {
@@ -43,7 +43,7 @@ function buildTaskbar() {
     });
     const group = cassette(keys);
     group.setAttribute('aria-label', label);
-    return el('div', { class: 'bar-row' }, el('span', { class: 'pixel muted', 'aria-hidden': 'true' }, label), group);
+    return el('div', { class: 'bar-row slim-row' }, el('span', { 'aria-hidden': 'true' }, label), group);
   };
   const hide = el('input', { type: 'checkbox', 'data-ace': 'switch', role: 'switch', 'aria-label': 'Hide the taskbar', 'data-k': 'hide' });
   hide.checked = s.hide; hide.onchange = () => barSend.send({ hide: hide.checked });
@@ -62,15 +62,12 @@ function buildTaskbar() {
       row('size', 'Size', sizeNames(s.edge), c.thickness, (v) => barSend.send({ thickness: v }), !on || s.hide),
       shapeAsked ? el('div', {}, el('p', { class: 'bar-why', role: 'status' }, 'The taskbar cannot hide and be a dock at the same time. If you turn hiding on again later, it waits until you have signed out of Windows and in again.'), cassette(key('Keep hiding', () => ask(null), 'btn-ghost'), yes))
         : why ? el('p', { class: 'muted bar-why' }, why) : null),
-    el('div', { class: 'menu' },
-      el('hr'),
-      item('Task Manager', () => invoke('open_task_manager').then(() => invoke('hide_popup')).catch((e) => toast(e, true))),
-      item('Windows taskbar settings', () => open('taskbar')),
-      item('Ace Rig taskbar page', () => invoke('show_main', { tab: 'taskbar' })))));
+    foot(footKey('Task Manager', openTaskManager), footKey('Windows settings', () => open('taskbar')), footKey('Taskbar page', () => invoke('show_main', { tab: 'taskbar' })))));
 }
 
 // Up and down go through the rows, left and right along a row's keys. Lists and sliders keep
 // the arrow keys for themselves.
+const ROWS = '.bar-row, .pop-foot, .live-tiles';
 function moveInPanel(e) {
   const at = document.activeElement, step = { ArrowDown: 1, ArrowUp: -1, ArrowRight: 1, ArrowLeft: -1 }[e.key];
   if (!step || at?.matches('select, input[type="range"]')) return;
@@ -78,10 +75,11 @@ function moveInPanel(e) {
   e.preventDefault();
   let stops;
   if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-    stops = $$('.btn:not([disabled])', at?.closest('.bar-row') || el('i'));
+    stops = $$('button:not([disabled])', at?.closest(ROWS) || el('i'));
   } else {
-    const group = at?.closest('.bar-row');
-    stops = [...$$('.pop-tabs [aria-selected="true"], .bar-row, .bar-hide input, .mode-line :is(input, select), .pop-switches input, .settings-link, .menu button:not([disabled])', pop)].map((n) => (!n.matches('.bar-row') ? n : n === group ? at : $('.btn[aria-pressed="true"]:not([disabled])', n) || $('.btn:not([disabled])', n))).filter(Boolean);
+    const group = at?.closest(ROWS);
+    stops = $$(`.pop-tabs [aria-selected="true"], ${ROWS}, .bar-hide input, .slim-row > * input, .mode-line :is(input, select), .fold, .pop-switches input, .settings-link, .distro-row`, pop).filter((n) => n.offsetParent && !n.disabled)
+      .map((n) => (!n.matches(ROWS) ? n : n === group ? at : $('.btn[aria-pressed="true"]:not([disabled])', n) || $('button:not([disabled])', n))).filter(Boolean);
   }
   if (stops.length) stops[(stops.indexOf(at) + step + stops.length) % stops.length].focus();
 }
@@ -90,6 +88,11 @@ async function loadBoard() { try { board = await invoke('get_switches'); } catch
 
 const kv = (v, k) => el('div', { class: 'kv' }, el('b', {}, v), el('span', {}, k));
 const item = (label, onclick, hint, disabled) => el('button', { type: 'button', onclick, disabled: !!disabled }, el('span', {}, label), hint ? el('small', {}, hint) : null);
+
+// The last row of the panel: one slim line, on every tab.
+const openTaskManager = () => invoke('open_task_manager').then(() => invoke('hide_popup')).catch((e) => toast(e, true));
+const footKey = (label, onclick) => el('button', { type: 'button', 'data-k': 'foot-' + label, onclick }, label);
+const foot = (...keys) => el('div', { class: 'pop-foot', role: 'group', 'aria-label': 'Ace Rig' }, keys);
 
 // Memory and processor sliders with the presets, applied from here without opening the window.
 let liveNote = '';
@@ -102,7 +105,7 @@ function limitsPanel(s) {
   const memIn = el('input', { type: 'range', 'data-ace': true, min: 1, max: memMax, value: Math.min(Math.round(s.limit_mem_gb || totalGb / 2), memMax), 'aria-label': 'Memory limit in GB' });
   const cpuIn = el('input', { type: 'range', 'data-ace': true, min: 1, max: cores, value: Math.min(s.limit_cpus || cores, cores), 'aria-label': 'Processor limit' });
   const memOut = el('b'), cpuOut = el('b');
-  const status = el('p', { class: 'muted live-note', id: 'p-live', role: 'status' }, liveNote || (s.wsl_running ? 'Applies at once, except memory for programs started from a terminal: that needs a WSL restart.' : 'WSL is stopped. Changes apply when it next starts.'));
+  const status = el('p', { class: 'muted live-note', id: 'p-live', role: 'status' }, liveNote || (s.wsl_running ? 'Applies at once. Memory for programs started from a terminal needs a WSL restart.' : 'WSL is stopped. Changes apply when it next starts.'));
   const presets = (settings?.presets || []).map((p) => {
     const k = key(p.name, () => apply(p.memory_gb, p.processors));
     k.title = `${p.memory_gb} GB / ${p.processors} threads`;
@@ -133,34 +136,71 @@ function limitsPanel(s) {
   memIn.oninput = cpuIn.oninput = show;
   memIn.onchange = cpuIn.onchange = () => apply(memIn.value, cpuIn.value);
   show();
+  const group = cassette(presets);
+  group?.setAttribute('aria-label', 'Profile');
   return el('div', { class: 'ace-controls pop-limits' },
-    el('div', { class: 'slider-head' }, el('span', { class: 'pixel muted' }, 'Memory'), memOut), memIn,
-    el('div', { class: 'slider-head' }, el('span', { class: 'pixel muted' }, 'Processors'), cpuOut), cpuIn,
-    presets.length ? cassette(presets) : null,
+    el('label', { class: 'slim-row' }, el('span', {}, 'Memory'), memIn, memOut),
+    el('label', { class: 'slim-row' }, el('span', {}, 'Processors'), cpuIn, cpuOut),
+    group ? el('div', { class: 'bar-row slim-row' }, el('span', { 'aria-hidden': 'true' }, 'Profile'), group) : null,
     status);
 }
+
+// WSL's own history, against what it may use, and its distros.
+const wslMax = { cpu: (s) => (s.limit_cpus || s.cores || 1) / (s.cores || 1), mem: (s) => (s.limit_mem_gb ? s.limit_mem_gb * GB : s.host_mem_total) || 1 };
+const wslCharts = (s) => (!s.wsl_running ? null : [['cpu', 'Processor'], ['mem', 'Memory']].map(([k, title]) => el('section', { class: 'chart' },
+  el('div', { class: 'chart-head' }, el('span', {}, 'WSL ' + title.toLowerCase()), el('b', { id: 'wsl-big-' + k }), el('small', { class: 'muted' }, k === 'cpu' ? `of its ${s.limit_cpus || s.cores} threads` : `of ${fmtGb(wslMax.mem(s), 0)}`)),
+  el('canvas', { id: 'wsl-' + k, role: 'img', 'aria-label': `WSL ${title.toLowerCase()} history`, 'data-span': 'grow' }))));
+function drawWsl(s) {
+  if (!$('#wsl-cpu')) return;
+  for (const k of ['cpu', 'mem']) {
+    $('#wsl-big-' + k).textContent = k === 'cpu' ? fmtPct(s.wsl_cpu / wslMax.cpu(s)) : fmtGb(s.wsl_mem);
+    plot($('#wsl-' + k), [{ values: history.map(METRICS[k].wsl), colour: cssVar('--accent'), fill: 0.34 }], wslMax[k](s));
+  }
+}
+function distroRows(s) {
+  const row = (id, name, state) => el('button', { type: 'button', class: 'distro-row', 'data-k': 'distro-' + id, title: 'Open Distros', onclick: () => invoke('show_main', { tab: 'distros' }) }, el('span', {}, name), el('small', { class: 'muted' }, state));
+  const some = s.distros.slice(0, s.distros.length > 4 ? 3 : 4);
+  return el('div', { class: 'distro-rows' }, some.map((d) => row(d.name, d.name, d.state)), s.distros.length > some.length ? row('', `${s.distros.length - some.length} more`, '') : null);
+}
+
+// This PC: every chart takes its share of the height. Disk space hardly moves, so it is a bar.
+const chartHead = (k) => el('div', { class: 'chart-head' }, el('span', {}, METRICS[k].title), el('b', { id: 'pc-big-' + k }), el('small', { class: 'muted', id: 'pc-sub-' + k }));
+const pcCharts = (shown) => el('div', { class: 'pop-charts', role: 'tabpanel' },
+  shown.map((k) => el('section', { class: 'chart' }, chartHead(k), el('canvas', { id: 'pc-' + k, role: 'img', 'aria-label': METRICS[k].title + ' history', 'data-span': 'grow' }))),
+  el('section', { class: 'chart is-disk' }, chartHead('disk'), el('div', { class: 'disk-bar', 'aria-hidden': 'true' }, el('i', { id: 'pc-disk-all' }), el('i', { class: 'w', id: 'pc-disk-wsl' }))));
+function drawPc(s, shown) {
+  for (const k of [...shown, 'disk']) {
+    const m = METRICS[k], part = wslPart(m, s), more = k === 'net' ? m.sub(s) : k === 'gpu' ? fmtGb(s.gpu_mem) + ' in use' : unitOf(m, s);
+    $('#pc-big-' + k).textContent = m.big(s);
+    // WSL's share has the colour of its line, which is all the key a chart needs.
+    $('#pc-sub-' + k).replaceChildren(more, ...(part ? [el('span', { class: 'w-part' }, part)] : []));
+    if (k !== 'disk') drawChart($('#pc-' + k), k);
+  }
+  const share = (b) => (100 * b) / (s.host_disk_total || 1) + '%';
+  $('#pc-disk-all').style.width = share(s.host_disk_used);
+  $('#pc-disk-wsl').style.width = share(hasWsl(s) ? s.wsl_disk : 0);
+}
+// The screens' brightness belongs with the other display settings.
+function withScreens(groups) { const part = screensPart(), at = part && groups.find((g) => $('h2', g).textContent === 'Display'); if (at) $('h2', at).after(part); return groups; }
+function showTab(id) { menuTab = id; openTab(); built = ''; build(); $('.pop-tabs [aria-selected=true]', pop)?.focus(); }
 
 function build() {
   if (mode === 'taskbar') { buildTaskbar(); return; }
   const s = snap;
   if (!s) return;
+  // Redrawing would drop a slider that is being dragged. The next look at the PC draws it.
+  if ($('input[type="range"]:active', pop)) return;
   if (mode === 'menu') {
     if (!menuTabs().some(([id]) => id === menuTab)) menuTab = 'quick';
     const linux = hasWsl(s), shown = ['cpu', 'mem', 'gpu', 'net'].filter((k) => !METRICS[k].seen || METRICS[k].seen(s));
-    const sig = 'menu' + menuTab + JSON.stringify(menuTab === 'switches' ? board : 0) + (menuTab === 'quick' || menuTab === 'wsl' ? quickSig() + runningDistros(s).map((d) => d.name) + (s.wsl_running ? fmtGb(s.wsl_mem, 0) : '') : '') + linux + s.wsl_running + runningDistros(s).length + s.distros.length + s.limit_mem_gb + s.limit_cpus + shown + JSON.stringify(settings?.presets);
+    const sig = 'menu' + menuTab + JSON.stringify(menuTab === 'switches' ? [board, screensSig()] : 0) + (menuTab === 'quick' || menuTab === 'wsl' ? quickSig() + runningDistros(s).map((d) => d.name) + (s.wsl_running ? fmtGb(s.wsl_mem, 0) : '') : '') + linux + s.wsl_running + runningDistros(s).length + s.distros.length + s.limit_mem_gb + s.limit_cpus + s.distros.map((d) => d.name + d.state) + shown + JSON.stringify(settings?.presets);
     if (built !== sig) {
       built = sig;
-      const tab = (id, label) => el('button', { type: 'button', role: 'tab', 'aria-selected': String(menuTab === id), tabindex: menuTab === id ? 0 : -1, 'data-k': 'tab-' + id, onclick: () => { menuTab = id; openTab(); built = ''; build(); $('.pop-tabs [aria-selected=true]', pop)?.focus(); } }, label);
-      const body = menuTab === 'quick' ? quickPanel(s) : menuTab === 'pc'
-        ? el('div', { class: 'pop-charts', role: 'tabpanel' },
-          ...shown.map((k) => el('section', {},
-            el('div', { class: 'chart-head' }, el('span', { class: 'pixel muted' }, METRICS[k].title), el('b', { id: 'pc-big-' + k }), el('small', { class: 'muted', id: 'pc-sub-' + k })),
-            el('canvas', { id: 'pc-' + k, role: 'img', 'aria-label': METRICS[k].title + ' history' }))),
-          linux ? legend(s) : null)
+      const tab = (id, label) => el('button', { type: 'button', role: 'tab', 'aria-selected': String(menuTab === id), tabindex: menuTab === id ? 0 : -1, 'data-k': 'tab-' + id, onclick: () => showTab(id) }, label);
+      const body = menuTab === 'quick' ? quickPanel(s) : menuTab === 'pc' ? pcCharts(shown)
         : menuTab === 'switches'
-          ? el('div', { class: 'ace-controls pop-switches', role: 'tabpanel' }, board ? switchRows(board, (b) => { board = b; built = ''; build(); }, true, openTaskbar) : el('p', { class: 'muted' }, 'Reading Windows settings...'))
-          : el('div', { role: 'tabpanel' }, limitsPanel(s), el('div', { class: 'ace-controls pop-limits pop-quick' }, linuxPart(s, quick)), el('div', { class: 'menu' },
-            item('Distros', () => invoke('show_main', { tab: 'distros' }), s.distros.length + ' registered')));
+          ? el('div', { class: 'ace-controls pop-switches', role: 'tabpanel' }, board ? withScreens(switchRows(board, (b) => { board = b; built = ''; build(); }, true, openTaskbar)) : el('p', { class: 'muted' }, 'Reading Windows settings...'))
+          : el('div', { class: 'pop-wsl', role: 'tabpanel' }, limitsPanel(s), el('div', { class: 'ace-controls pop-limits pop-quick' }, linuxPart(s, quick)), wslCharts(s), distroRows(s));
       body.classList.add('pop-body');
       // The same place in the list, unless another tab was opened.
       const old = $('.pop-body', pop), top = old?.dataset.tab === menuTab ? old.scrollTop : 0;
@@ -169,25 +209,13 @@ function build() {
         el('header', {}, wordmark(), el('span', { class: 'muted', id: 'p-state' })),
         el('div', { class: 'pop-tabs', role: 'tablist', 'aria-label': 'Tray menu sections' }, menuTabs().map(([id, label]) => tab(id, label))),
         body,
-        el('div', { class: 'menu', role: 'menu' },
-          el('hr'),
-          item('Open Ace Rig', () => invoke('show_main', { tab: 'overview' })),
-          // The Quick tab has a key for it.
-          menuTab === 'quick' ? null : item('Task Manager', () => invoke('open_task_manager').then(() => invoke('hide_popup')).catch((e) => toast(e, true))),
-          item('Options', () => invoke('show_main', { tab: 'options' })),
-          item('Quit', () => invoke('quit')))));
+        foot(footKey('Open Ace Rig', () => invoke('show_main', { tab: 'overview' })), footKey('Task Manager', openTaskManager), footKey('Options', () => invoke('show_main', { tab: 'options' })), footKey('Quit', () => invoke('quit')))));
       body.scrollTop = top;
     }
     $('#p-state').textContent = !linux ? '' : s.wsl_running ? `WSL ${fmtGb(s.wsl_mem)}` : 'WSL stopped';
-    if (menuTab === 'pc') {
-      for (const k of shown) {
-        const m = METRICS[k];
-        $('#pc-big-' + k).textContent = m.big(s);
-        // WSL's share says more than the free space, when there is one.
-        $('#pc-sub-' + k).textContent = wslPart(m, s) || (k === 'net' ? m.sub(s) : k === 'gpu' ? fmtGb(s.gpu_mem) + ' in use' : unitOf(m, s));
-        drawChart($('#pc-' + k), k);
-      }
-    }
+    if (menuTab === 'pc') drawPc(s, shown);
+    if (menuTab === 'quick') drawTiles(s);
+    if (menuTab === 'wsl') drawWsl(s);
     return;
   }
   if (mode === 'game') {
@@ -224,9 +252,9 @@ function build() {
   if (built !== mode + linux) {
     built = mode + linux;
     pop.replaceChildren(
-      el('header', {}, el('span', { class: 'pixel' }, m.title), el('span', { class: 'muted' }, 'This PC')),
+      el('header', { class: 'is-detail' }, el('span', { class: 'pixel' }, m.title), el('span', { class: 'muted' }, 'This PC')),
       el('div', {}, el('span', { class: 'big', id: 'p-big' }), ' ', el('span', { class: 'muted', id: 'p-unit' })),
-      el('canvas', { id: 'p-chart', 'aria-label': m.title + ' history' }),
+      el('canvas', { id: 'p-chart', role: 'img', 'aria-label': m.title + ' history', 'data-span': 'grow' }),
       legend(s, m.solo),
       el('div', { class: 'grid', id: 'p-grid' }),
       el('div', { class: 'foot' }, cassette(
@@ -267,11 +295,14 @@ async function matchTaskbar() {
   for (const [p, v] of Object.entries(vars)) root.style.setProperty(p, v);
   applyTheme(theme || settings?.theme);
   document.body.classList.toggle('is-dock', !!look?.dock);
+  document.body.classList.toggle('is-accent', !!(look?.matched && look.accent));
+  document.body.classList.toggle('is-light', theme === 'light');
   dressed = sig;
   built = ''; if (snap) build();
 }
 // Fresh facts for the tab that is showing.
-function openTab() { asking = asked = null; if (menuTab === 'switches') loadBoard(); if (menuTab === 'quick' || menuTab === 'wsl') loadQuick(); }
+function openTab() { asking = asked = null; if (menuTab === 'switches') loadBoard(); if (menuTab === 'quick' || menuTab === 'wsl') loadQuick(); if (menuTab === 'quick' || menuTab === 'switches') loadScreens(); }
+screensDraw.on = quickDraw;
 (async function init() {
   settings = await invoke('get_settings');
   applyTheme(settings.theme);
@@ -297,7 +328,7 @@ function openTab() { asking = asked = null; if (menuTab === 'switches') loadBoar
     if (e.key === 'Escape') { if (mode === 'menu' && asking) ask(null); else if (mode === 'game') invoke('game_choice', { choice: 'leave' }); else invoke('hide_popup'); }
     if (mode === 'taskbar') moveInPanel(e);
     if (mode === 'game' && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { const items = $$('.menu button', pop); const i = items.indexOf(document.activeElement); items[(i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus(); e.preventDefault(); }
-    if (mode === 'menu' && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && document.activeElement?.getAttribute('role') === 'tab') { { const order = menuTabs().map(([id]) => id); menuTab = order[(order.indexOf(menuTab) + (e.key === 'ArrowRight' ? 1 : -1) + order.length) % order.length]; openTab(); } built = ''; build(); $('.pop-tabs [aria-selected=true]', pop)?.focus(); e.preventDefault(); }
+    if (mode === 'menu' && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && document.activeElement?.getAttribute('role') === 'tab') { const order = menuTabs().map(([id]) => id); showTab(order[(order.indexOf(menuTab) + (e.key === 'ArrowRight' ? 1 : -1) + order.length) % order.length]); e.preventDefault(); }
     else if (mode === 'menu') moveInPanel(e);
   });
 })();

@@ -53,11 +53,20 @@ pub struct Dock {
     pub taskbar_with_start: bool,
     /// The user has seen the dock and said that it stays. Until then it goes by itself.
     pub kept: bool,
+    /// The shortcut that always turns it off, one of `ESCAPES`.
+    pub escape: String,
+}
+
+/// Every one with Ctrl, Alt and Shift, and the key's number in Windows. Few programs use these.
+pub const ESCAPES: [(&str, u32); 4] = [("Ctrl+Alt+Shift+D", 0x44), ("Ctrl+Alt+Shift+K", 0x4b), ("Ctrl+Alt+Shift+Home", 0x24), ("Ctrl+Alt+Shift+F9", 0x78)];
+
+pub fn escape_key(name: &str) -> u32 {
+    ESCAPES.iter().find(|e| e.0 == name).unwrap_or(&ESCAPES[0]).1
 }
 
 impl Default for Dock {
     fn default() -> Self {
-        Dock { on: false, version: VERSION, layout: "split".into(), strips: preset("split").unwrap_or_default(), pins: Vec::new(), taskbar_with_start: false, kept: false }
+        Dock { on: false, version: VERSION, layout: "split".into(), strips: preset("split").unwrap_or_default(), pins: Vec::new(), taskbar_with_start: false, kept: false, escape: ESCAPES[0].0.into() }
     }
 }
 
@@ -443,6 +452,9 @@ impl Dock {
         if self.layout != "own" && preset(&self.layout).is_none() {
             self.layout = "own".into();
         }
+        if !ESCAPES.iter().any(|e| e.0 == self.escape) {
+            self.escape = ESCAPES[0].0.into();
+        }
         clean_strips(&mut self.strips);
         self.pins.truncate(MOST_PINS);
         let mut seen: Vec<String> = Vec::new();
@@ -657,6 +669,14 @@ mod tests {
         for bad in ["", "{}", "[]", r#"{"format":"ace-rig-dock","version":99,"strips":[{}]}"#, r#"{"format":"ace-rig-dock","version":1,"strips":[]}"#] {
             assert!(other.import(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn there_is_always_a_shortcut_to_turn_it_off() {
+        let read = |v: Value| lenient(v).unwrap().escape;
+        assert_eq!(read(serde_json::json!({ "escape": "Ctrl+Alt+Shift+K" })), "Ctrl+Alt+Shift+K");
+        assert_eq!((read(serde_json::json!({ "escape": "D" })), read(serde_json::json!({}))), (ESCAPES[0].0.into(), ESCAPES[0].0.into()));
+        assert_eq!((escape_key("Ctrl+Alt+Shift+K"), escape_key("")), (0x4b, 0x44));
     }
 
     #[test]

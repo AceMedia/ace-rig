@@ -25,7 +25,7 @@ pub mod shell;
 
 use crate::taskbar::BarNow;
 use crate::{bar, game, store_settings, AppState};
-use model::{Dock, Pin, KINDS, PRESETS, WORDS};
+use model::{Dock, Pin, ESCAPES, KINDS, PRESETS, WORDS};
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -76,9 +76,11 @@ mod running {
 
     pub fn apply(_app: &AppHandle) {}
     pub fn switch_off(_app: &AppHandle, _why: Option<String>) {}
-    pub fn unblock() {}
+    pub fn unblock(_was_on: bool) {}
     pub fn turned_off() {}
-    pub fn kept() {}
+    pub fn kept() -> bool {
+        true
+    }
     pub fn trial() -> Option<u64> {
         None
     }
@@ -88,15 +90,12 @@ mod running {
     pub fn bare() -> bool {
         false
     }
-    pub fn key_taken() -> bool {
+    pub fn key_taken(_name: &str) -> bool {
         false
     }
     pub fn start(_app: &AppHandle) {}
     pub fn stop() {}
 }
-
-/// The shortcut that always turns the dock off. The keeper in `running` has it.
-pub const ESCAPE: &str = "Ctrl+Alt+Shift+D";
 
 pub fn start(app: &AppHandle) {
     running::start(app);
@@ -162,8 +161,8 @@ pub struct DockState {
     stays: Option<&'static str>,
     /// Seconds left to say that the dock is to be kept. After that it goes by itself.
     trial: Option<u64>,
-    /// The emergency shortcut, and whether another program has it.
-    escape: &'static str,
+    /// The emergency shortcuts to choose from, and whether another program has the chosen one.
+    escapes: Vec<&'static str>,
     escape_taken: bool,
     kinds: Vec<Kind>,
     presets: Vec<Preset>,
@@ -180,8 +179,8 @@ fn state(app: &AppHandle) -> DockState {
         waiting: bar::dock_waits(app),
         stays: bar::dock_unguarded().or(running::bare().then_some(BARE)),
         trial: running::trial(),
-        escape: ESCAPE,
-        escape_taken: running::key_taken(),
+        escapes: ESCAPES.iter().map(|e| e.0).collect(),
+        escape_taken: running::key_taken(&dock.escape),
         kinds: KINDS.iter().map(|k| Kind { id: k.0, name: k.1, ready: k.2 }).collect(),
         presets: PRESETS.iter().map(|p| Preset { id: p.0, name: p.1, about: p.2, strips: model::preset(p.0).unwrap_or_default() }).collect(),
         words: WORDS.to_vec(),
@@ -223,9 +222,9 @@ pub fn dock_state(app: AppHandle) -> DockState {
 pub async fn dock_on(app: AppHandle, window: tauri::WebviewWindow, on: bool) -> Result<DockState, String> {
     from_main(&window)?;
     change(app, move |d| {
-        d.on = on;
+        let was = std::mem::replace(&mut d.on, on);
         if on {
-            running::unblock();
+            running::unblock(was);
         } else {
             running::turned_off();
         }
@@ -240,11 +239,10 @@ pub async fn dock_keep(app: AppHandle, window: tauri::WebviewWindow, keep: bool)
     from_main(&window)?;
     if keep {
         return change(app, |d| {
-            if !d.on {
+            if !d.on || !running::kept() {
                 return Err("The dock was already turned off again.".into());
             }
             d.kept = true;
-            running::kept();
             Ok(())
         })
         .await;
@@ -299,6 +297,17 @@ pub async fn dock_with_start(app: AppHandle, window: tauri::WebviewWindow, on: b
     from_main(&window)?;
     change(app, move |d| {
         d.taskbar_with_start = on;
+        Ok(())
+    })
+    .await
+}
+
+/// Another shortcut to turn it off with.
+#[tauri::command]
+pub async fn dock_escape(app: AppHandle, window: tauri::WebviewWindow, key: String) -> Result<DockState, String> {
+    from_main(&window)?;
+    change(app, move |d| {
+        d.escape = ESCAPES.iter().find(|e| e.0 == key).ok_or("There is no such shortcut.")?.0.into();
         Ok(())
     })
     .await

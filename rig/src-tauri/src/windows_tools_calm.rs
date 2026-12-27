@@ -239,6 +239,28 @@ impl Calm {
     }
 }
 
+#[derive(Debug, PartialEq)]
+pub enum Set {
+    There,
+    /// The window it goes under has just closed. The next look has another.
+    Later,
+    /// Windows does not have it there. Left where it was, it could lie over the window in use.
+    Refused,
+}
+
+/// Puts a shade down. Once more before it gives up, as going without it shows.
+pub fn set_down(mut put: impl FnMut() -> bool, gone: impl Fn() -> bool) -> Set {
+    for _ in 0..2 {
+        if put() {
+            return Set::There;
+        }
+        if gone() {
+            return Set::Later;
+        }
+    }
+    Set::Refused
+}
+
 /// The dark over one screen.
 pub struct Shade {
     pub over: Overlay,
@@ -278,6 +300,24 @@ impl Shade {
         }
         self.level != self.goal
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_shade_that_is_refused_is_tried_once_more_then_taken_away() {
+    let tries = std::cell::Cell::new(0);
+    let on = |n: u32| {
+        tries.set(0);
+        let tries = &tries;
+        move || {
+            tries.set(tries.get() + 1);
+            tries.get() == n
+        }
+    };
+    assert_eq!((set_down(on(1), || false), tries.get()), (Set::There, 1));
+    assert_eq!((set_down(on(2), || false), tries.get()), (Set::There, 2));
+    assert_eq!((set_down(on(9), || false), tries.get()), (Set::Refused, 2));
+    assert_eq!((set_down(on(9), || true), tries.get()), (Set::Later, 1));
 }
 
 #[cfg(test)]

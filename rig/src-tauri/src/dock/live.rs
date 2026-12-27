@@ -79,6 +79,12 @@ impl Live {
     }
 }
 
+/// Whether what is set for a time is due, and then it is set no more. Not while it may not be yet:
+/// it stays set.
+pub fn due(when: &mut Option<u64>, now: u64, may: bool) -> bool {
+    may && when.take_if(|t| now >= *t).is_some()
+}
+
 /// How often it ended by itself. After a few times in a row it stays off until it is turned on.
 #[derive(Default)]
 pub struct Falls(pub(super) u32);
@@ -191,6 +197,14 @@ mod tests {
         assert_eq!(live.lost(3_601_000), None);
         assert_eq!(live.lost(3_606_000), None, "and it starts to count anew");
         assert_eq!(live.lost(3_607_000), Some(1));
+    }
+
+    #[test]
+    fn no_new_try_while_the_old_one_is_there() {
+        let mut at = Some(2000);
+        assert!(!due(&mut at, 1999, true) && !due(&mut at, 60_000, false));
+        assert!(due(&mut at, 60_001, true), "as soon as it has gone");
+        assert!(!due(&mut at, 60_002, true), "once");
     }
 
     #[test]

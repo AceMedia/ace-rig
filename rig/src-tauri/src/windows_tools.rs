@@ -17,17 +17,18 @@ use std::sync::Mutex;
 pub type Rect = (i32, i32, i32, i32);
 
 /// id, name, help. Each is a switch of its own.
-const TOOLS: [(&str, &str, &str); 6] = [
+const TOOLS: [(&str, &str, &str); 7] = [
     ("pin", "Keep windows on top", "A pin at the top of the window shows it is staying above the others."),
     ("snap", "Arrange windows", "Layouts Windows does not have. Turning this off puts windows back unless you have moved them since."),
     ("opacity", "See-through windows", "Fades the window in front in steps, down to a fifth."),
     ("mute", "Mute the app in front", "Silences one app and leaves the rest playing."),
     ("border", "Border on the active window", "In your Windows accent colour. Not shown on maximised windows or over full-screen games. An outline chosen under Style takes its place."),
     ("dim", "Dim everything else", "Darkens whatever is behind the active window. Not shown over full-screen games."),
+    ("screens", "Screen brightness", "Shortcuts for all screens together, also during a game. The sliders are under Quick switches."),
 ];
 
 /// id, the tool it belongs to, name. These are what a shortcut or a menu can run.
-const ACTIONS: [(&str, &str, &str); 16] = [
+const ACTIONS: [(&str, &str, &str); 18] = [
     ("pin", "pin", "Keep on top, or stop"),
     ("left_third", "snap", "Left third"),
     ("middle_third", "snap", "Middle third"),
@@ -44,6 +45,8 @@ const ACTIONS: [(&str, &str, &str); 16] = [
     ("fainter", "opacity", "More see-through"),
     ("clearer", "opacity", "Less see-through"),
     ("mute", "mute", "Mute the app, or unmute"),
+    ("brighter", "screens", "Brighter"),
+    ("darker", "screens", "Darker"),
 ];
 const KEY: &str = "key:";
 /// A window never fades below this, so it cannot be lost.
