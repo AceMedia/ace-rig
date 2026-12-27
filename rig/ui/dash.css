@@ -41,6 +41,26 @@ body.dash { overflow: hidden; }
 .dash-tile .cassette-aperture { display: flex; }
 body.dash .dash-tile .ace-cassette > .cassette-aperture > .btn { --key: clamp(36px, 34cqh, 60px); --u: 1px; --d: 3px; --arc-face-h: var(--key); --arc-shift: 2px; flex: 1 1 0; min-width: 0; box-sizing: border-box; height: var(--key); min-height: var(--key); min-block-size: var(--key); margin: 0; justify-content: center; }
 @container (max-height: 96px) { .dash-tile.kind-power > .label, .dash-tile.kind-mode > .label, .dash-tile .why { display: none; } }
-.dash-tile .screen-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 10px; min-height: 36px; }
+/* The usual slider, for a finger: a taller bar to aim at and a knob wide enough to carry the
+   number. The number is laid over the knob and follows it; `--v` is how far along it is, 0 to 1.
+   `touch-action: none` keeps a drag on it from being taken for a swipe. */
+.dash-tile .screen-line { --knob: 3.6em; position: relative; display: block; font-size: 18px; }
 .dash-tile .screen-line > span:first-child { display: none; }
-.dash-tile .screen-line > b { min-width: 44px; text-align: right; font-variant-numeric: tabular-nums; }
+.dash-tile .screen-line .ace-range-well { display: block; width: 100%; }
+body.dash .dash-tile .ace-range { display: block; width: 100%; min-block-size: clamp(40px, 34cqh, 56px); margin: 0; touch-action: none; }
+body.dash .dash-tile .ace-range::-webkit-slider-thumb { inline-size: var(--knob); block-size: 2.1em; margin-block-start: -.85em; }
+.dash-tile .screen-line > b { position: absolute; top: 50%; left: calc(var(--knob) / 2 + (100% - var(--knob)) * var(--v, 0)); transform: translate(-50%, -50%); font-size: 14px; font-variant-numeric: tabular-nums; pointer-events: none; white-space: nowrap; }
+@container (max-height: 70px) { .dash-tile.kind-brightness > .label { display: none; } }
+/* Arranging, on the dashboard itself: the grid shows its cells, each tile lies under a cover
+   that is dragged, and a bar along the bottom adds tiles and ends it. */
+.arranging .dash-grid { background-image: linear-gradient(to right, var(--hairline) 1px, transparent 1px), linear-gradient(to bottom, var(--hairline) 1px, transparent 1px); background-size: calc(100% / var(--cols)) 100%, 100% calc(100% / var(--rows)); }
+.arranging .dash-tile { opacity: .5; }
+.dash-cover { position: relative; z-index: 2; margin: 6px; min-width: 0; min-height: 0; display: grid; place-items: center; border: 1px solid var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); cursor: grab; touch-action: none; user-select: none; }
+.dash-cover:active { cursor: grabbing; background: color-mix(in srgb, var(--accent) 22%, transparent); }
+.dash-cover > .label { padding: 3px 8px; background: var(--bg); color: var(--ink); pointer-events: none; }
+.dash-cover .gone { all: unset; position: absolute; top: 0; right: 0; width: 44px; height: 44px; display: grid; place-items: center; font-size: 24px; line-height: 1; color: var(--ink); background: var(--bg-2); border-left: 1px solid var(--accent); border-bottom: 1px solid var(--accent); cursor: pointer; }
+.dash-cover .grip { position: absolute; right: 0; bottom: 0; width: 44px; height: 44px; cursor: nwse-resize; background: linear-gradient(135deg, transparent 50%, var(--accent) 50%); }
+.dash-arrange-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 6px 6px 2px; }
+.dash-arrange-bar > .label { color: var(--muted); }
+.dash-arrange-bar .ace-cassette { margin: 0; }
+.dash-arrange-bar .ace-cassette:last-child { margin-left: auto; }

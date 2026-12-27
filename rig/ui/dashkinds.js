@@ -22,3 +22,44 @@ function dashRoom(page, w, h) {
   for (let y = 0; y + h <= page.rows; y++) for (let x = 0; x + w <= page.columns; x++) if (dashFits(page, { id: '', x, y, w, h })) return { x, y };
   return null;
 }
+// Moves or resizes a tile by so many cells, if it then still fits. Says whether it did.
+function dashShift(page, t, dx, dy, dw, dh) {
+  const min = DASH_KINDS[t.kind].min, next = { ...t, x: t.x + dx, y: t.y + dy, w: Math.max(min[0], t.w + dw), h: Math.max(min[1], t.h + dh) };
+  if (!dashFits(page, next)) return false;
+  Object.assign(t, next);
+  return true;
+}
+// A drag on a tile, on the plan in the main window or on the dashboard itself: `box` is what is
+// dragged, `grip` its corner for resizing, `area` the grid it lies on. Each way goes by itself,
+// so a tile slides along another that is in its way. `moved` is told at each step, `done` at
+// the end with whether anything changed.
+function dashDrag(page, t, box, grip, area, moved, done) {
+  box.addEventListener('pointerdown', (e) => {
+    if (e.button || e.target.closest('button:not(.dash-plan-tile)') && e.target.closest('button') !== box) return;
+    const r = area.getBoundingClientRect(), cell = [r.width / page.columns, r.height / page.rows], from = { ...t }, sizing = e.target === grip;
+    let changed = false;
+    box.setPointerCapture(e.pointerId);
+    box.onpointermove = (m) => {
+      const dx = Math.round((m.clientX - e.clientX) / cell[0]), dy = Math.round((m.clientY - e.clientY) / cell[1]);
+      const want = sizing ? [0, 0, from.x + from.w + dx - t.x - t.w, from.y + from.h + dy - t.y - t.h] : [from.x + dx - t.x, from.y + dy - t.y, 0, 0];
+      const went = [dashShift(page, t, want[0], 0, want[2], 0), dashShift(page, t, 0, want[1], 0, want[3])];
+      if (went.some(Boolean)) { changed = true; moved(); }
+    };
+    box.onpointerup = box.onpointercancel = () => { box.onpointermove = box.onpointerup = box.onpointercancel = null; done(changed); };
+  });
+}
+// A new tile of this kind where there is room: its usual size, or the least it can do with.
+// Gives the tile, or the reason there is none.
+function dashNewTile(page, kind, options = {}) {
+  const k = DASH_KINDS[kind];
+  if (page.tiles.length >= 40) return 'A page holds 40 tiles at most.';
+  const size = [[k.w, k.h], [k.min[0], k.h], k.min].map(([w, h]) => [Math.min(w, page.columns), Math.min(h, page.rows)]).find(([w, h]) => dashRoom(page, w, h));
+  if (!size) return 'There is no room left on this page. Make a tile smaller, or add a page.';
+  let id = 't1';
+  for (let n = 1; page.tiles.some((t) => t.id === id); n++) id = 't' + n;
+  const t = { id, kind, ...dashRoom(page, ...size), w: size[0], h: size[1], options };
+  page.tiles.push(t);
+  return t;
+}
+// What to add, in the order it is offered: [kind, name, options].
+const DASH_ADDS = [...DASH_METRICS.map(([m, text]) => ['chart', text, { metric: m }]), ...Object.entries(DASH_KINDS).filter(([k]) => k !== 'chart').map(([k, v]) => [k, v.name, {}])];

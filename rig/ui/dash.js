@@ -7,6 +7,8 @@ let wait = false;     // a change is on its way
 let pages = [];
 let at = 0;           // the page in view
 let drawn = '';       // what the tiles with keys were last drawn from
+let arranging = false; // the tiles are being moved about, here on the dashboard
+let saving = 0;
 const stage = $('#dash');
 
 // ---------- what each kind draws ----------
@@ -40,6 +42,14 @@ function pickMode(v) {
 }
 const reading = () => [el('p', { class: 'why' }, 'Reading Windows settings...')];
 
+// The usual slider, for a finger: its knob is wide enough to carry the number, which rides on
+// it, and a drag along it is the slider's and never a swipe (dash.css).
+function slider(line) {
+  const input = $('input', line), place = () => line.style.setProperty('--v', String(input.value / 100));
+  input.addEventListener('input', place);
+  place();
+  return line;
+}
 const KINDS = {
   clock: {
     make: () => [el('div', { class: 'time' }), el('div', { class: 'date' })],
@@ -89,8 +99,9 @@ const KINDS = {
       const bright = canSet('brightness'), many = bright.length > 1;
       if (!bright.length) return [el('span', { class: 'pixel label' }, 'Brightness'), el('p', { class: 'why' }, screens ? 'No screen here lets Windows set its brightness.' : 'Asking the screens...')];
       const mean = Math.round(bright.reduce((n, s) => n + s.brightness.percent, 0) / bright.length);
+      const id = many ? null : bright[0].id;
       return [el('span', { class: 'pixel label' }, many ? 'Brightness, all screens' : 'Brightness'),
-        screenLine(many ? null : bright[0].id, 'brightness', { text: 'Brightness', aria: many ? 'Brightness of all screens' : `Brightness of ${bright[0].name}` }, mean)];
+        slider(screenLine(id, 'brightness', { text: 'Brightness', aria: many ? 'Brightness of all screens' : `Brightness of ${bright[0].name}` }, mean))];
     },
   },
   keys: {
@@ -120,12 +131,50 @@ function build() {
   const grid = el('div', { class: 'dash-grid', style: `grid-template-columns:repeat(${p.columns},minmax(0,1fr));grid-template-rows:repeat(${p.rows},minmax(0,1fr))` },
     tilesNow().map((t) => el('section', { class: `dash-tile kind-${t.kind}${t.kind === 'chart' ? ' card metric' : ''}${KINDS[t.kind].keys ? ' chooser' : ''}`, 'data-tile': t.id, 'aria-label': dashTileName(t), style: `grid-column:${t.x + 1} / span ${t.w};grid-row:${t.y + 1} / span ${t.h}` },
       KINDS[t.kind].keys ? [] : KINDS[t.kind].make(t))));
+  stage.classList.toggle('arranging', arranging);
+  if (arranging) {
+    grid.style.setProperty('--cols', p.columns); grid.style.setProperty('--rows', p.rows);
+    grid.append(...tilesNow().map((t) => arrangeTile(p, t, grid)));
+  }
   const dots = pages.length > 1 ? el('nav', { class: 'dash-dots', 'aria-label': 'Pages' }, pages.map((pg, i) => el('button', { type: 'button', 'aria-label': pg.name, title: pg.name, 'aria-current': i === at ? 'page' : false, onclick: () => turn(i) }))) : null;
-  stage.replaceChildren(grid, ...(dots ? [dots] : []));
+  stage.replaceChildren(grid, ...(arranging ? [arrangeBar(p)] : []), ...(dots ? [dots] : []));
   drawn = '';
   fill();
   drawKeys();
 }
+
+// ---------- arranging, on the dashboard itself ----------
+// A finger held still on the dashboard for a moment starts it. Each tile then lies under a
+// cover that is dragged to move it, with a corner to resize it and a key to remove it; a bar
+// along the bottom adds tiles and ends it. What a tile shows is chosen on the Dashboard page.
+function save() {
+  clearTimeout(saving);
+  saving = setTimeout(() => invoke('dash_layout', { pages }).catch((e) => toast(e, true)), 200);
+}
+function arrange(on) {
+  arranging = on;
+  build();
+}
+function arrangeTile(p, t, grid) {
+  const place = () => `grid-column:${t.x + 1} / span ${t.w};grid-row:${t.y + 1} / span ${t.h}`;
+  const grip = el('span', { class: 'grip', 'aria-hidden': 'true' });
+  const gone = el('button', { type: 'button', class: 'gone', 'aria-label': `Remove ${dashTileName(t)}`, 'data-k': 'arrange-remove-' + t.id, onclick: () => { p.tiles = p.tiles.filter((x) => x !== t); save(); build(); } }, '\u00d7');
+  const box = el('div', { class: 'dash-cover', 'data-k': 'arrange-' + t.id, style: place() }, el('span', { class: 'pixel label' }, dashTileName(t)), gone, grip);
+  dashDrag(p, t, box, grip, grid, () => { box.style.cssText = place(); const real = boxOf(t); if (real) real.style.cssText = place(); }, (changed) => { if (changed) { save(); fill(); } });
+  return box;
+}
+function arrangeBar(p) {
+  const adds = cassette(DASH_ADDS.map(([kind, text, options]) => {
+    const b = key(text, () => { const t = dashNewTile(p, kind, options); if (typeof t === 'string') toast(t, true); else { save(); build(); } }, 'btn-ghost');
+    b.dataset.k = `arrange-add-${kind}-${options.metric || ''}`;
+    return b;
+  }));
+  adds.setAttribute('aria-label', 'Add a tile');
+  const done = key('Done', () => arrange(false));
+  done.dataset.k = 'arrange-done';
+  return el('div', { class: 'dash-arrange-bar' }, el('span', { class: 'pixel label' }, 'Add'), adds, cassette(done));
+}
+
 function turn(to) {
   if (to < 0 || to >= pages.length || to === at) return;
   at = to;
@@ -157,9 +206,17 @@ async function quickDo(cmd, args) {
 }
 
 // A swipe along the screen turns the page. One that starts on a key or a slider is theirs.
-let swipe = null;
-stage.addEventListener('pointerdown', (e) => { swipe = e.target.closest('button, input, select') ? null : [e.clientX, e.clientY]; });
+// Held still for a moment instead, it starts the arranging.
+let swipe = null, hold = 0;
+stage.addEventListener('pointerdown', (e) => {
+  clearTimeout(hold);
+  swipe = arranging || e.target.closest('button, input, select, label') ? null : [e.clientX, e.clientY];
+  if (swipe) hold = setTimeout(() => { swipe = null; arrange(true); }, 650);
+});
+stage.addEventListener('pointermove', (e) => { if (swipe && Math.hypot(e.clientX - swipe[0], e.clientY - swipe[1]) > 12) clearTimeout(hold); });
+stage.addEventListener('pointercancel', () => { clearTimeout(hold); swipe = null; });
 stage.addEventListener('pointerup', (e) => {
+  clearTimeout(hold);
   if (!swipe) return;
   const dx = e.clientX - swipe[0], dy = e.clientY - swipe[1];
   swipe = null;
@@ -179,7 +236,8 @@ stage.addEventListener('pointerup', (e) => {
   setInterval(() => { for (const t of tilesNow()) if (t.kind === 'clock') KINDS.clock.fill(boxOf(t), t); }, 1000);
   listen('snapshot', (e) => { snap = e.payload; pushSnap(snap); fill(); });
   // The layout was changed on the Dashboard page.
-  listen('dash', (e) => { pages = e.payload; build(); });
+  // While it is being arranged here, what comes back is this window's own saving.
+  listen('dash', (e) => { if (arranging) return; pages = e.payload; build(); });
   addEventListener('resize', fill);
   screensDraw.on = drawKeys;
   loadScreens();
