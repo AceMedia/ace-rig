@@ -72,6 +72,28 @@ From then on the workflow builds with `src-tauri/tauri.updater.conf.json`, which
 
 To release: raise `version` in `tauri.conf.json`, `Cargo.toml` and `package.json`, merge, push the tag, then check and publish the draft. Only copies installed from a build that already has the public key can update themselves; earlier ones need the new installer run by hand once.
 
+## Debug link
+
+A coding tool on the same PC, such as Claude Code, can look into Ace Rig while it runs. It is off until you turn on **Options > Debug link**, or start Ace Rig with `--debug-link` for that run only.
+
+`ace-rig.exe --mcp` is a Model Context Protocol server on its standard input and output. The `.mcp.json` at the top of this repository names the installed copy, so Claude Code offers it when it is opened here. For another tool, or a copy somewhere else, give it the program and the one argument:
+
+```json
+{ "mcpServers": { "ace-rig": { "command": "C:\\path\\to\\ace-rig.exe", "args": ["--mcp"] } } }
+```
+
+| Tool | What it gives |
+|---|---|
+| `status` | Version, build, program path, how long it has run, its windows, whether the dock and taskbar hiding are on, the latest readings |
+| `log` | The end of `rig.log`, or only the lines with a word in them |
+| `windows` | Every window of the process, also hidden ones: handle, class, title, place and size |
+| `screenshot` | A PNG of one of Ace Rig's own windows: `main`, `popup`, `wallpaper`, `dock`, or a handle from `windows` |
+| `show` | Opens the main window on a page, opens the tray menu in a mode, or hides both |
+| `settings` | The settings as the running app holds them, whole or one part. Read only |
+
+What it cannot do: change a setting, press anything, run anything, or take a picture of a window that is not Ace Rig's. A picture is Windows' own picture of the window, taken without bringing it to the front. If that comes back empty, as it does for a window inside the desktop layer, the window's place is copied from the screen, and then whatever lies over it is in the picture. The answer says which it was.
+
+How it is kept to you: the running app listens on `127.0.0.1` only, on a port Windows picks, and writes the port and a 256-bit secret to `debug-link.json` in `%LOCALAPPDATA%\AceRig`, which other accounts cannot read. `--mcp` reads that file and passes each question on with the secret. A caller without the secret, a web page included, gets no answer at all. The file goes when the link is turned off or Ace Rig ends, and one left by a copy that was ended by force is removed at the next start.
 ## The part inside Explorer
 
 Windows 11 refuses to resize its taskbar from outside, so `taskbar-hook/dll` is loaded into Explorer to do it. `src-tauri/build.rs` builds it into `src-tauri/hook/`; Tauri puts it next to `ace-rig.exe` in `target/` and in the installer. Ace Rig loads a copy from `%LOCALAPPDATA%\AceRig\hook`, so an update can replace the installed file.

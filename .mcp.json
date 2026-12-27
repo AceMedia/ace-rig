@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "ace-rig": {
+      "command": "${LOCALAPPDATA}\\Ace Rig\\ace-rig.exe",
+      "args": ["--mcp"]
+    }
+  }
+}

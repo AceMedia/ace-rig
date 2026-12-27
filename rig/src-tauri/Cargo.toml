@@ -27,6 +27,7 @@ sysinfo = "0.33"
 # The three below are there for the updater and for pictures already. The weather on the dock uses
 # them too.
 flate2 = "1"
+getrandom = "0.3"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "system-proxy"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 
