@@ -8,13 +8,15 @@
 use super::ink;
 use super::pixels::{cassette, grain, halo, Pixels};
 use super::scene::{Node, Plate, What};
+use super::squircle::{self, Step};
 use crate::colour::{Colour, Fill};
 use std::collections::HashMap;
 use std::sync::Arc;
-use windows::core::{Interface, Result, HSTRING};
+use windows::core::{implement, Interface, Ref, Result, HSTRING};
+use windows::Graphics::IGeometrySource2D;
 use windows::Graphics::DirectX::{DirectXAlphaMode, DirectXPixelFormat};
-use windows::Win32::Foundation::{HMODULE, HWND, POINT};
-use windows::Win32::Graphics::Direct2D::Common::{D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_U};
+use windows::Win32::Foundation::{E_NOTIMPL, HMODULE, HWND, POINT};
+use windows::Win32::Graphics::Direct2D::Common::{D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_U};
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
 use windows::Win32::Graphics::Direct3D11::{D3D11CreateDevice, ID3D11Device, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_FLAG, D3D11_SDK_VERSION};
@@ -22,6 +24,7 @@ use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::System::WinRT::Composition::{ICompositionDrawingSurfaceInterop, ICompositorDesktopInterop, ICompositorInterop};
+use windows::Win32::System::WinRT::Graphics::Direct2D::{IGeometrySource2DInterop, IGeometrySource2DInterop_Impl};
 use windows::System::DispatcherQueueController;
 use windows::Win32::System::WinRT::{CreateDispatcherQueueController, DispatcherQueueOptions, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT};
 use windows::UI::Color;
@@ -49,6 +52,8 @@ pub struct Painter {
     /// What it draws with, to ask whether that is still there.
     under: ID3D11Device,
     text: IDWriteFactory,
+    /// Makes the outlines of squircles. They need no graphics card, so it outlives one.
+    shapes: ID2D1Factory,
     /// By their size, and whether they are for signs.
     formats: HashMap<(u32, bool), IDWriteTextFormat>,
     signs: Option<&'static str>,
@@ -92,7 +97,9 @@ impl Painter {
         let (under, drawing) = d2d()?;
         let device = unsafe { compositor.cast::<ICompositorInterop>()?.CreateGraphicsDevice(&drawing)? };
         let text = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
-        Ok(Painter { compositor, device, under, text, formats: HashMap::new(), signs: None, pictures: HashMap::new(), versions: HashMap::new(), _queue: queue })
+        // The compositor reads an outline on a thread of its own.
+        let shapes = unsafe { D2D1CreateFactory::<ID2D1Factory>(D2D1_FACTORY_TYPE_MULTI_THREADED, None)? };
+        Ok(Painter { compositor, device, under, text, shapes, formats: HashMap::new(), signs: None, pictures: HashMap::new(), versions: HashMap::new(), _queue: queue })
     }
 
     /// Whether the graphics device was taken away, as when the driver restarts.
@@ -307,8 +314,9 @@ impl Painter {
         }
         // Cut to the rounded shape together.
         let body = self.compositor.CreateContainerVisual()?;
-        let shape = self.compositor.CreateRoundedRectangleGeometry()?;
-        body.SetClip(&self.compositor.CreateGeometricClipWithGeometry(&shape)?)?;
+        let eased = p.squircle && frame.is_none();
+        let shape = self.shape(eased)?;
+        body.SetClip(&self.compositor.CreateGeometricClipWithGeometry(&shape.geometry()?)?)?;
         let mut layers = Vec::new();
         if p.glass {
             layers.push(self.sprite(&self.compositor.CreateHostBackdropBrush()?, Vector2::default())?);
@@ -341,8 +349,8 @@ impl Painter {
             None => None,
         };
         let border = if p.border > 0.0 && housing.is_none() {
-            let line = self.compositor.CreateRoundedRectangleGeometry()?;
-            let sprite = self.compositor.CreateSpriteShapeWithGeometry(&line)?;
+            let line = self.shape(eased)?;
+            let sprite = self.compositor.CreateSpriteShapeWithGeometry(&line.geometry()?)?;
             sprite.SetStrokeThickness(p.border)?;
             let view = self.compositor.CreateShapeVisual()?;
             view.Shapes()?.Append(&sprite)?;
@@ -352,6 +360,76 @@ impl Painter {
             None
         };
         Ok(PlateView { root, body, shape, layers, back, noise, housing, soft, border, size: Vector2::default() })
+    }
+
+    fn shape(&self, eased: bool) -> Result<Shape> {
+        Ok(if eased { Shape::Eased(self.compositor.CreatePathGeometry()?) } else { Shape::Round(self.compositor.CreateRoundedRectangleGeometry()?) })
+    }
+
+    /// The outline of a squircle as the compositor takes it. `at` is its top left corner.
+    fn eased(&self, at: f32, size: Vector2, radius: f32) -> Result<CompositionPath> {
+        let outline = squircle::outline(size.X, size.Y, radius);
+        let point = |p: squircle::Point| Vector2 { X: p.0 + at, Y: p.1 + at };
+        let path = unsafe {
+            let path = self.shapes.CreatePathGeometry()?;
+            let sink = path.Open()?;
+            sink.BeginFigure(point(outline.start), D2D1_FIGURE_BEGIN_FILLED);
+            for step in outline.steps {
+                match step {
+                    Step::Line(to) => sink.AddLine(point(to)),
+                    Step::Curve(a, b, to) => sink.AddBezier(&D2D1_BEZIER_SEGMENT { point1: point(a), point2: point(b), point3: point(to) }),
+                }
+            }
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink.Close()?;
+            path
+        };
+        let source: IGeometrySource2D = Outline(path.cast()?).into();
+        CompositionPath::Create(&source)
+    }
+}
+
+/// Hands a Direct2D shape to the compositor, which only asks for it this way.
+#[implement(IGeometrySource2D, IGeometrySource2DInterop)]
+struct Outline(ID2D1Geometry);
+
+impl windows::Graphics::IGeometrySource2D_Impl for Outline_Impl {}
+
+impl IGeometrySource2DInterop_Impl for Outline_Impl {
+    fn GetGeometry(&self) -> Result<ID2D1Geometry> {
+        Ok(self.0.clone())
+    }
+
+    fn TryGetGeometryUsingFactory(&self, _: Ref<ID2D1Factory>) -> Result<ID2D1Geometry> {
+        Err(E_NOTIMPL.into())
+    }
+}
+
+/// What a plate is cut to, and what its border runs along.
+enum Shape {
+    Round(CompositionRoundedRectangleGeometry),
+    /// A squircle. Its outline is made anew for every size.
+    Eased(CompositionPathGeometry),
+}
+
+impl Shape {
+    fn geometry(&self) -> Result<CompositionGeometry> {
+        match self {
+            Shape::Round(g) => g.cast(),
+            Shape::Eased(g) => g.cast(),
+        }
+    }
+
+    /// `at` is how far in from the top left it lies, the same both ways.
+    fn fit(&self, painter: &Painter, at: f32, size: Vector2, radius: f32) -> Result<()> {
+        match self {
+            Shape::Round(g) => {
+                g.SetOffset(Vector2 { X: at, Y: at })?;
+                g.SetSize(size)?;
+                g.SetCornerRadius(Vector2 { X: radius, Y: radius })
+            }
+            Shape::Eased(g) => g.SetPath(&painter.eased(at, size, radius)?),
+        }
     }
 }
 
@@ -367,7 +445,7 @@ fn ends(angle: u16, w: f32, h: f32) -> ((f32, f32), (f32, f32)) {
 struct PlateView {
     root: ContainerVisual,
     body: ContainerVisual,
-    shape: CompositionRoundedRectangleGeometry,
+    shape: Shape,
     layers: Vec<SpriteVisual>,
     back: SpriteVisual,
     /// The grain, and how large it was drawn.
@@ -376,7 +454,7 @@ struct PlateView {
     housing: Option<(SpriteVisual, f32)>,
     /// With how far each reaches out and how much lower it lies.
     soft: Vec<(SpriteVisual, f32, f32)>,
-    border: Option<(ShapeVisual, CompositionRoundedRectangleGeometry, CompositionSpriteShape)>,
+    border: Option<(ShapeVisual, Shape, CompositionSpriteShape)>,
     size: Vector2,
 }
 
@@ -394,8 +472,9 @@ impl PlateView {
         }
         self.body.SetOffset(Vector3 { X: under, Y: under, Z: 0.0 })?;
         self.body.SetSize(within)?;
-        self.shape.SetSize(within)?;
-        self.shape.SetCornerRadius(Vector2 { X: radius, Y: radius })?;
+        // A squircle fits its own corners to a short side, and wants the radius as it was asked.
+        let eased = matches!(self.shape, Shape::Eased(_));
+        self.shape.fit(painter, 0.0, within, if eased { p.radius } else { radius })?;
         for v in &self.layers {
             v.SetSize(within)?;
         }
@@ -425,10 +504,8 @@ impl PlateView {
             // The line is drawn on both sides of its path, so the path lies half its width in.
             let half = p.border / 2.0;
             view.SetSize(size)?;
-            line.SetOffset(Vector2 { X: half, Y: half })?;
-            line.SetSize(Vector2 { X: (size.X - p.border).max(0.0), Y: (size.Y - p.border).max(0.0) })?;
-            let r = (radius - half).max(0.0);
-            line.SetCornerRadius(Vector2 { X: r, Y: r })?;
+            let r = (if eased { squircle::fitted(size.X, size.Y, p.radius) } else { radius } - half).max(0.0);
+            line.fit(painter, half, Vector2 { X: (size.X - p.border).max(0.0), Y: (size.Y - p.border).max(0.0) }, r)?;
             sprite.SetStrokeBrush(&painter.brush(&p.border_colour, size)?)?;
         }
         Ok(())

@@ -2847,6 +2847,30 @@ pub(super) mod tests {
         });
     }
 
+    /// Two groups that differ only in their corners: the apps with squircles, the tray round.
+    /// Run by hand; `SQUIRCLE_PICTURE` names the picture.
+    #[test]
+    #[ignore]
+    fn draws_a_squircle_beside_a_round_group() {
+        with_dock("dock-squircle", |all| {
+            let mut dock = side(Show::Always, Show::Always);
+            let round = Skin { back: Paint::Own(Fill::Plain(Colour([0x1a, 0x1b, 0x1e, 0xff]))), radius: 20, border: 2, border_colour: Paint::Own(Fill::Plain(Colour([255, 255, 255, 0xcc]))), ..Skin::none() };
+            dock.strips[0].groups[0].skin = Skin { squircle: true, ..round.clone() };
+            dock.strips[0].groups[1].skin = round;
+            let run = Run::start(all, dock);
+            soon("it stands", || shown(PAINT_CLASS).len() == 1);
+            std::thread::sleep(Duration::from_millis(1500));
+            let (w, r) = shown(PAINT_CLASS)[0];
+            let d = picture_of(w, r).unwrap();
+            // Both are there, cut to their shapes: neither is a plain rectangle.
+            let lit = d.chunks_exact(4).filter(|p| p[..3] != [0, 0, 0]).count();
+            println!("SQUIRCLE {}x{}: {lit} pixels not black", r.2 - r.0, r.3 - r.1);
+            assert!(lit > 1000 && !run.ended.load(Ordering::SeqCst));
+            keep_picture("SQUIRCLE_PICTURE", r, &d);
+            run.stop();
+        });
+    }
+
     #[test]
     fn a_picture_grain_and_the_cassette_are_drawn() {
         with_dock("dock-looks", |all| {

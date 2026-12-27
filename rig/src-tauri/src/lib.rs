@@ -117,6 +117,8 @@ pub struct Settings {
     click_sounds: bool,
     /// The animated background behind the window's pages: a scene name, or "none".
     backdrop: String,
+    /// How the corners in Ace Rig's own windows are shaped: "round" or "squircle".
+    corners: String,
     /// The live wallpaper behind the desktop icons.
     wallpaper: wallpaper::Wallpaper,
     /// The Windows taskbar: hiding, size, alignment and look.
@@ -160,6 +162,7 @@ impl Default for Settings {
             match_taskbar: true,
             click_sounds: true,
             backdrop: "none".into(),
+            corners: "round".into(),
             wallpaper: wallpaper::Wallpaper::default(),
             taskbar: bar::Bar::default(),
             modes: modes::defaults(),
@@ -384,6 +387,9 @@ fn save_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> 
     let mut s = settings;
     s.sample_ms = s.sample_ms.clamp(500, 10_000);
     s.accent = colours::tidy(&s.accent);
+    if s.corners != "squircle" {
+        s.corners = "round".into();
+    }
     let wallpaper_changed = {
         let mut now = state.settings.lock().unwrap();
         // These have their own commands. A window's copy of them may be out of date.
@@ -2061,6 +2067,15 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{"theme":"dark","glitch":false,"run_hooks":false,"confirm_shutdown":false,"rules":[{"process":"vodka","action":"live","profile":"Gaming","enabled":true}],"presets":[{"name":"Gaming","memory_gb":8,"processors":4}]}"#).unwrap();
         assert!(!s.glitch && !s.run_hooks && !s.confirm_shutdown && s.hover_open && s.click_sounds);
         assert_eq!((s.rules[0].action.as_str(), s.presets[0].memory_gb), ("live", 8));
+    }
+
+    #[test]
+    fn corners_are_round_in_settings_from_before_there_was_a_choice() {
+        let old: Settings = serde_json::from_str(r#"{"theme":"dark","backdrop":"grid"}"#).unwrap();
+        assert_eq!((old.corners.as_str(), Settings::default().corners.as_str()), ("round", "round"));
+        let new: Settings = serde_json::from_str(r#"{"corners":"squircle"}"#).unwrap();
+        assert_eq!(new.corners, "squircle");
+        assert_eq!(serde_json::to_value(&new).unwrap()["corners"], "squircle");
     }
 
     #[test]
