@@ -2306,8 +2306,10 @@ pub(super) mod tests {
             assert_eq!(class_at(middle(apps)), TOUCH_CLASS);
             assert_eq!(class_at((s.2 - 1, middle_y)), TOUCH_CLASS, "pushed against the edge it still counts");
             // The drawing reaches further, for its shadow, and the pointer goes through that.
+            // It is another window, shown a moment after the one that takes the pointer.
+            soon("its drawing comes", || shown(PAINT_CLASS).len() == 1);
             let paint = shown(PAINT_CLASS)[0].1;
-            assert!(paint.0 < apps.0 && paint.1 < apps.1);
+            assert!(paint.0 < apps.0 && paint.1 < apps.1, "{paint:?} around {apps:?}");
             assert_eq!(class_at((apps.0 - 4, middle_y)), APP);
             assert_eq!(class_at((s.2 - 10, apps.1 - 6)), APP);
 
