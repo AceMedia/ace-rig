@@ -134,6 +134,7 @@ pub struct Settings {
     /// A coding tool on this PC may look into the running app: see `debug_link`.
     debug_link: bool,
     /// The dashboard on a spare screen.
+    #[serde(deserialize_with = "dash::lenient")]
     dashboard: dash::Dash,
 }
 impl Default for Settings {
@@ -1816,6 +1817,8 @@ pub fn run() {
             wallpaper_paused,
             dash::dash_state,
             dash::dash_set,
+            dash::dash_pages,
+            dash::dash_layout,
             bar::taskbar_state,
             bar::taskbar_change,
             bar::taskbar_reset,

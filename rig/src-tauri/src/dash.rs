@@ -14,17 +14,145 @@ use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
-use tauri::{AppHandle, Manager, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
 /// The window's label. Its page may press the keys the tray menu has: `quick::from_our_controls`.
 pub const LABEL: &str = "dash";
 
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct Dash {
     pub on: bool,
     /// The screen's lasting id, as `monitors::places` gives it. Windows' own numbers change.
     pub screen: String,
+    /// What is on it. One page shows at a time.
+    pub pages: Vec<Page>,
+}
+
+impl Default for Dash {
+    fn default() -> Self {
+        Dash { on: false, screen: String::new(), pages: vec![Page::first()] }
+    }
+}
+
+/// A grid of so many columns and rows over the whole screen, and the tiles on it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct Page {
+    pub name: String,
+    pub columns: u32,
+    pub rows: u32,
+    pub tiles: Vec<Tile>,
+}
+
+impl Default for Page {
+    fn default() -> Self {
+        Page { name: String::new(), columns: 16, rows: 6, tiles: Vec::new() }
+    }
+}
+
+/// One thing on a page. `x` and `y` count cells from the top left; `w` and `h` are in cells.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Tile {
+    pub id: String,
+    /// One of `KINDS`. The page draws it; `ui/dashkinds.js` says what each is and offers.
+    pub kind: String,
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+    /// The kind's own choices: short words, numbers and switches only.
+    pub options: serde_json::Map<String, serde_json::Value>,
+}
+
+/// What a tile can be. A kind that is not here is dropped when a layout is read, so a layout
+/// from a newer version loses those tiles and nothing else.
+pub const KINDS: [&str; 6] = ["clock", "chart", "power", "mode", "brightness", "keys"];
+const METRICS: [&str; 5] = ["cpu", "mem", "gpu", "disk", "net"];
+const MOST_PAGES: usize = 8;
+const MOST_TILES: usize = 40;
+
+fn tile(id: &str, kind: &str, at: (u32, u32, u32, u32), options: &[(&str, serde_json::Value)]) -> Tile {
+    Tile { id: id.into(), kind: kind.into(), x: at.0, y: at.1, w: at.2, h: at.3, options: options.iter().map(|(k, v)| (k.to_string(), v.clone())).collect() }
+}
+
+impl Page {
+    /// The layout a new dashboard has: made for a wide, low screen.
+    pub fn first() -> Page {
+        let chart = |i: u32, m: &str| tile(m, "chart", (3 + 2 * i, 0, 2, 6), &[("metric", m.into())]);
+        let mut tiles = vec![tile("clock", "clock", (0, 0, 3, 6), &[])];
+        tiles.extend(METRICS.iter().enumerate().map(|(i, m)| chart(i as u32, m)));
+        tiles.extend([tile("power", "power", (13, 0, 3, 2), &[]), tile("mode", "mode", (13, 2, 3, 2), &[]), tile("brightness", "brightness", (13, 4, 3, 1), &[]), tile("keys", "keys", (13, 5, 3, 1), &[])]);
+        Page { name: "Home".into(), columns: 16, rows: 6, tiles }
+    }
+
+    fn tidy(mut self, number: usize) -> Page {
+        self.name = self.name.trim().chars().filter(|c| !c.is_control()).take(24).collect();
+        if self.name.is_empty() {
+            self.name = format!("Page {number}");
+        }
+        self.columns = self.columns.clamp(4, 24);
+        self.rows = self.rows.clamp(2, 12);
+        self.tiles.retain(|t| KINDS.contains(&t.kind.as_str()));
+        self.tiles.truncate(MOST_TILES);
+        let mut ids: Vec<String> = Vec::new();
+        for t in &mut self.tiles {
+            t.w = t.w.clamp(1, self.columns);
+            t.h = t.h.clamp(1, self.rows);
+            t.x = t.x.min(self.columns - t.w);
+            t.y = t.y.min(self.rows - t.h);
+            t.id = t.id.chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-').take(16).collect();
+            if t.id.is_empty() || ids.contains(&t.id) {
+                t.id = (1..).map(|n| format!("t{n}")).find(|id| !ids.contains(id)).unwrap_or_default();
+            }
+            ids.push(t.id.clone());
+            // Nothing a page could be made to open or run: only short plain values.
+            let plain = |v: &serde_json::Value| v.is_boolean() || v.is_number() || v.as_str().is_some_and(|s| s.chars().count() <= 80 && !s.chars().any(char::is_control));
+            let kept: Vec<String> = t.options.iter().filter(|(k, v)| k.len() <= 24 && plain(v)).map(|(k, _)| k.clone()).take(8).collect();
+            t.options.retain(|k, _| kept.contains(k));
+            if t.kind == "chart" && !t.options.get("metric").and_then(|m| m.as_str()).is_some_and(|m| METRICS.contains(&m)) {
+                t.options.insert("metric".into(), "cpu".into());
+            }
+        }
+        self
+    }
+}
+
+impl Dash {
+    /// Within the limits, whatever was asked for. No pages at all means the first layout.
+    pub fn tidy(mut self) -> Dash {
+        self.pages.truncate(MOST_PAGES);
+        self.pages = self.pages.into_iter().enumerate().map(|(i, p)| p.tidy(i + 1)).collect();
+        if self.pages.is_empty() {
+            self.pages.push(Page::first());
+        }
+        self
+    }
+}
+
+/// Reads the saved dashboard so that one unreadable page or tile does not lose the rest, and a
+/// file from before there were pages gets the first layout.
+pub fn lenient<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Dash, D::Error> {
+    Ok(read(&serde_json::Value::deserialize(d)?))
+}
+
+fn read(v: &serde_json::Value) -> Dash {
+    let page = |p: &serde_json::Value| {
+        let o = p.as_object()?;
+        let number = |k: &str, or: u32| o.get(k).and_then(|n| n.as_u64()).map_or(or, |n| n.min(1000) as u32);
+        let tiles = o.get("tiles").and_then(|t| t.as_array()).map(|a| a.iter().filter_map(|t| serde_json::from_value::<Tile>(t.clone()).ok()).collect()).unwrap_or_default();
+        Some(Page { name: o.get("name").and_then(|n| n.as_str()).unwrap_or_default().into(), columns: number("columns", 16), rows: number("rows", 6), tiles })
+    };
+    Dash {
+        on: v["on"].as_bool().unwrap_or(false),
+        screen: v["screen"].as_str().unwrap_or_default().into(),
+        pages: match v.get("pages").and_then(|p| p.as_array()) {
+            Some(a) => a.iter().filter_map(page).collect(),
+            None => vec![Page::first()],
+        },
+    }
+    .tidy()
 }
 
 static UP: AtomicBool = AtomicBool::new(false);
@@ -60,6 +188,7 @@ pub struct State {
     screens: Vec<Place>,
     /// Why it is on and not to be seen.
     note: Option<String>,
+    pages: Vec<Page>,
 }
 
 fn saved(app: &AppHandle) -> Dash {
@@ -73,7 +202,7 @@ fn state(app: &AppHandle) -> State {
         (true, Some(_)) if room(&d, &screens).is_none() => Some("That screen has too little room for it.".to_string()),
         _ => None,
     };
-    State { on: d.on, screen: d.screen, screens, note }
+    State { on: d.on, screen: d.screen, screens, note, pages: d.pages }
 }
 
 #[tauri::command(async)]
@@ -92,13 +221,39 @@ pub fn dash_set(app: AppHandle, window: WebviewWindow, on: bool, screen: String)
         let st = app.state::<AppState>();
         let mut s = st.settings.lock().unwrap();
         let before = s.dashboard.clone();
-        s.dashboard = Dash { on, screen };
+        s.dashboard = Dash { on, screen, pages: before.pages.clone() };
         if let Err(e) = crate::store_settings(&s) {
             s.dashboard = before;
             return Err(e);
         }
     }
     sync(&app);
+    Ok(state(&app))
+}
+
+/// The pages, for the dashboard itself. Asks Windows nothing.
+#[tauri::command]
+pub fn dash_pages(app: AppHandle) -> Vec<Page> {
+    saved(&app).pages
+}
+
+/// The editor's whole layout. What comes back is what was kept of it; the dashboard hears it
+/// as the event "dash" and redraws at once.
+#[tauri::command(async)]
+pub fn dash_layout(app: AppHandle, window: WebviewWindow, pages: Vec<Page>) -> Result<State, String> {
+    crate::only_main(&window)?;
+    let pages = {
+        let st = app.state::<AppState>();
+        let mut s = st.settings.lock().unwrap();
+        let before = s.dashboard.clone();
+        s.dashboard = Dash { pages, ..before.clone() }.tidy();
+        if let Err(e) = crate::store_settings(&s) {
+            s.dashboard = before;
+            return Err(e);
+        }
+        s.dashboard.pages.clone()
+    };
+    let _ = app.emit("dash", &pages);
     Ok(state(&app))
 }
 
@@ -173,7 +328,7 @@ pub fn start(app: &AppHandle) {
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(3));
         if let Some(screen) = test.and_then(|t| asked(&t, &monitors::places())) {
-            app.state::<AppState>().settings.lock().unwrap().dashboard = Dash { on: true, screen };
+            { let st = app.state::<AppState>(); let mut s = st.settings.lock().unwrap(); s.dashboard.on = true; s.dashboard.screen = screen; }
         }
         loop {
             // While it is off and closed there is nothing to ask Windows.
@@ -231,7 +386,7 @@ mod tests {
     }
 
     fn on(screen: &str) -> Dash {
-        Dash { on: true, screen: screen.into() }
+        Dash { on: true, screen: screen.into(), ..Dash::default() }
     }
 
     #[test]
@@ -242,7 +397,7 @@ mod tests {
         assert_eq!(room(&on("b"), &both), Some((2560, 0, 4480, 672)));
         // Unplugged: not on the main screen instead.
         assert_eq!(room(&on("b"), &[main]), None);
-        assert_eq!(room(&Dash { on: false, screen: "b".into() }, &both), None);
+        assert_eq!(room(&Dash { on: false, ..on("b") }, &both), None);
         assert_eq!(room(&on(""), &both), None);
     }
 
@@ -276,6 +431,58 @@ mod tests {
     fn a_sliver_of_a_screen_gets_none() {
         let thin = place("b", (0, 0, 300, 2000), (0, 0, 300, 2000));
         assert_eq!(room(&on("b"), &[thin]), None);
+    }
+
+    fn lap(a: &Tile, b: &Tile) -> bool {
+        a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+    }
+
+    #[test]
+    fn the_first_layout_fits_its_grid_and_nothing_overlaps() {
+        let p = Page::first();
+        assert_eq!(p.clone().tidy(1), p, "tidying changes nothing in it");
+        for (i, a) in p.tiles.iter().enumerate() {
+            assert!(a.x + a.w <= p.columns && a.y + a.h <= p.rows, "{a:?}");
+            assert!(p.tiles[i + 1..].iter().all(|b| !lap(a, b)), "{a:?}");
+        }
+    }
+
+    #[test]
+    fn a_layout_is_kept_within_the_limits() {
+        let wild = serde_json::json!({ "pages": [{ "name": "  A very long name for one page indeed  ", "columns": 99, "rows": 0, "tiles": [
+            { "id": "Clock!", "kind": "clock", "x": 50, "y": 50, "w": 0, "h": 99 },
+            { "id": "clock", "kind": "clock" },
+            { "kind": "chart", "options": { "metric": "fps" } },
+            { "kind": "run", "options": { "command": "format c:" } },
+            { "kind": "chart", "options": { "metric": "net", "path": "x".repeat(200), "deep": { "a": 1 }, "on": true } },
+        ] }] });
+        let d = read(&wild);
+        let p = &d.pages[0];
+        assert_eq!((p.name.as_str(), p.columns, p.rows), ("A very long name for one", 24, 2));
+        assert_eq!(p.tiles.iter().map(|t| t.kind.as_str()).collect::<Vec<_>>(), ["clock", "clock", "chart", "chart"], "a kind that is not known is dropped");
+        assert_eq!(p.tiles.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["lock", "clock", "t1", "t2"], "ids are plain and no two alike");
+        assert_eq!((p.tiles[0].x, p.tiles[0].y, p.tiles[0].w, p.tiles[0].h), (23, 0, 1, 2));
+        assert_eq!(p.tiles[2].options["metric"], "cpu");
+        assert_eq!(p.tiles[3].options.keys().collect::<Vec<_>>(), ["metric", "on"], "only short plain values stay");
+        assert_eq!(d.clone().tidy(), d);
+    }
+
+    #[test]
+    fn one_bad_page_or_tile_does_not_lose_the_rest() {
+        let d = read(&serde_json::json!({ "on": true, "screen": "b", "pages": ["nonsense", { "name": "Mine", "tiles": [{ "kind": "clock", "x": "left" }, { "kind": "keys", "x": 1 }] }] }));
+        assert!(d.on && d.screen == "b");
+        assert_eq!(d.pages.len(), 1);
+        assert_eq!((d.pages[0].name.as_str(), d.pages[0].tiles.len(), d.pages[0].tiles[0].kind.as_str()), ("Mine", 1, "keys"));
+        // None left, or one saved before there were pages: the first layout.
+        assert_eq!(read(&serde_json::json!({ "on": true, "screen": "b", "pages": [] })).pages, vec![Page::first()]);
+        assert_eq!(read(&serde_json::json!({ "on": true, "screen": "b" })).pages, vec![Page::first()]);
+        assert_eq!(read(&serde_json::json!("nonsense")), Dash::default());
+    }
+
+    #[test]
+    fn there_are_never_more_pages_or_tiles_than_the_limits() {
+        let many = Dash { pages: vec![Page { tiles: vec![tile("", "keys", (0, 0, 1, 1), &[]); 60], ..Page::default() }; 20], ..Dash::default() }.tidy();
+        assert_eq!((many.pages.len(), many.pages[0].tiles.len(), many.pages[7].name.as_str()), (MOST_PAGES, MOST_TILES, "Page 8"));
     }
 
     #[test]
