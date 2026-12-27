@@ -5,6 +5,7 @@ mod colour;
 mod colours;
 #[allow(dead_code)]
 mod controls;
+mod debug_link;
 mod dock;
 #[allow(dead_code)]
 mod dock_tray;
@@ -129,6 +130,8 @@ pub struct Settings {
     /// Ace Rig's own dock and top bar.
     #[serde(deserialize_with = "dock::model::lenient")]
     dock: dock::model::Dock,
+    /// A coding tool on this PC may look into the running app: see `debug_link`.
+    debug_link: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -158,6 +161,7 @@ impl Default for Settings {
             modes: modes::defaults(),
             notifications: notify::Choice::default(),
             dock: dock::model::Dock::default(),
+            debug_link: false,
         }
     }
 }
@@ -389,6 +393,7 @@ fn save_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> 
     if let Some(t) = app.tray_by_id("mem") {
         let _ = t.set_visible(s.show_mem_icon);
     }
+    debug_link::set(&app, s.debug_link);
     let _ = app.emit("settings", s);
     if wallpaper_changed {
         let app = app.clone();
@@ -1450,6 +1455,15 @@ fn show_popup(app: &AppHandle, mode: &str, at: PhysicalPosition<f64>, focus: boo
     }
 }
 
+/// Stands in for a click on the tray: the bottom right corner of the primary monitor, which is
+/// inside a bottom or right taskbar.
+fn tray_corner(app: &AppHandle) -> PhysicalPosition<f64> {
+    app.get_webview_window("popup")
+        .and_then(|w| w.primary_monitor().ok().flatten())
+        .map(|m| PhysicalPosition::new((m.position().x + m.size().width as i32 - 6) as f64, (m.position().y + m.size().height as i32 - 6) as f64))
+        .unwrap_or(PhysicalPosition::new(600.0, 700.0))
+}
+
 fn build_tray(app: &AppHandle, id: &'static str, tip: &str, rgba: Vec<u8>) -> tauri::Result<()> {
     TrayIconBuilder::with_id(id)
         .icon(icon(rgba))
@@ -1715,7 +1729,7 @@ fn sampler(app: AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    if taskbar::ran_as_guard() || windows_tools::ran_as_guard() {
+    if debug_link::ran_as_bridge() || taskbar::ran_as_guard() || windows_tools::ran_as_guard() {
         return;
     }
     let settings = load_settings();
@@ -1870,17 +1884,7 @@ pub fn run() {
                     std::thread::sleep(Duration::from_secs(5));
                     // Stand in for a click on the tray: the bottom right corner of the
                     // primary monitor, which is inside a bottom or right taskbar.
-                    let at = h
-                        .get_webview_window("popup")
-                        .and_then(|w| w.primary_monitor().ok().flatten())
-                        .map(|m| {
-                            PhysicalPosition::new(
-                                (m.position().x + m.size().width as i32 - 6) as f64,
-                                (m.position().y + m.size().height as i32 - 6) as f64,
-                            )
-                        })
-                        .unwrap_or(PhysicalPosition::new(600.0, 700.0));
-                    show_popup(&h, &mode, at, true);
+                    show_popup(&h, &mode, tray_corner(&h), true);
                 });
             }
             // `--show --tab distros` opens the window on a given tab.
@@ -1934,6 +1938,7 @@ pub fn run() {
                     let _ = h.emit("backdrop", scene);
                 });
             }
+            debug_link::start(&handle);
             watch_main_thread(handle.clone());
             std::thread::spawn(move || sampler(handle));
             if std::env::args().any(|a| a == "--show") {
@@ -1959,6 +1964,7 @@ pub fn run() {
         .run(|app, event| {
             // Never leave the taskbar changed or hidden behind us.
             if let tauri::RunEvent::Exit = event {
+                debug_link::stop();
                 dock::stop();
                 notify::stop();
                 bar::stop();
