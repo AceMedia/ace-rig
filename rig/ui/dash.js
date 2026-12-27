@@ -32,7 +32,7 @@ function drawTiles() {
     $('[data-big]', card).textContent = m.big(s);
     $('[data-unit]', card).textContent = unitOf(m, s);
     $('[data-part]', card).textContent = wslPart(m, s);
-    $('[data-sub]', card).textContent = (id === 'gpu' && cardSays(s)) || m.sub(s);
+    $('[data-sub]', card).textContent = (id === 'gpu' && cardSays(s)) || m.sub(s).replace(' on the Windows drive', '');  // the tile is too narrow for the long form
     drawChart($('canvas', card), id);
   }
 }
@@ -59,7 +59,7 @@ function chooser(id, label, opts, value, pick, off) {
     return b;
   }));
   group.setAttribute('aria-label', label);
-  return el('section', { class: 'dash-part' }, el('span', { class: 'pixel label' }, label), group);
+  return el('section', { class: 'dash-part chooser' }, el('span', { class: 'pixel label' }, label), group);
 }
 
 function pickMode(v) {
@@ -86,7 +86,7 @@ function parts() {
   lock.dataset.k = 'do-lock';
   const keys = cassette(mute, lock);
   keys.setAttribute('aria-label', 'Quick actions');
-  return [power, mode, light, el('section', { class: 'dash-part' }, keys)];
+  return [power, mode, light, el('section', { class: 'dash-part chooser' }, keys)];
 }
 
 function drawSide() {

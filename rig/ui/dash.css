@@ -15,14 +15,16 @@ body.dash { overflow: hidden; }
 .dash-tile .plot { flex: 1 1 0; min-height: 44px; }
 .dash-tile.metric .plot canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 
-.dash-side { display: flex; flex-direction: column; justify-content: center; gap: 12px; overflow: hidden; }
+.dash-side { display: flex; flex-direction: column; justify-content: center; gap: clamp(12px, 3vh, 28px); overflow: hidden; }
 .dash-part { display: grid; gap: 5px; }
 .dash-part > .label { color: var(--muted); }
 .dash-part .why { color: var(--muted); font-size: 12.5px; margin: 0; }
 /* Keys for a finger: the whole width, and taller than in the tray menu. */
 .dash-part .ace-cassette, .dash-part .cassette-aperture { width: 100%; }
 .dash-part .cassette-aperture { display: flex; }
-.dash-part .cassette-aperture > .btn { flex: 1 1 0; min-height: 40px; }
+/* One height for the key and its face, as in the tray menu: without it a held-down first or last
+   key sinks below the frame and its label is cut. Shallow keys; taller on a taller screen. */
+body.dash .dash-part .ace-cassette > .cassette-aperture > .btn { --key: clamp(40px, 7.5vh, 60px); --u: 1px; --d: 3px; --arc-face-h: var(--key); --arc-shift: 2px; flex: 1 1 0; min-width: 0; box-sizing: border-box; height: var(--key); min-height: var(--key); min-block-size: var(--key); margin: 0; justify-content: center; }
 .dash-part .screen-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 10px; min-height: 40px; }
 .dash-part .screen-line > span:first-child { display: none; }
 .dash-part .screen-line > b { min-width: 44px; text-align: right; font-variant-numeric: tabular-nums; }
