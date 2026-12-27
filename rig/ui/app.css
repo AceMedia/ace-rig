@@ -757,6 +757,9 @@ body.popup .toast { left: 12px; right: 12px; bottom: 12px; max-width: none; tran
 .dock-prev-group i.a4 { background: #9a7bd0; }
 .dock-prev-group i.tray { border-radius: 50%; background: #c9cad2; transform: scale(.6); }
 .dock-prev-group i.start { background: conic-gradient(#f0f2f4 0 25%, #c3cad4 0 50%, #f0f2f4 0 75%, #c3cad4 0); }
+.dock-prev-group i.folder { background: #e8c15a; border-radius: 12%; }
+.dock-prev-group i.bin { background: #aab4c2; border-radius: 12% 12% 28% 28%; }
+.dock-prev-group .sign { flex: none; display: grid; place-items: center; color: #f0f0f4; font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets"; line-height: 1; }
 .dock-prev-group i.line { align-self: stretch; width: 1px; margin: 5px 0; border-radius: 0; background: rgb(255 255 255 / 40%); }
 .dock-prev-strip:is([data-edge="left"], [data-edge="right"]) i.line { width: auto; height: 1px; margin: 0 5px; }
 .dock-prev-group .clock { color: #f0f0f4; text-align: center; white-space: pre; line-height: 1.15; }
@@ -769,7 +772,15 @@ body.popup .toast { left: 12px; right: 12px; bottom: 12px; max-width: none; tran
 .dock-piece > .field { margin-left: 14px; }
 .dock-pieces { border-top: 1px solid var(--hairline); padding-top: 12px; }
 .dock-pieces > .name { font-weight: 650; padding-bottom: 6px; }
+.dock-keys { justify-self: end; margin-left: auto; }
+.dock-pin .dock-keys + .actions { margin-left: 0; }
 .dock-pin { display: flex; align-items: center; gap: 10px; padding: 6px 0; }
 .dock-step { all: unset; box-sizing: border-box; min-width: 30px; height: 28px; text-align: center; cursor: pointer; border: 1px solid var(--k-outline); background: var(--below); }
 .dock-step:hover, .dock-step:focus-visible { background: color-mix(in srgb, var(--accent) 20%, var(--below)); }
 .dock-step[disabled] { opacity: .4; cursor: default; }
+.dock-towns { display: flex; flex-direction: column; }
+.dock-town { all: unset; box-sizing: border-box; padding: 6px 10px; cursor: pointer; border-bottom: 1px solid var(--k-outline); }
+.dock-town:hover, .dock-town:focus-visible { background: color-mix(in srgb, var(--accent) 20%, var(--below)); }
+.dock-credits { display: flex; flex-wrap: wrap; gap: 4px 14px; justify-content: flex-end; }
+.dock-link { all: unset; cursor: pointer; text-decoration: underline; }
+.dock-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

@@ -213,9 +213,75 @@ fn is_app_id(id: &str) -> bool {
 }
 
 fn picture_of(name: &str, side: u32) -> Option<Pixels> {
+    image_of(name, side, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK)
+}
+
+/// What is in a picture file, as Windows shows it: every kind it has a preview for. side is the
+/// longest side it may have. None for a file that is no picture.
+pub fn photo(path: &str, side: u32) -> Option<Pixels> {
+    use windows::Win32::UI::Shell::{SIIGBF_RESIZETOFIT, SIIGBF_THUMBNAILONLY};
+    if too_large(path) {
+        return None;
+    }
+    image_of(path, side, SIIGBF_RESIZETOFIT | SIIGBF_THUMBNAILONLY)
+}
+
+/// A PNG that would take more memory than any picture on a dock is worth.
+fn too_large(path: &str) -> bool {
+    use std::io::Read;
+    let mut start = [0u8; 24];
+    std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut start)).is_ok() && super::pixels::png_size(&start).is_some_and(|s| !super::pixels::fits_in_memory(s))
+}
+
+/// Whether looking at a file may take long: it is not on a drive in this PC. Quick itself.
+pub fn far(path: &str) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+    const FIXED: u32 = 3;
+    const IN_MEMORY: u32 = 6;
+    if path.starts_with(r"\\") || path.starts_with("//") {
+        return true;
+    }
+    super::model::local_path(path) && !matches!(unsafe { GetDriveTypeW(wide(&format!("{}:\\", &path[..1])).as_ptr()) }, FIXED | IN_MEMORY)
+}
+
+/// The colour of Windows' wallpaper, looked for again only when that has changed.
+#[derive(Default)]
+pub struct Wall {
+    key: Option<(String, Option<std::time::SystemTime>)>,
+    looked: u64,
+    pub colour: Option<[u8; 3]>,
+}
+
+impl Wall {
+    pub fn look(&mut self, now: u64) {
+        const EACH_MS: u64 = 5000;
+        if self.key.is_some() && now < self.looked + EACH_MS {
+            return;
+        }
+        self.looked = now;
+        let mut b = [0u16; 1024];
+        unsafe { SystemParametersInfoW(SPI_GETDESKWALLPAPER, b.len() as u32, b.as_mut_ptr().cast(), 0) };
+        let path = String::from_utf16_lossy(&b[..b.iter().position(|c| *c == 0).unwrap_or(0)]);
+        // A slideshow keeps the path and writes this copy anew.
+        let copy = std::env::var_os("APPDATA").map(|d| std::path::PathBuf::from(d).join(r"Microsoft\Windows\Themes\TranscodedWallpaper"));
+        let written = copy.and_then(|f| f.metadata().ok()).and_then(|m| m.modified().ok());
+        let key = Some((path.clone(), written));
+        if key == self.key {
+            return;
+        }
+        self.key = key;
+        let plain = || {
+            let c = unsafe { windows_sys::Win32::Graphics::Gdi::GetSysColor(windows_sys::Win32::Graphics::Gdi::COLOR_DESKTOP) };
+            [c as u8, (c >> 8) as u8, (c >> 16) as u8]
+        };
+        self.colour = (!path.is_empty()).then(|| photo(&path, 96)).flatten().and_then(|p| super::pixels::main_colour(&p)).or_else(|| path.is_empty().then(plain));
+    }
+}
+
+fn image_of(name: &str, side: u32, how: windows::Win32::UI::Shell::SIIGBF) -> Option<Pixels> {
     unsafe {
         let item: IShellItemImageFactory = SHCreateItemFromParsingName(&HSTRING::from(name), None).ok()?;
-        let bitmap = item.GetImage(SIZE { cx: side as i32, cy: side as i32 }, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK).ok()?;
+        let bitmap = item.GetImage(SIZE { cx: side as i32, cy: side as i32 }, how).ok()?;
         let pixels = read_bitmap(bitmap);
         let _ = DeleteObject(bitmap.into());
         pixels
@@ -228,7 +294,8 @@ unsafe fn read_bitmap(bitmap: HBITMAP) -> Option<Pixels> {
         return None;
     }
     let (w, h) = (about.bmWidth, about.bmHeight.abs());
-    if !(1..=1024).contains(&w) || !(1..=1024).contains(&h) {
+    let most = super::pixels::WIDEST as i32;
+    if !(1..=most).contains(&w) || !(1..=most).contains(&h) {
         return None;
     }
     let mut info = BITMAPINFO {
@@ -248,13 +315,58 @@ pub fn picture(id: &str, path: &str, own: &str, side: u32) -> Option<Pixels> {
     let from_file = || {
         const LARGEST: u64 = 8 * 1024 * 1024;
         std::fs::metadata(own).ok().filter(|m| m.is_file() && m.len() <= LARGEST)?;
-        Pixels::from_png(&std::fs::read(own).ok()?)
+        // Other kinds, and very large ones, by way of Windows.
+        Pixels::from_png(&std::fs::read(own).ok()?).or_else(|| photo(own, side)).or_else(|| own.to_lowercase().ends_with(".ico").then(|| picture_of(own, side)).flatten())
     };
     (!own.is_empty())
         .then(from_file)
         .flatten()
         .or_else(|| is_app_id(id).then(|| picture_of(&format!(r"shell:AppsFolder\{id}"), side)).flatten())
         .or_else(|| (!path.is_empty()).then(|| picture_of(path, side)).flatten())
+}
+
+/// Asks for a picture file with Windows' own dialog, over the window `owner`. None if the user
+/// chose nothing. For a thread of its own.
+pub fn choose_picture(owner: isize) -> Result<Option<String>, String> {
+    choose(owner, false)
+}
+
+/// The same for a folder.
+pub fn choose_folder(owner: isize) -> Result<Option<String>, String> {
+    choose(owner, true)
+}
+
+fn choose(owner: isize, folder: bool) -> Result<Option<String>, String> {
+    use windows::core::w;
+    use windows::Win32::Foundation::ERROR_CANCELLED;
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
+    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+    use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, FOS_DONTADDTORECENT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, SIGDN_FILESYSPATH};
+    let ask = || unsafe {
+        let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+        let options = dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_DONTADDTORECENT;
+        if folder {
+            dialog.SetOptions(options | FOS_PICKFOLDERS)?;
+        } else {
+            dialog.SetOptions(options)?;
+            dialog.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("Pictures"), pszSpec: w!("*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp;*.ico") }])?;
+        }
+        dialog.Show(Some(ComWindow(owner as *mut _)))?;
+        let text = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+        let path = text.to_string();
+        CoTaskMemFree(Some(text.0 as *const _));
+        windows::core::Result::Ok(path.unwrap_or_default())
+    };
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let chosen = ask();
+        CoUninitialize();
+        match chosen {
+            Ok(path) => Ok(Some(path)),
+            Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => Ok(None),
+            Err(e) => Err(format!("Windows' file dialog did not open: {}", e.message())),
+        }
+    }
 }
 
 /// The name Windows shows for an app, such as "Calculator".
@@ -307,6 +419,70 @@ pub fn start(pin: &Pin) -> Result<(), String> {
     Err(format!("{name} did not start."))
 }
 
+/// File names as one argument each. Windows takes a backslash before a quote as a part of the
+/// name, which the root of a drive ends with.
+fn quoted(files: &[String]) -> String {
+    let one = |f: &String| {
+        let more = f.len() - f.trim_end_matches('\\').len();
+        format!("\"{f}{}\"", "\\".repeat(more))
+    };
+    files.iter().map(one).collect::<Vec<_>>().join(" ")
+}
+
+/// Opens files with an app, as when they are dropped on it. May wait.
+pub fn open_with(pin: &Pin, files: &[String]) -> Result<(), String> {
+    let name = if pin.name.is_empty() { "The app" } else { &pin.name };
+    // An app from the Store takes files only by its id, and has no program one may start.
+    if is_app_id(&pin.id) && pin.id.contains('!') {
+        return activate_for(&pin.id, files).map_err(|e| format!("{name} did not take that: {}", e.message()));
+    }
+    if pin.path.is_empty() {
+        return Err(format!("Ace Rig does not know the program of {name}, so nothing can be dropped on it."));
+    }
+    let args = format!("{} {}", pin.args.trim(), quoted(files)).trim_start().to_string();
+    if elevated() {
+        return open_through_explorer(&pin.path, &args).map_err(|e| format!("{name} was not started: {e}"));
+    }
+    if open(&pin.path, &args) { Ok(()) } else { Err(format!("{name} did not start.")) }
+}
+
+fn activate_for(id: &str, files: &[String]) -> windows::core::Result<()> {
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_LOCAL_SERVER};
+    use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+    use windows::Win32::UI::Shell::{ApplicationActivationManager, IApplicationActivationManager, ILCreateFromPathW, ILFree, SHCreateShellItemArrayFromIDLists};
+    unsafe {
+        let starts: IApplicationActivationManager = CoCreateInstance(&ApplicationActivationManager, None, CLSCTX_LOCAL_SERVER)?;
+        let all: Vec<*const ITEMIDLIST> = files.iter().map(|f| ILCreateFromPathW(&HSTRING::from(f.as_str())).cast_const()).filter(|p| !p.is_null()).collect();
+        let done = SHCreateShellItemArrayFromIDLists(&all).and_then(|items| starts.ActivateForFile(&HSTRING::from(id), &items, windows::core::w!("open")));
+        all.into_iter().for_each(|p| ILFree(Some(p)));
+        done.map(|_| ())
+    }
+}
+
+/// What was dropped on a window, and where on the screen. Lets go of the message's own copy.
+pub fn dropped(drop: usize, w: HWND) -> (Vec<String>, (i32, i32)) {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::Shell::{DragFinish, DragQueryFileW, DragQueryPoint};
+    const MOST: u32 = 100;
+    let drop = drop as *mut core::ffi::c_void;
+    unsafe {
+        let count = DragQueryFileW(drop, u32::MAX, std::ptr::null_mut(), 0).min(MOST);
+        let files = (0..count)
+            .map(|n| {
+                let mut b = vec![0u16; DragQueryFileW(drop, n, std::ptr::null_mut(), 0) as usize + 1];
+                let len = DragQueryFileW(drop, n, b.as_mut_ptr(), b.len() as u32) as usize;
+                String::from_utf16_lossy(&b[..len])
+            })
+            .filter(|f| !f.is_empty())
+            .collect();
+        let mut p = POINT { x: 0, y: 0 };
+        DragQueryPoint(drop, &mut p);
+        windows_sys::Win32::Graphics::Gdi::ClientToScreen(w, &mut p);
+        DragFinish(drop);
+        (files, (p.x, p.y))
+    }
+}
+
 /// Whether Ace Rig runs with more rights than the user's other programs. Not so where Windows
 /// does not tell the two apart, as with User Account Control off.
 fn elevated() -> bool {
@@ -324,8 +500,15 @@ fn elevated() -> bool {
     }
 }
 
+/// Opens one of the pages that Ace Rig links to in the user's browser.
+pub fn visit(name: &str) -> Result<(), String> {
+    let url = super::weather::LINKS.iter().find(|l| l.0 == name).ok_or("There is no such page.")?.1;
+    let done = if elevated() { open_through_explorer(url, "").is_ok() } else { open(url, "") };
+    done.then_some(()).ok_or("Windows did not open the page.".into())
+}
 /// Asks the desktop's own window in Explorer to open something. That is Microsoft's documented way
 /// to start a program without one's own rights as administrator.
+
 fn open_through_explorer(file: &str, args: &str) -> windows::core::Result<()> {
     use windows::core::Interface;
     use windows::Win32::System::Com::{CoAllowSetForegroundWindow, CoCreateInstance, IDispatch, IServiceProvider, CLSCTX_LOCAL_SERVER};
@@ -340,7 +523,7 @@ fn open_through_explorer(file: &str, args: &str) -> windows::core::Result<()> {
         let shell: IShellDispatch2 = view.cast::<IShellFolderViewDual>()?.Application()?.cast()?;
         // So that the app may come to the front. It starts without this too.
         let _ = CoAllowSetForegroundWindow(&shell, None);
-        let folder = std::path::Path::new(file).parent().filter(|_| !file.starts_with("shell:")).map(|p| p.display().to_string()).unwrap_or_default();
+        let folder = std::path::Path::new(file).parent().filter(|_| !file.starts_with("shell:") && !file.starts_with("https:")).map(|p| p.display().to_string()).unwrap_or_default();
         shell.ShellExecute(&BSTR::from(file), &VARIANT::from(args), &VARIANT::from(folder.as_str()), &VARIANT::from("open"), &VARIANT::from(SW_SHOWNORMAL))
     }
 }
@@ -392,6 +575,29 @@ pub fn open_start() -> Result<(), String> {
     } else {
         Err("Windows did not let Ace Rig open Start.".into())
     }
+}
+
+/// One of Windows' published shortcuts: the Windows key, perhaps with Ctrl, and another.
+pub fn chord(ctrl: bool, key: u16) -> Result<(), String> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, VK_CONTROL, VK_LEFT, VK_LWIN, VK_MENU, VK_RIGHT, VK_RWIN, VK_SHIFT};
+    // Held with another key it would be a different shortcut.
+    if [VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN].iter().any(|k| (unsafe { GetAsyncKeyState(*k as i32) }) < 0) {
+        return Err("Let go of the keyboard first.".into());
+    }
+    let held: Vec<u16> = std::iter::once(VK_LWIN).chain(ctrl.then_some(VK_CONTROL)).chain([key]).collect();
+    let one = |k: u16, up: bool| {
+        let more = if [VK_LWIN, VK_LEFT, VK_RIGHT].contains(&k) { KEYEVENTF_EXTENDEDKEY } else { 0 };
+        INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: k, wScan: 0, dwFlags: more | if up { KEYEVENTF_KEYUP } else { 0 }, time: 0, dwExtraInfo: 0 } } }
+    };
+    let send = |keys: &[INPUT]| unsafe { SendInput(keys.len() as u32, keys.as_ptr(), std::mem::size_of::<INPUT>() as i32) } as usize;
+    let up: Vec<INPUT> = held.iter().rev().map(|k| one(*k, true)).collect();
+    let all: Vec<INPUT> = held.iter().map(|k| one(*k, false)).chain(held.iter().rev().map(|k| one(*k, true))).collect();
+    if send(&all) == all.len() {
+        return Ok(());
+    }
+    // None of them may stay down.
+    send(&up);
+    Err("Windows did not take the shortcut.".into())
 }
 
 /// Presses a key and lets go of it. `send` takes what to do in order, true for letting go, and says
@@ -472,6 +678,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn knows_which_files_may_be_away() {
+        assert!(!far(r"C:\Windows\explorer.exe") && !far("") && !far(r"shell:AppsFolder\x") && far(r"\\server\share\a.png"));
+        let free = (b'D'..=b'Z').rev().map(char::from).find(|c| unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(wide(&format!("{c}:\\")).as_ptr()) } == 1);
+        assert!(free.is_none_or(|c| far(&format!("{c}:\\a.png"))));
+    }
+
+    #[test]
     fn the_same_windows_get_a_button_as_on_the_taskbar() {
         let plain = Traits { visible: true, tool: false, app: false, owned: false, passive: false };
         assert!(has_button(plain));
@@ -507,6 +720,12 @@ mod tests {
         assert_eq!(run(&[2]), (true, vec![vec![false, true]]));
         assert_eq!(run(&[0]), (false, vec![vec![false, true]]));
         assert_eq!(run(&[1, 0, 1]), (true, vec![vec![false, true], vec![true], vec![true]]));
+    }
+
+    #[test]
+    fn dropped_files_are_one_argument_each() {
+        let all = [r"C:\My files\a b.txt", r"D:\"].map(String::from);
+        assert_eq!(quoted(&all), r#""C:\My files\a b.txt" "D:\\""#);
     }
 
     #[test]

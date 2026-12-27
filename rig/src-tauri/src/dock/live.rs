@@ -13,6 +13,8 @@ pub trait Pulse: Send + Sync {
     fn over(&self) -> bool;
     /// There is something to click on a screen that is there.
     fn usable(&self) -> bool;
+    /// The shortcut that brings everything out was pressed.
+    fn call(&self) {}
     /// Lets the pointer through what it may leave on the screen. It does not answer any more, so
     /// this must work without it.
     fn disarm(&self);
@@ -37,6 +39,12 @@ impl Live {
 
     pub fn over(&self) -> bool {
         self.one.as_ref().is_some_and(|(_, d)| d.over())
+    }
+
+    pub fn call(&self) {
+        if let Some((_, d)) = &self.one {
+            d.call();
+        }
     }
 
     pub fn put(&mut self, id: u64, dock: Arc<dyn Pulse>, now: u64) {

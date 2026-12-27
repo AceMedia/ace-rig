@@ -3,12 +3,18 @@
 //! All of it is data. It may come from the page, the settings file or a layout someone sent, so
 //! `Dock::clean` brings every value into range, and one bad entry never loses the rest.
 
+use super::keys::REVEALS;
 use crate::colour::{Colour, Fill};
 use crate::taskbar::Edge;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
+/// Of a layout as a file.
 pub const VERSION: u32 = 1;
+/// Of the saved dock. 1 drew only `FIRST`.
+const SAVED: u32 = 2;
+/// The pieces the first version drew. It kept the others in its layouts without showing them.
+const FIRST: [&str; 6] = ["apps", "clock", "tray", "launcher", "spacer", "divider"];
 const FORMAT: &str = "ace-rig-dock";
 const MOST_STRIPS: usize = 12;
 const MOST_GROUPS: usize = 12;
@@ -55,6 +61,10 @@ pub struct Dock {
     pub kept: bool,
     /// The shortcut that always turns it off, one of `ESCAPES`.
     pub escape: String,
+    /// The one that brings all of it out for the keyboard, one of `keys::REVEALS`. "" is none.
+    pub reveal: String,
+    /// The user has read what the weather sends and to whom, and agreed. Nothing is asked before.
+    pub weather: bool,
 }
 
 /// Every one with Ctrl, Alt and Shift, and the key's number in Windows. Few programs use these.
@@ -66,7 +76,7 @@ pub fn escape_key(name: &str) -> u32 {
 
 impl Default for Dock {
     fn default() -> Self {
-        Dock { on: false, version: VERSION, layout: "split".into(), strips: preset("split").unwrap_or_default(), pins: Vec::new(), taskbar_with_start: false, kept: false, escape: ESCAPES[0].0.into() }
+        Dock { on: false, version: SAVED, layout: "split".into(), strips: preset("split").unwrap_or_default(), pins: Vec::new(), taskbar_with_start: false, kept: false, escape: ESCAPES[0].0.into(), reveal: REVEALS[1].0.into(), weather: false }
     }
 }
 
@@ -194,17 +204,17 @@ pub const KINDS: [(&str, &str, bool); 17] = [
     ("divider", "Divider", true),
     ("launcher", "Start", true),
     ("tray", "Tray icons", true),
-    ("search", "Search", false),
-    ("overview", "Overview", false),
-    ("controls", "System controls", false),
-    ("stats", "Live stats", false),
-    ("media", "Now playing", false),
-    ("weather", "Weather", false),
-    ("folder", "Folder stack", false),
-    ("bin", "Recycle Bin", false),
-    ("desktops", "Virtual desktops", false),
-    ("peek", "Show desktop", false),
-    ("text", "Text", false),
+    ("search", "Search", true),
+    ("overview", "Overview", true),
+    ("controls", "System controls", true),
+    ("stats", "Live stats", true),
+    ("media", "Now playing", true),
+    ("weather", "Weather", true),
+    ("folder", "Folder stack", true),
+    ("bin", "Recycle Bin", true),
+    ("desktops", "Virtual desktops", true),
+    ("peek", "Show desktop", true),
+    ("text", "Text", true),
 ];
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -229,7 +239,7 @@ impl Piece {
         Piece { kind: kind.into(), ..Piece::default() }
     }
 
-    fn with(mut self, key: &str, v: impl Into<Value>) -> Piece {
+    pub(super) fn with(mut self, key: &str, v: impl Into<Value>) -> Piece {
         self.options.insert(key.into(), v.into());
         self
     }
@@ -319,9 +329,11 @@ pub struct Skin {
     pub glow: u32,
     #[serde(deserialize_with = "or_default")]
     pub glow_colour: Paint,
-    /// These wait for the stage that draws them.
+    /// Grain over the background, in percent.
     pub noise: u32,
+    /// A picture over the background, as a full path. It fills the shape and is cut to it.
     pub picture: String,
+    /// The housing of Ace Rig's own keys, in the place of the border and the round corners.
     pub cassette: bool,
 }
 
@@ -332,7 +344,7 @@ impl Default for Skin {
 }
 /// A full path on a drive. A network path in a layout from somebody else would make Windows sign
 /// in to their computer just to look at the picture.
-fn local_path(text: &str) -> bool {
+pub fn local_path(text: &str) -> bool {
     let b = text.as_bytes();
     b.len() > 3 && b.len() <= LONGEST && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/') && !text.chars().any(char::is_control)
 }
@@ -372,6 +384,12 @@ impl Skin {
         self.back.shows()
     }
 
+    /// Whether one of its colours is looked up by this word.
+    pub fn uses(&self, word: &str) -> bool {
+        let is = |p: &Paint| matches!(p, Paint::Word(w) if w == word);
+        self.seen() && (is(&self.back) || self.border > 0 && is(&self.border_colour) || self.shadow > 0 && is(&self.shadow_colour) || self.glow > 0 && is(&self.glow_colour))
+    }
+
     /// How wide the border is drawn. A clear one is none.
     #[cfg(test)]
     pub fn border(&self) -> u32 {
@@ -409,6 +427,16 @@ impl Skin {
         }
     }
 }
+
+/// What the page may take as a picture. `clean` drops others too, but then nobody is told.
+pub fn picture_path(text: &str) -> Result<(), String> {
+    if text.is_empty() || local_path(text) {
+        Ok(())
+    } else {
+        Err("The picture has to be on a drive of this PC.".into())
+    }
+}
+
 /// Ids name windows and saved state, so each is plain and used once.
 fn own_id(id: &mut String, taken: &mut Vec<String>, kind: &str) {
     let plain = !id.is_empty() && id.len() <= 40 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
@@ -417,6 +445,27 @@ fn own_id(id: &mut String, taken: &mut Vec<String>, kind: &str) {
     }
     taken.push(id.clone());
 }
+
+/// What may be in a layout that is shared, on its way out and in. Paths and towns say who the user
+/// is and where he lives, and one from somebody else could open anything on this PC.
+fn only_looks(strips: &mut [Strip]) {
+    for s in strips {
+        let skins = std::iter::once(&mut s.skin).chain(s.groups.iter_mut().flat_map(|g| std::iter::once(&mut g.skin).chain(g.pieces.iter_mut().map(|p| &mut p.skin))));
+        skins.for_each(|k| k.picture.clear());
+        for p in s.groups.iter_mut().flat_map(|g| &mut g.pieces) {
+            p.options.retain(|_, v| !v.as_str().is_some_and(|t| t.contains(['\\', '/', ':'])) && !v.is_object() && !v.is_array());
+            let own: &[&str] = match p.kind.as_str() {
+                "weather" => &["town", "country", "region", "lat", "lon"],
+                "folder" => &["path"],
+                _ => &[],
+            };
+            p.options.retain(|k, _| !own.contains(&k.as_str()));
+        }
+    }
+}
+
+/// What is left free between an icon and each side of its strip: a dot of 4 with 1 around it.
+pub const BESIDE_ICON: u32 = 6;
 
 fn clean_strips(strips: &mut Vec<Strip>) {
     strips.truncate(MOST_STRIPS);
@@ -430,7 +479,8 @@ fn clean_strips(strips: &mut Vec<Strip>) {
         s.split = s.split.min(400);
         s.grow = s.grow.clamp(100, 250);
         s.reach = s.reach.clamp(10, 60);
-        s.icon = s.icon.clamp(12, s.thickness);
+        // Room on both sides for the dots of open windows, clear of the border and of the icon.
+        s.icon = s.icon.clamp(12, s.thickness.saturating_sub(BESIDE_ICON * 2).max(12));
         s.skin.clean();
         s.groups.truncate(MOST_GROUPS);
         for g in &mut s.groups {
@@ -446,11 +496,59 @@ fn clean_strips(strips: &mut Vec<Strip>) {
     }
 }
 
+impl Strip {
+    /// Its own look, those of its groups and those of their pieces.
+    pub fn skins(&self) -> impl Iterator<Item = &Skin> {
+        std::iter::once(&self.skin).chain(self.groups.iter().flat_map(|g| std::iter::once(&g.skin).chain(g.pieces.iter().map(|p| &p.skin))))
+    }
+}
+
 impl Dock {
+    /// The towns whose weather is to be shown, if the user agreed to that.
+    pub fn towns(&self) -> Vec<(i32, i32)> {
+        let mut all: Vec<_> = self.strips.iter().filter(|_| self.weather).flat_map(|s| &s.groups).flat_map(|g| &g.pieces).filter_map(super::towns::Town::of).map(|t| (t.lat, t.lon)).collect();
+        all.sort();
+        all.dedup();
+        all
+    }
+
+    /// Every look that is drawn.
+    pub fn skins(&self) -> impl Iterator<Item = &Skin> {
+        self.strips.iter().flat_map(Strip::skins).filter(|s| s.seen())
+    }
+
+    /// After an update a dock looks as it did before: what is new comes when the user picks a
+    /// layout again or adds it. True when something had to be left out.
+    fn stay_as_seen(&mut self) -> bool {
+        let mut left_out = false;
+        for g in self.strips.iter_mut().flat_map(|s| &mut s.groups) {
+            let before = g.pieces.len();
+            g.pieces.retain(|p| FIRST.contains(&p.kind.as_str()));
+            left_out |= g.pieces.len() != before;
+            for p in g.pieces.iter_mut().filter(|p| p.kind == "apps") {
+                for new in ["bounce", "badges", "progress"] {
+                    p.options.entry(new).or_insert(false.into());
+                    left_out = true;
+                }
+            }
+        }
+        left_out
+    }
+
     pub fn clean(mut self) -> Dock {
-        self.version = VERSION;
+        if self.version < SAVED {
+            if self.stay_as_seen() {
+                self.layout = "own".into();
+            }
+            // It had no such shortcut, and another program may be used to having it.
+            self.reveal.clear();
+        }
+        self.version = SAVED;
         if self.layout != "own" && preset(&self.layout).is_none() {
             self.layout = "own".into();
+        }
+        if !REVEALS.iter().any(|e| e.0 == self.reveal) {
+            self.reveal = REVEALS[1].0.into();
         }
         if !ESCAPES.iter().any(|e| e.0 == self.escape) {
             self.escape = ESCAPES[0].0.into();
@@ -473,15 +571,7 @@ impl Dock {
     /// A layout as a file to share: only how it looks, never the apps on it.
     pub fn export(&self) -> Result<String, String> {
         let mut strips = self.strips.clone();
-        for s in &mut strips {
-            let skins = std::iter::once(&mut s.skin).chain(s.groups.iter_mut().flat_map(|g| std::iter::once(&mut g.skin).chain(g.pieces.iter_mut().map(|p| &mut p.skin))));
-            // The path of a picture says who the user is, and means nothing elsewhere.
-            skins.for_each(|k| k.picture.clear());
-            // So may a piece's options, such as the folder of a stack.
-            for p in s.groups.iter_mut().flat_map(|g| &mut g.pieces) {
-                p.options.retain(|_, v| !v.as_str().is_some_and(|t| t.contains(['\\', '/', ':'])) && !v.is_object() && !v.is_array());
-            }
-        }
+        only_looks(&mut strips);
         serde_json::to_string_pretty(&serde_json::json!({ "format": FORMAT, "version": VERSION, "strips": strips })).map_err(|e| e.to_string())
     }
 
@@ -503,6 +593,9 @@ impl Dock {
             return Err("There is nothing in this layout.".into());
         }
         clean_strips(&mut strips);
+        // Whoever wrote the file may not have left them out. Paths and towns are only ever chosen
+        // here.
+        only_looks(&mut strips);
         self.strips = strips;
         self.layout = "own".into();
         Ok(())
@@ -559,7 +652,7 @@ pub fn preset(id: &str) -> Option<Vec<Strip>> {
         }],
         "kde" => vec![Strip {
             skin: Skin::plain("#1a1b1eeb"),
-            ..bar("panel", "Panel", Edge::Bottom, 44, vec![group("panel-apps", "Apps", Place::Start, vec![Piece::of("launcher"), Piece::of("desktops"), Piece::of("apps").with("labels", true)]), group("panel-end", "Tray and clock", Place::End, all(&["tray", "controls", "clock", "peek"]))])
+            ..bar("panel", "Panel", Edge::Bottom, 44, vec![group("panel-apps", "Apps", Place::Start, vec![Piece::of("launcher"), Piece::of("desktops"), Piece::of("apps").with("labels", "beside")]), group("panel-end", "Tray and clock", Place::End, all(&["tray", "controls", "clock", "peek"]))])
         }],
         "gnome" => vec![
             Strip {
@@ -582,6 +675,18 @@ pub fn preset(id: &str) -> Option<Vec<Strip>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_icon_leaves_room_for_the_dots_beside_it() {
+        let strip = |thickness, icon| {
+            let mut all = vec![Strip { thickness, icon, ..Strip::default() }];
+            clean_strips(&mut all);
+            all[0].icon
+        };
+        assert_eq!(strip(44, 37), 32, "the dots lay on the border and on the icon");
+        assert_eq!(strip(64, 44), 44);
+        assert_eq!(strip(20, 20), 12);
+    }
     use serde_json::json;
 
     fn dock(v: Value) -> Dock {
@@ -654,6 +759,22 @@ mod tests {
         assert!(local_path(r"C:\a\b.png") && !local_path("//host/x") && !local_path("https://a/b") && !local_path(r"..\a.png"));
     }
     #[test]
+    fn a_dock_from_before_an_update_looks_as_it_did() {
+        let kinds = |d: &Dock| d.strips.iter().flat_map(|s| &s.groups).flat_map(|g| &g.pieces).map(|p| p.kind.clone()).collect::<Vec<_>>();
+        let old = dock(json!({ "version": 1, "layout": "split", "strips": preset("split").unwrap() }));
+        assert_eq!(kinds(&old), ["launcher", "apps", "tray", "clock"]);
+        assert!(!old.strips[0].groups[0].pieces[1].flag("bounce", true));
+        // So that the layout it came from can be picked again.
+        assert_eq!((old.layout.as_str(), old.version, old.reveal.as_str()), ("own", SAVED, ""));
+        // It is done once: what the user adds afterwards stays.
+        let mut now = old;
+        now.strips[0].groups[0].pieces.push(Piece::of("bin"));
+        let again = dock(serde_json::to_value(&now).unwrap());
+        assert!(kinds(&again).contains(&"bin".to_string()));
+        assert_eq!(kinds(&Dock::default().clean()), ["launcher", "apps", "tray", "controls", "clock"]);
+    }
+
+    #[test]
     fn a_shared_layout_carries_no_apps_or_paths() {
         let mut d = Dock { on: true, pins: vec![Pin { id: "app".into(), path: r"C:\secret\app.exe".into(), ..Pin::default() }], ..Dock::default() };
         d.strips[0].skin.picture = r"C:\Users\someone\a.png".into();
@@ -666,13 +787,54 @@ mod tests {
         assert!(!other.on);
         assert_eq!(other.pins[0].id, "mine");
         assert_eq!(other.layout, "own");
+        // One that was written by hand, with what an export leaves out.
+        let mut own = Dock::default();
+        own.strips[0].skin.picture = r"C:\a.png".into();
+        own.strips[0].groups[0].skin.picture = r"C:\b.png".into();
+        let mut folder = Piece::of("folder").with("path", r"C:\Windows\System32\calc.exe").with("sort", "name");
+        folder.skin.picture = r"C:\c.png".into();
+        own.strips[0].groups[0].pieces = vec![folder];
+        let file = serde_json::json!({ "format": FORMAT, "version": VERSION, "strips": own.strips }).to_string();
+        assert!(file.contains("calc.exe") && file.contains("a.png"));
+        other.import(&file).unwrap();
+        let got = serde_json::to_string(&other.strips).unwrap();
+        assert!(!got.contains(":\\\\") && !got.contains("calc") && !got.contains(".png") && got.contains("\"sort\""), "{got}");
         for bad in ["", "{}", "[]", r#"{"format":"ace-rig-dock","version":99,"strips":[{}]}"#, r#"{"format":"ace-rig-dock","version":1,"strips":[]}"#] {
             assert!(other.import(bad).is_err(), "{bad}");
         }
     }
 
     #[test]
+    fn a_town_is_only_ever_chosen_here() {
+        let town = |lat: i32| Piece::of("weather").with("town", "Oslo").with("country", "NO").with("lat", lat).with("lon", 1075).with("unit", "f");
+        let mut d = Dock { weather: true, ..Dock::default() };
+        d.strips[0].groups[0].pieces.extend([town(5991), town(5991), town(99_999), Piece::of("weather")]);
+        assert_eq!(d.towns(), [(5991, 1075)]);
+        assert!(Dock { weather: false, ..d.clone() }.towns().is_empty(), "nothing is asked before the user agreed");
+        let text = d.export().unwrap();
+        assert!(!text.contains("Oslo") && !text.contains("5991") && text.contains("\"unit\""));
+        let mut other = Dock { weather: true, ..Dock::default() };
+        other.import(&text.replace("\"unit\"", "\"town\": \"Oslo\", \"country\": \"NO\", \"lat\": 5991, \"lon\": 1075, \"unit\"")).unwrap();
+        assert!(other.towns().is_empty());
+    }
+
+    #[test]
+    fn looks_words_up_only_where_they_are_seen() {
+        let word = || Paint::Word("wallpaper".into());
+        assert!(Skin { back: word(), ..Skin::none() }.uses("wallpaper"));
+        let border = |border| Skin { border, border_colour: word(), ..Skin::plain("#ffffff") };
+        assert!(border(1).uses("wallpaper") && !border(0).uses("wallpaper") && !border(1).uses("accent"));
+        assert!(!Skin { border: 1, border_colour: word(), ..Skin::none() }.uses("wallpaper"), "a clear background draws nothing");
+        let mut d = Dock::default();
+        d.strips[0].groups[0].pieces[0].skin = Skin { back: word(), ..Skin::none() };
+        assert_eq!(d.skins().filter(|s| s.uses("wallpaper")).count(), 1);
+    }
+
+    #[test]
     fn there_is_always_a_shortcut_to_turn_it_off() {
+        // None is a choice, and nothing at all is not.
+        let reveal = |v: Value| lenient(v).unwrap().reveal;
+        assert_eq!([reveal(serde_json::json!({ "reveal": "" })), reveal(serde_json::json!({})), reveal(serde_json::json!({ "reveal": "Ctrl+C" }))], ["", "Ctrl+Alt+Home", "Ctrl+Alt+Home"]);
         let read = |v: Value| lenient(v).unwrap().escape;
         assert_eq!(read(serde_json::json!({ "escape": "Ctrl+Alt+Shift+K" })), "Ctrl+Alt+Shift+K");
         assert_eq!((read(serde_json::json!({ "escape": "D" })), read(serde_json::json!({}))), (ESCAPES[0].0.into(), ESCAPES[0].0.into()));

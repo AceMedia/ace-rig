@@ -42,7 +42,7 @@ impl Colour {
     }
 
     /// This over a solid colour.
-    fn over(self, behind: [u8; 3]) -> [u8; 3] {
+    pub fn over(self, behind: [u8; 3]) -> [u8; 3] {
         let solid = self.0[3] as f32 / 255.0;
         std::array::from_fn(|i| (self.0[i] as f32 * solid + behind[i] as f32 * (1.0 - solid)).round() as u8)
     }

@@ -770,6 +770,13 @@ pub fn state(app: &AppHandle) -> ModesState {
     ModesState { active: j.mode, by: j.by, busy, modes, changed, notes: locked(&NOTES).clone() }
 }
 
+/// The mode that is on, or "", and all of them by id and name. None while one is being changed.
+pub fn short(app: &AppHandle) -> Option<(String, Vec<(String, String)>)> {
+    let on = JOURNAL.try_lock().ok()?.mode.clone();
+    let all = app.state::<AppState>().settings.lock().unwrap().modes.iter().map(|m| (m.id.clone(), m.name.clone())).collect();
+    Some((on, all))
+}
+
 /// Saves what a mode does. One that is on takes it over at once, apart from its say over WSL.
 pub fn edit(app: &AppHandle, mode: Mode) -> Result<(), String> {
     let id = mode.id.clone();

@@ -43,15 +43,30 @@ pub async fn quick_state(app: AppHandle, poll: bool) -> Result<Option<Quick>, St
     .await
 }
 
+/// The user chose this power mode, here or on the dock.
+pub(crate) fn power_mode(app: AppHandle, mode: String) -> Result<(), String> {
+    let now = power::state();
+    if let Some(why) = now.mode_off {
+        return Err(why);
+    }
+    power::set_mode(&mode, now.battery)?;
+    modes::by_hand(&app, &[if now.battery { "mode@dc" } else { "mode@ac" }]);
+    Ok(())
+}
+
+/// Louder or quieter by so many percent.
+pub(crate) fn volume_by(percent: i32) -> Result<(), String> {
+    os::volume_by(percent)
+}
+
+pub(crate) fn mute_other_way() -> Result<(), String> {
+    os::mute(!os::muted().ok_or("There is nothing that plays sound.")?)
+}
+
 #[tauri::command]
 pub async fn quick_power_mode(app: AppHandle, mode: String) -> Result<Quick, String> {
     off_thread(move || {
-        let now = power::state();
-        if let Some(why) = now.mode_off {
-            return Err(why);
-        }
-        power::set_mode(&mode, now.battery)?;
-        modes::by_hand(&app, &[if now.battery { "mode@dc" } else { "mode@ac" }]);
+        power_mode(app.clone(), mode)?;
         Ok(state(&app))
     })
     .await
@@ -158,6 +173,19 @@ mod os {
         volume(|v| unsafe { v.SetMute(on, std::ptr::null()) }).map_err(|e| format!("Windows did not change the sound: {}", e.message()))
     }
 
+    /// As the keys on a keyboard do it: going up brings the sound back.
+    pub fn volume_by(percent: i32) -> Result<(), String> {
+        volume(|v| unsafe {
+            let now = v.GetMasterVolumeLevelScalar()?;
+            v.SetMasterVolumeLevelScalar((now + percent as f32 / 100.0).clamp(0.0, 1.0), std::ptr::null())?;
+            if percent > 0 {
+                v.SetMute(false, std::ptr::null())?;
+            }
+            Ok(())
+        })
+        .map_err(|e| format!("Windows did not change the sound: {}", e.message()))
+    }
+
     pub fn lock() -> Result<(), String> {
         match unsafe { windows_sys::Win32::System::Shutdown::LockWorkStation() } {
             0 => Err(format!("Windows did not lock: {}", std::io::Error::last_os_error())),
@@ -172,6 +200,9 @@ mod os {
         None
     }
     pub fn mute(_on: bool) -> Result<(), String> {
+        Err("Only on Windows so far.".into())
+    }
+    pub fn volume_by(_percent: i32) -> Result<(), String> {
         Err("Only on Windows so far.".into())
     }
     pub fn lock() -> Result<(), String> {

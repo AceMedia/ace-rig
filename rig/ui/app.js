@@ -491,6 +491,8 @@ const pages = {
       el('div', { class: 'card' },
         el('p', {}, 'A control centre for this PC, by Ace Media: performance, graphics, the taskbar and desktop, and Linux through WSL. Free software under the GNU General Public License, version 3 or later.'),
         el('p', { class: 'muted', style: 'margin-top:10px' }, 'This is an early build. Port forwarding, snapshots, USB devices and boot media are planned and not in this build. The tray mark is a stand-in until the real artwork is added as glyph.png.')),
+      el('div', { class: 'card' }, el('h3', {}, 'Weather and towns'),
+        el('p', { class: 'muted' }, 'The weather on the dock: Data from MET Norway, CC BY 4.0. Town list from GeoNames, CC BY 4.0, shortened and with rounded positions. Neither of them has anything to do with Ace Rig.')),
       hasWsl(snap) ? '' : el('div', { class: 'card' }, el('h3', {}, 'Linux on this PC'),
         el('p', { class: 'muted' }, 'Windows can run Linux beside your other programs, through the Windows Subsystem for Linux (WSL). It is not installed here. To add it, run this in a terminal opened as administrator, then restart the PC. Ace Rig then shows a Linux section.'),
         el('div', { class: 'actions copyline' }, el('code', {}, 'wsl --install'), key('Copy', () => act(navigator.clipboard.writeText('wsl --install'), 'Copied'), 'btn-ghost'))),
