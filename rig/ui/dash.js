@@ -133,6 +133,7 @@ const tilesNow = () => pages[at]?.tiles.filter((t) => KINDS[t.kind]) || [];
 const boxOf = (t) => $(`[data-tile="${CSS.escape(t.id)}"]`, stage);
 
 function build() {
+  menu = null;
   at = Math.max(0, Math.min(at, pages.length - 1));
   const p = pages[at];
   if (!p) { stage.replaceChildren(); return; }
@@ -152,7 +153,7 @@ function build() {
 }
 
 // ---------- arranging, on the dashboard itself ----------
-// A finger held still on the dashboard for a moment starts it. Each tile then lies under a
+// The menu's Arrange key starts it. Each tile then lies under a
 // cover that is dragged to move it, with a corner to resize it and a key to remove it; a bar
 // along the bottom adds tiles and ends it. What a tile shows is chosen on the Dashboard page.
 function save() {
@@ -182,6 +183,58 @@ function arrangeBar(p) {
   done.dataset.k = 'arrange-done';
   return el('div', { class: 'dash-arrange-bar' }, el('span', { class: 'pixel label' }, 'Add'), adds, cassette(done));
 }
+
+// ---------- menus ----------
+// A right-click, or a finger held still, opens a menu where it was: on a tile, what the tile
+// shows, its size, and removing it; on the bare dashboard, adding a tile, the pages, and the
+// way to arranging and to the Dashboard page. Every choice is a key large enough for a finger.
+let menu = null;
+function closeMenu() { menu?.remove(); menu = null; }
+function openMenu(x, y, title, rows) {
+  closeMenu();
+  const shut = el('button', { type: 'button', class: 'gone', 'aria-label': 'Close the menu', 'data-k': 'menu-close', onclick: closeMenu }, '\u00d7');
+  menu = el('div', { class: 'dash-menu', role: 'dialog', 'aria-label': title }, el('div', { class: 'dash-menu-head' }, el('span', { class: 'pixel label' }, title), shut), ...rows.filter(Boolean));
+  stage.append(menu);
+  // It opens away from the nearer edges, held by the corner at the pointer, so it stays on
+  // the screen whatever size its keys come to.
+  const room = stage.getBoundingClientRect(), s = menu.style;
+  if (x < room.width / 2) s.left = Math.max(6, x) + 'px'; else { s.left = 'auto'; s.right = Math.max(6, room.right - x) + 'px'; }
+  if (y < room.height / 2) s.top = Math.max(6, y) + 'px'; else { s.top = 'auto'; s.bottom = Math.max(6, room.bottom - y) + 'px'; }
+}
+// A key that shows a choice is a full key, so the chosen one lights up; one that acts is plain.
+const menuKey = (text, act, on, kind) => { const b = key(text, act, kind ?? (on == null ? 'btn-ghost' : undefined)); b.dataset.k = 'menu-' + text.toLowerCase().replace(/[^a-z0-9]+/g, '-'); if (on != null) b.setAttribute('aria-pressed', String(!!on)); return b; };
+const menuRow = (label, keys) => el('div', { class: 'dash-menu-row' + (keys.some((b) => b.hasAttribute('aria-pressed')) ? ' chooser' : '') }, label ? el('span', { class: 'pixel label' }, label) : null, cassette(keys));
+function tileMenu(t, x, y) {
+  const p = pages[at];
+  // The menu stays, drawn anew over what changed.
+  const again = () => { save(); build(); tileMenu(t, x, y); };
+  const set = (name, v) => { t.options = { ...t.options, [name]: v }; again(); };
+  const rows = DASH_KINDS[t.kind].options.map(([name, label, type]) => {
+    const now = dashOption(t, name);
+    if (type === 'bool') return menuRow(label, [menuKey('On', () => set(name, true), !!now), menuKey('Off', () => set(name, false), !now)]);
+    const list = type === 'hosts' ? [['', 'First watched'], ...remote.map((r) => [r.host, r.host])] : type;
+    return menuRow(label, list.map(([v, text]) => menuKey(text, () => set(name, v), String(now) === v)));
+  });
+  const size = (dw, dh) => () => { if (dashShift(p, t, 0, 0, dw, dh)) again(); else toast('There is no room for that here.', true); };
+  openMenu(x, y, dashTileName(t), [...rows,
+    menuRow('Size', [menuKey('Narrower', size(-1, 0)), menuKey('Wider', size(1, 0)), menuKey('Shorter', size(0, -1)), menuKey('Taller', size(0, 1))]),
+    menuRow(null, [menuKey('Arrange', () => arrange(true)), menuKey('Remove', () => { p.tiles = p.tiles.filter((x) => x !== t); save(); build(); }, null, 'close')])]);
+}
+function boardMenu(x, y) {
+  const p = pages[at];
+  const add = ([kind, text, options]) => menuKey(text, () => { const t = dashNewTile(p, kind, { ...options }); if (typeof t === 'string') toast(t, true); else { save(); build(); boardMenu(x, y); } });
+  openMenu(x, y, p.name, [
+    menuRow('Add a chart', DASH_ADDS.filter(([k]) => k === 'chart').map(add)),
+    menuRow('Add', DASH_ADDS.filter(([k]) => k !== 'chart').map(add)),
+    pages.length > 1 ? menuRow('Page', pages.map((pg, i) => menuKey(pg.name, () => turn(i), i === at))) : null,
+    menuRow(null, [menuKey('Arrange', () => arrange(true)), menuKey('Dashboard page', () => { closeMenu(); invoke('show_main', { tab: 'dash' }).catch((e) => toast(e, true)); })])]);
+}
+function menuAt(e) {
+  if (arranging || e.target.closest('.dash-menu')) return;
+  const id = e.target.closest('.dash-tile')?.dataset.tile, t = tilesNow().find((x) => x.id === id);
+  if (t) tileMenu(t, e.clientX, e.clientY); else boardMenu(e.clientX, e.clientY);
+}
+stage.addEventListener('contextmenu', (e) => { e.preventDefault(); menuAt(e); });
 
 function turn(to) {
   if (to < 0 || to >= pages.length || to === at) return;
@@ -214,12 +267,13 @@ async function quickDo(cmd, args) {
 }
 
 // A swipe along the screen turns the page. One that starts on a key or a slider is theirs.
-// Held still for a moment instead, it starts the arranging.
+// Held still for a moment instead, it opens the menu, as a right-click does.
 let swipe = null, hold = 0;
 stage.addEventListener('pointerdown', (e) => {
   clearTimeout(hold);
-  swipe = arranging || e.target.closest('button, input, select, label') ? null : [e.clientX, e.clientY];
-  if (swipe) hold = setTimeout(() => { swipe = null; arrange(true); }, 650);
+  if (menu && !e.target.closest('.dash-menu')) closeMenu();
+  swipe = arranging || e.target.closest('button, input, select, label, .dash-menu') ? null : [e.clientX, e.clientY];
+  if (swipe) hold = setTimeout(() => { swipe = null; menuAt(e); }, 650);
 });
 stage.addEventListener('pointermove', (e) => { if (swipe && Math.hypot(e.clientX - swipe[0], e.clientY - swipe[1]) > 12) clearTimeout(hold); });
 stage.addEventListener('pointercancel', () => { clearTimeout(hold); swipe = null; });
