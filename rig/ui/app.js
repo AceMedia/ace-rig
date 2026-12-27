@@ -161,35 +161,8 @@ const pages = {
   colours: coloursPage,
   dock: dockPage,
 
-  // The dashboard on a spare screen (src-tauri/src/dash.rs). Its own page is dash.html.
-  async dash() {
-    let st;
-    try { st = await invoke('dash_state'); } catch (e) { toast(e, true); return; }
-    const draw = () => {
-      const pick = el('select', { 'data-ace': true, 'aria-label': 'Screen', 'data-k': 'dash-screen', disabled: !st.screens.length },
-        st.screens.map((p) => el('option', { value: p.id }, `${p.name}, ${p.rect[2] - p.rect[0]} x ${p.rect[3] - p.rect[1]}${p.main ? ' (main)' : ''}`)));
-      // Until one is chosen: a screen that is not the main one, if there is one.
-      const there = st.screens.find((p) => p.id === st.screen) || st.screens.find((p) => !p.main) || st.screens[0];
-      pick.value = there?.id ?? '';
-      const on = el('input', { type: 'checkbox', 'data-ace': 'switch', role: 'switch', 'aria-label': 'Show the dashboard', 'data-k': 'dash-on', disabled: !st.screens.length });
-      on.checked = st.on;
-      const send = async () => {
-        on.disabled = pick.disabled = true;
-        try { st = await invoke('dash_set', { on: on.checked, screen: pick.value }); } catch (e) { toast(e, true); try { st = await invoke('dash_state'); } catch { /* keep what is shown */ } }
-        if (tab === 'dash') redrawKeeping(page, draw);
-      };
-      on.onchange = send;
-      pick.onchange = () => { if (on.checked) send(); };
-      page.replaceChildren(
-        el('header', {}, el('div', {}, el('h1', {}, 'Dashboard'), el('p', {}, 'The clock, the PC\'s charts and the quick switches, over a spare screen.'))),
-        st.note ? el('div', { class: 'banner', role: 'status' }, el('span', {}, st.note)) : null,
-        el('div', { class: 'card' },
-          el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, 'Show the dashboard'), el('div', { class: 'help' }, 'It lies under your windows, like a desktop, and leaves the taskbar its room. A click or a touch on it does not take the keyboard from a game.')), el('label', {}, on)),
-          el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, 'Screen'), el('div', { class: 'help' }, 'It stays on this screen. If the screen is unplugged the dashboard closes, and it comes back with the screen.')), pick)),
-        el('p', { class: 'muted' }, 'On a touchscreen, Windows sends touches to the main screen until it knows which screen is the touchscreen: in Control Panel, open Tablet PC Settings and press Setup. The dashboard works by mouse all the same.'));
-    };
-    redrawKeeping(page, draw);
-  },
+  // The dashboard on a spare screen, and what is on it (dashedit.js).
+  dash: dashPage,
 
   overview() {
     const pending = el('div', { class: 'banner hidden', id: 'ov-pending' },

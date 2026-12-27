@@ -784,3 +784,20 @@ body.popup .toast { left: 12px; right: 12px; bottom: 12px; max-width: none; tran
 .dock-credits { display: flex; flex-wrap: wrap; gap: 4px 14px; justify-content: flex-end; }
 .dock-link { all: unset; cursor: pointer; text-decoration: underline; }
 .dock-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* The Dashboard page: a plan of the dashboard's page, in the screen's own shape. Tiles are
+   dragged on it; the lines are the grid's cells. */
+.dash-plan { position: relative; display: grid; width: 100%; max-height: 420px; margin: 0 auto; border: 1px solid var(--hairline); background-color: var(--below); touch-action: none; user-select: none;
+  background-image: linear-gradient(to right, var(--hairline) 1px, transparent 1px), linear-gradient(to bottom, var(--hairline) 1px, transparent 1px);
+  background-size: calc(100% / var(--cols)) 100%, 100% calc(100% / var(--rows)); }
+.dash-plan-tile { all: unset; box-sizing: border-box; position: relative; min-width: 0; min-height: 0; margin: 2px; display: grid; place-items: center; overflow: hidden; background: var(--bg-2); border: 1px solid var(--hairline); color: var(--ink); font-size: 12px; text-align: center; cursor: grab; touch-action: none; }
+.dash-plan-tile > span:first-child { padding: 0 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.dash-plan-tile:hover { border-color: var(--muted); }
+.dash-plan-tile[aria-pressed="true"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--bg-2)); }
+.dash-plan-tile:active { cursor: grabbing; }
+.dash-plan-tile .grip { position: absolute; right: 0; bottom: 0; width: 18px; height: 18px; cursor: nwse-resize; background: linear-gradient(135deg, transparent 50%, var(--muted) 50%); opacity: .55; }
+.dash-plan-tile[aria-pressed="true"] .grip { background: linear-gradient(135deg, transparent 50%, var(--accent) 50%); opacity: 1; }
+.dash-plan-help { margin: 8px 0 4px; font-size: 12.5px; }
+.dash-grid-size { display: flex; align-items: center; gap: 8px; }
+.dash-adders { flex: 1 1 100%; }
+.field.stack { grid-template-columns: minmax(0, 1fr); }
