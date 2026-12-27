@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <title>Ace Rig dashboard</title>
+  <link rel="stylesheet" href="ace-controls-web/vendor/controls.css">
+  <link rel="stylesheet" href="ace-controls-web/ace-app.css">
+  <link rel="stylesheet" href="app.css">
+  <link rel="stylesheet" href="dash.css">
+</head>
+<body class="dash" data-ace-skin="pixel">
+  <main class="dash-page ace-controls" id="dash">
+    <section class="dash-clock" aria-label="Clock">
+      <div class="time" id="dash-time"></div>
+      <div class="date" id="dash-date"></div>
+    </section>
+    <div class="dash-tiles board" id="dash-tiles" role="group" aria-label="This PC now"></div>
+    <div class="dash-side" id="dash-side"></div>
+  </main>
+  <script src="sound.js"></script>
+  <script defer src="ace-controls-web/vendor/controls.js"></script>
+  <script defer src="ace-controls-web/ace-app.js"></script>
+  <script src="look.js"></script>
+  <script src="shared.js"></script>
+  <script src="screens.js"></script>
+  <script src="dash.js"></script>
+</body>
+</html>

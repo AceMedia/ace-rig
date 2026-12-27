@@ -32,6 +32,7 @@ mod taskbar;
 mod tweaks;
 mod update;
 mod wallpaper;
+mod dash;
 mod win;
 mod windows_tools;
 mod wsl;
@@ -132,6 +133,8 @@ pub struct Settings {
     dock: dock::model::Dock,
     /// A coding tool on this PC may look into the running app: see `debug_link`.
     debug_link: bool,
+    /// The dashboard on a spare screen.
+    dashboard: dash::Dash,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -162,6 +165,7 @@ impl Default for Settings {
             notifications: notify::Choice::default(),
             dock: dock::model::Dock::default(),
             debug_link: false,
+            dashboard: dash::Dash::default(),
         }
     }
 }
@@ -189,6 +193,11 @@ pub struct Snapshot {
     gpu_seen: bool,
     gpu_load: f32,
     gpu_mem: u64,
+    /// Of the first card that tells its temperature, and only while the dashboard is up: nothing
+    /// else shows them from here. None where the card does not say.
+    gpu_temp_c: Option<f64>,
+    gpu_fan_rpm: Option<f64>,
+    gpu_power_w: Option<f64>,
     limit_mem_gb: Option<f64>,
     limit_cpus: Option<u32>,
     config_pending: bool,
@@ -382,6 +391,7 @@ fn save_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> 
         s.modes = now.modes.clone();
         s.notifications = now.notifications;
         s.dock = now.dock.clone();
+        s.dashboard = now.dashboard.clone();
         store_settings(&s)?;
         let changed = now.wallpaper != s.wallpaper;
         *now = s.clone();
@@ -1649,6 +1659,8 @@ fn sampler(app: AppHandle) {
             mem_hist.push_back((host_mem, if wsl_installed { wsl_mem as f32 / total as f32 } else { host_mem }));
 
             let gpu_now = gpu.as_ref().and_then(|g| g.sample());
+            // Asking the driver costs a little each time, so only for someone who looks.
+            let card = if dash::up() { gpu::sample().into_iter().map(|(_, m)| m).find(|m| m.temp_c.is_some()) } else { None };
             let snap = Snapshot {
                 cores: cores as u32,
                 wsl_installed,
@@ -1669,6 +1681,9 @@ fn sampler(app: AppHandle) {
                 gpu_seen: gpu_now.is_some(),
                 gpu_load: gpu_now.map(|g| g.0).unwrap_or(0.0),
                 gpu_mem: gpu_now.map(|g| g.1).unwrap_or(0),
+                gpu_temp_c: card.as_ref().and_then(|m| m.temp_c),
+                gpu_fan_rpm: card.as_ref().and_then(|m| m.fan_rpm),
+                gpu_power_w: card.as_ref().and_then(|m| m.power_w),
                 limit_mem_gb,
                 limit_cpus,
                 config_pending: pending,
@@ -1799,6 +1814,8 @@ pub fn run() {
             update::update_install,
             wallpaper_get,
             wallpaper_paused,
+            dash::dash_state,
+            dash::dash_set,
             bar::taskbar_state,
             bar::taskbar_change,
             bar::taskbar_reset,
@@ -1938,6 +1955,7 @@ pub fn run() {
                     let _ = h.emit("backdrop", scene);
                 });
             }
+            dash::start(&handle);
             debug_link::start(&handle);
             watch_main_thread(handle.clone());
             std::thread::spawn(move || sampler(handle));
