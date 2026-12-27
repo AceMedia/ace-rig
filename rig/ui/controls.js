@@ -1,6 +1,6 @@
 // Draws any setting the core describes as a Control (src-tauri/src/controls.rs): toggle, range,
-// choice, hotkey, curve and action. The Graphics, Gaming, Window tools and Explorer pages are
-// all drawn from here, so a new setting in the core needs no new screen.
+// choice, colour, hotkey, curve and action. The Graphics, Gaming, Window tools, Explorer and
+// Style pages are all drawn from here, so a new setting in the core needs no new screen.
 
 // ---------- the core's commands for these pages ----------
 const API = {
@@ -43,7 +43,7 @@ function valueWords(c, v) {
   if (v == null) return '';
   if (c.kind === 'toggle') return v ? 'on' : 'off';
   if (c.kind === 'range') return withUnit(v, c.unit);
-  if (c.kind === 'choice') return c.choices.find((o) => o.value === v)?.label ?? String(v);
+  if (c.kind === 'choice' || c.kind === 'colour') return c.choices.find((o) => o.value === v)?.label ?? String(v);
   if (c.kind === 'hotkey') return v || 'none';
   return '';
 }
@@ -54,6 +54,7 @@ function valueWords(c, v) {
 //   run(c)       runs an action
 //   undo(c)      puts one setting back as it was; when missing, its default is sent instead
 //   canUndo(c)   whether there is something to put back
+//   older(c)     { label, run } for a second, older state to go back to, or nothing
 //   mark         { x, label } a position to point out on a curve
 //   redraw()     draws the list again from the latest state
 const drafts = new Map(); // changes not sent yet, so that a redraw does not lose them
@@ -92,7 +93,13 @@ function controlRow(c, ctx) {
       try { await ctx.undo(c); } catch (e) { toast(e?.message ?? e, true); }
       ctx.redraw();
     } }, ctx.undo ? 'Put back as it was' : valueWords(c, c.default) ? 'Put back to ' + valueWords(c, c.default) : 'Put back') : null;
-  const words = el('div', {}, el('div', { class: 'name' }, c.label), c.help ? el('div', { class: 'help' }, c.help) : null, notes, back);
+  const older = off ? null : ctx.older?.(c);
+  const further = older ? el('button', { type: 'button', class: 'quiet', 'data-k': k + '/older', 'aria-label': older.label + ': ' + c.label, onclick: async () => {
+    clearTimeout(timers.get(k)); drafts.delete(k);
+    try { await older.run(); } catch (e) { toast(e?.message ?? e, true); }
+    ctx.redraw();
+  } }, older.label) : null;
+  const words = el('div', {}, el('div', { class: 'name' }, c.label), c.help ? el('div', { class: 'help' }, c.help) : null, notes, back, back && further ? el('br') : null, further);
   const wide = c.kind === 'curve' || (c.kind === 'choice' && segments(c));
   return el('div', { class: 'field control' + (wide && c.kind === 'curve' ? ' stack' : '') + (off ? ' off' : ''), 'data-kind': c.kind, role: 'group', 'aria-label': c.label }, words, KINDS[c.kind] ? KINDS[c.kind](row) : el('span', { class: 'muted' }, 'This kind of setting needs a newer window.'));
 }
@@ -154,6 +161,17 @@ const KINDS = {
     return input;
   },
 
+  // The value is one of the choices or a colour from the picker (picker.js).
+  colour({ c, k, off, value, send, ctx }) {
+    const box = ColourPicker.field({
+      label: c.label, k, off, value, words: c.choices, alpha: !!c.alpha, gradient: !!c.gradient, clear: c.clear, live: !ctx.slow,
+      start: Colours.isOwn(c.default) ? c.default : null,
+      // Pages listen for `input` to keep their preview up to date.
+      oninput: (v) => { drafts.set(k, v); box.dispatchEvent(new Event('input', { bubbles: true })); },
+      onchange: (v) => send(v),
+    });
+    return box;
+  },
   hotkey({ c, k, off, value, send }) {
     const caps = (text) => (text ? text.split('+').map((p) => el('kbd', {}, p)) : [el('span', { class: 'muted' }, 'None')]);
     const field = el('button', { type: 'button', class: 'recorder', 'data-k': k, disabled: off, 'aria-label': `${c.label}. ${value ? 'Now ' + value : 'No keys set'}. Press to choose new keys.` }, caps(value));

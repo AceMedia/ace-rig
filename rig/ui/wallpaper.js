@@ -27,6 +27,10 @@ function show(wp) {
   }
 }
 
+// The scenes take their colour from Ace Rig's accent.
+const dress = () => invoke('colour_app').then((c) => document.documentElement.style.setProperty('--accent', c || '#ff4fd8')).catch(() => {});
+listen('settings', dress);
+dress();
 listen('wallpaper', (e) => show(e.payload));
 listen('wallpaper-pause', (e) => hold(e.payload));
 invoke('wallpaper_paused').then(hold);

@@ -3,12 +3,13 @@
 
 use super::*;
 use std::sync::atomic::{AtomicIsize, Ordering};
-use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, CreateDesktopW, SetThreadDesktop};
+use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, CreateDesktopW, GetThreadDesktop, OpenDesktopW, SetThreadDesktop};
 use windows_sys::Win32::Graphics::Gdi::{BitBlt, GetDC, GetDIBits, CreateCompatibleBitmap, ReleaseDC, SRCCOPY};
 
 /// The private desktop in use. 0 is the real one.
 static DESKTOP: AtomicIsize = AtomicIsize::new(0);
 static TURN: Mutex<()> = Mutex::new(());
+static NAME: Mutex<String> = Mutex::new(String::new());
 
 /// Threads start on the real desktop, so each one that makes or changes windows calls this.
 pub fn join_desktop() {
@@ -18,11 +19,32 @@ pub fn join_desktop() {
     }
 }
 
+/// Tests change no window of the owner's: this stops one that is not on a private desktop.
+pub fn only_in_private() {
+    let here = unsafe { GetThreadDesktop(GetCurrentThreadId()) } as isize;
+    assert!(here != 0 && here == DESKTOP.load(Ordering::SeqCst), "not on the private desktop");
+}
+
+/// The name of the private desktop in use, for another program to join it by.
+pub fn desktop_name() -> String {
+    NAME.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Puts this program on the private desktop of the one that started it.
+pub fn join_named(name: &str) {
+    let d = unsafe { OpenDesktopW(wide(name).as_ptr(), 0, 0, 0x1000_0000) };
+    assert!(!d.is_null(), "there is no such desktop");
+    DESKTOP.store(d as isize, Ordering::SeqCst);
+    join_desktop();
+}
+
 /// Runs a test on a private desktop, one at a time. Its windows go with it, even if it fails.
-fn private(test: impl FnOnce() + Send + 'static) {
+pub fn private(test: impl FnOnce() + Send + 'static) {
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     static N: AtomicIsize = AtomicIsize::new(0);
-    let name = wide(&format!("AceRigTools-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+    let name = format!("AceRigTools-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst));
+    *NAME.lock().unwrap_or_else(|e| e.into_inner()) = name.clone();
+    let name = wide(&name);
     let d = unsafe { CreateDesktopW(name.as_ptr(), std::ptr::null(), std::ptr::null(), 0, 0x1000_0000, std::ptr::null()) };
     assert!(!d.is_null(), "could not make a private desktop");
     DESKTOP.store(d as isize, Ordering::SeqCst);
@@ -39,13 +61,19 @@ fn private(test: impl FnOnce() + Send + 'static) {
 }
 
 /// A window with a thread of its own, as another program's would have.
-struct Own {
-    w: Win,
+pub struct Own {
+    pub w: Win,
     thread: u32,
 }
 
 impl Own {
-    fn new(ex: u32, st: u32, r: Rect, pump: bool) -> Own {
+    pub fn new(ex: u32, st: u32, r: Rect, pump: bool) -> Own {
+        Own::of("AceRigToolsTest", 0, 0, ex, st, r, pump)
+    }
+    /// One of a certain class, which belongs to `behind` if that is not 0, and is seen only
+    /// after `late` milliseconds.
+    pub fn of(class: &str, behind: Win, late: u64, ex: u32, st: u32, r: Rect, pump: bool) -> Own {
+        let class = class.to_string();
         let (tell, told) = channel();
         std::thread::spawn(move || unsafe {
             join_desktop();
@@ -53,19 +81,28 @@ impl Own {
             unsafe extern "system" fn proc(w: HWND, m: u32, a: WPARAM, b: LPARAM) -> LRESULT {
                 DefWindowProcW(w, m, a, b)
             }
-            let name = wide("AceRigToolsTest");
+            let name = wide(&class);
             let mut c: WNDCLASSW = std::mem::zeroed();
             c.lpfnWndProc = Some(proc);
             c.hInstance = GetModuleHandleW(std::ptr::null());
             c.lpszClassName = name.as_ptr();
             c.hbrBackground = GetStockObject(windows_sys::Win32::Graphics::Gdi::WHITE_BRUSH);
-            RegisterClassW(&c);
-            let w = CreateWindowExW(ex | WS_EX_NOACTIVATE, name.as_ptr(), wide("Ace Rig test").as_ptr(), st, r.0, r.1, r.2 - r.0, r.3 - r.1, std::ptr::null_mut(), std::ptr::null_mut(), c.hInstance, std::ptr::null());
+            // Windows' own classes, such as that of dialogs, are there already.
+            if !class.starts_with('#') {
+                RegisterClassW(&c);
+            }
+            let w = CreateWindowExW(ex | WS_EX_NOACTIVATE, name.as_ptr(), wide("Ace Rig test").as_ptr(), st, r.0, r.1, r.2 - r.0, r.3 - r.1, behind as HWND, std::ptr::null_mut(), c.hInstance, std::ptr::null());
             if ex & WS_EX_LAYERED != 0 {
                 SetLayeredWindowAttributes(w, 0, if st & WS_POPUP != 0 { 0 } else { 200 }, LWA_ALPHA);
             }
-            ShowWindow(w, SW_SHOWNOACTIVATE);
+            if late == 0 {
+                ShowWindow(w, SW_SHOWNOACTIVATE);
+            }
             let _ = tell.send((w as Win, GetCurrentThreadId()));
+            if late > 0 {
+                std::thread::sleep(Duration::from_millis(late));
+                ShowWindow(w, SW_SHOWNOACTIVATE);
+            }
             if !pump {
                 std::thread::sleep(Duration::from_secs(4));
             }
@@ -79,7 +116,7 @@ impl Own {
         std::thread::sleep(Duration::from_millis(150));
         Own { w, thread }
     }
-    fn plain() -> Own {
+    pub fn plain() -> Own {
         let a = monitors()[0].2;
         Own::new(0, WS_OVERLAPPEDWINDOW, (a.0 + 200, a.1 + 200, a.0 + 700, a.1 + 550), true)
     }
@@ -92,7 +129,7 @@ impl Drop for Own {
     }
 }
 
-fn engine_with(tools: &[&str]) -> Engine {
+pub fn engine_with(tools: &[&str]) -> Engine {
     unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let mut e = Engine::new(muted_file());
     // Not through `apply`, which would mark whatever window the owner has in front.
@@ -102,11 +139,11 @@ fn engine_with(tools: &[&str]) -> Engine {
 }
 
 /// A list of muted programs of the tests' own, never the real one.
-fn muted_file() -> PathBuf {
+pub fn muted_file() -> PathBuf {
     std::env::temp_dir().join(format!("acerig-tools-muted-{}.json", std::process::id()))
 }
 
-fn pump(ms: u64, mut on_sync: impl FnMut()) {
+pub fn pump(ms: u64, mut on_sync: impl FnMut()) {
     let until = Instant::now() + Duration::from_millis(ms);
     let mut m: MSG = unsafe { std::mem::zeroed() };
     while Instant::now() < until {
@@ -119,13 +156,13 @@ fn pump(ms: u64, mut on_sync: impl FnMut()) {
     }
 }
 
-fn below(upper: Win, lower: Win) -> bool {
+pub fn below(upper: Win, lower: Win) -> bool {
     let all = windows();
     let at = |w| all.iter().position(|x| *x == w);
     at(upper).is_some() && at(lower).is_some() && at(upper) < at(lower)
 }
 
-fn harmless(o: &Overlay) {
+pub fn harmless(o: &Overlay) {
     let ex = style(o.0).1;
     let want = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
     assert_eq!(ex & want, want);
@@ -260,7 +297,7 @@ fn border_and_dim_sit_under_the_window() {
         assert!(top.0 < f.0 && top.1 < f.1 && top.2 > f.2);
         assert_eq!(e.dims.len(), monitors().len());
         let games = games();
-        for (m, d) in &e.dims {
+        for (m, d) in e.dims.iter().map(|(m, d)| (m, &d.over)) {
             harmless(d);
             assert_eq!(shown(d.0), !games.contains(m));
             assert!(!on_top(d.0), "dimming must stay under the taskbar");
@@ -283,7 +320,7 @@ fn border_and_dim_sit_under_the_window() {
         let game = Own::new(WS_EX_LAYERED | WS_EX_TRANSPARENT, WS_POPUP, whole, true);
         assert!(is_game(game.w));
         e.sync(game.w);
-        assert!(e.border.as_ref().unwrap().strips.iter().chain(e.dims.values()).all(|o| !shown(o.0)));
+        assert!(e.border.as_ref().unwrap().strips.iter().chain(e.dims.values().map(|d| &d.over)).all(|o| !shown(o.0)));
         drop(game);
         e.sync(own.w);
         assert!(shown(e.border.as_ref().unwrap().strips[0].0));
@@ -527,7 +564,7 @@ fn the_thread_starts_answers_and_ends() {
         start_with(Config::default(), muted_file(), |_, _| {});
         let mut c = Config::default();
         c.change("gap", &json!(3)).unwrap();
-        apply(c).unwrap();
+        apply(c, Config::default()).unwrap();
         assert!(problems().is_empty());
         assert!(run("pin").unwrap_err().contains("Turn on"));
         let t = Instant::now();
@@ -536,4 +573,117 @@ fn the_thread_starts_answers_and_ends() {
         assert!(t.elapsed() < Duration::from_secs(1));
         assert!(run("pin").is_err());
     });
+}
+
+/// The page says that a setting was not changed. Then it must not change a little later either.
+#[test]
+fn a_setting_that_came_too_late_is_taken_back() {
+    private(|| {
+        let (hold, held) = channel::<()>();
+        // The thread is kept busy by what it does after a shortcut.
+        start_with(Config::default(), muted_file(), move |_, _| {
+            let _ = held.recv_timeout(Duration::from_secs(5));
+        });
+        let thread = LINK.lock().unwrap().as_ref().unwrap().thread;
+        assert!(unsafe { PostThreadMessageW(thread, WM_HOTKEY, 1, 0) } != 0);
+        let mut new = Config::default();
+        new.change("pin", &json!(true)).unwrap();
+        let answer = change_over(Duration::from_millis(200), new.clone(), Config::default(), Work::Apply);
+        assert!(answer.unwrap_err().contains("too long"));
+        hold.send(()).unwrap();
+        // Behind both in the queue.
+        assert!(run("pin").unwrap_err().contains("Turn on"), "still off");
+        apply(new, Config::default()).unwrap();
+        assert!(!run("pin").is_err_and(|e| e.contains("Turn on")), "in time it goes on");
+        stop();
+    });
+}
+
+/// The eyedropper, told what to do by messages to its own window. The screen is made up: a
+/// desktop that is not shown cannot be read.
+#[test]
+fn the_eyedropper_opens_answers_and_goes() {
+    private(|| {
+        let find = |c: &str| unsafe { FindWindowW(wide(c).as_ptr(), std::ptr::null()) } as Win;
+        let pretend: fn((i32, i32), i32) -> Result<Vec<[u8; 3]>, String> = |_, across| Ok(vec![[255, 79, 216]; (across * across) as usize]);
+        let own = Own::plain();
+        let ways: [(&str, u32, WPARAM, bool); 6] = [
+            ("Escape", WM_KEYDOWN, 0x1b, false),
+            ("the right button", WM_RBUTTONUP, 0, false),
+            ("another window coming to the front", WM_ACTIVATE, 0, false),
+            ("a press", WM_LBUTTONUP, 0, true),
+            ("Enter", WM_KEYDOWN, 0x0d, true),
+            ("a key that means nothing, then Escape", WM_KEYDOWN, 0x41, false),
+        ];
+        for (what, message, key, answers) in ways {
+            let picking = std::thread::spawn(move || crate::eyedropper::pick_after(join_desktop, Some(pretend), crate::eyedropper::LONGEST));
+            // Our own window has to answer meanwhile, as that of any program does.
+            let asked = Instant::now();
+            while !shown(find("AceRigMagnifier")) {
+                assert!(asked.elapsed() < Duration::from_secs(3), "{what}: it did not open");
+                pump(10, || {});
+            }
+            let (cover, glass) = (find("AceRigEyedropper"), find("AceRigMagnifier"));
+            let ex = |w: Win| unsafe { GetWindowLongPtrW(w as HWND, GWL_EXSTYLE) } as u32;
+            assert!(ex(cover) & WS_EX_TRANSPARENT == 0, "a press must not reach what is under it");
+            assert!(ex(glass) & (WS_EX_TRANSPARENT | WS_EX_NOACTIVATE) == WS_EX_TRANSPARENT | WS_EX_NOACTIVATE);
+            let mut kept_out = [0u32; 2];
+            unsafe {
+                GetWindowDisplayAffinity(cover as HWND, &mut kept_out[0]);
+                GetWindowDisplayAffinity(glass as HWND, &mut kept_out[1]);
+            }
+            println!("{what}: open after {:?}, left out of pictures of the screen: {kept_out:?}", asked.elapsed());
+            assert!(asked.elapsed() < Duration::from_millis(1500), "{what}: not held up by text input");
+            assert!(crate::eyedropper::pick_after(join_desktop, Some(pretend), crate::eyedropper::LONGEST).is_err(), "one at a time");
+            assert!(matches!(fade_now(cover), Ok(Some((_, 1, LWA_ALPHA)))), "and it takes the press");
+            unsafe { PostMessageW(cover as HWND, message, key, 0) };
+            if message == WM_LBUTTONUP {
+                // The release of a press that began before the cover was there.
+                std::thread::sleep(Duration::from_millis(150));
+                assert!(alive(cover) && !picking.is_finished(), "a release alone picks nothing");
+                unsafe {
+                    PostMessageW(cover as HWND, WM_LBUTTONDOWN, 1, 0);
+                    PostMessageW(cover as HWND, WM_LBUTTONUP, 0, 0);
+                }
+            }
+            if key == 0x41 {
+                std::thread::sleep(Duration::from_millis(150));
+                assert!(alive(cover), "still there");
+                unsafe { PostMessageW(cover as HWND, WM_KEYDOWN, 0x1b, 0) };
+            }
+            while !picking.is_finished() {
+                pump(10, || {});
+            }
+            assert_eq!(picking.join().unwrap().unwrap(), answers.then_some([255, 79, 216]), "{what}");
+            assert!(!alive(cover) && !alive(glass), "{what}");
+        }
+        // A screen that cannot be read is said, not taken for a change of mind.
+        let refused = std::thread::spawn(|| crate::eyedropper::pick_after(join_desktop, Some(|_, _| Err("no".into())), crate::eyedropper::LONGEST));
+        while !refused.is_finished() {
+            pump(10, || {});
+        }
+        assert_eq!(refused.join().unwrap(), Err("no".into()));
+        assert_eq!(find("AceRigEyedropper"), 0);
+        // Forgotten, it goes by itself.
+        let asked = Instant::now();
+        let forgotten = std::thread::spawn(move || crate::eyedropper::pick_after(join_desktop, Some(pretend), Duration::from_millis(400)));
+        while !forgotten.is_finished() {
+            assert!(asked.elapsed() < Duration::from_secs(4), "it stayed");
+            pump(10, || {});
+        }
+        assert!(asked.elapsed() >= Duration::from_millis(400));
+        assert_eq!((forgotten.join().unwrap(), find("AceRigEyedropper")), (Ok(None), 0));
+        assert!(alive(own.w));
+    });
+}
+
+#[test]
+fn the_eyedropper_does_not_stay_behind_or_for_long() {
+    use crate::eyedropper::{over, LONGEST};
+    let now = Instant::now();
+    let until = now + LONGEST;
+    assert_eq!(LONGEST, Duration::from_secs(60));
+    assert!(!over(true, true, now, until) && !over(false, false, now, until), "it may still be on its way to the front");
+    assert!(over(true, false, now, until), "another window is in front");
+    assert!(over(true, true, until, until) && over(false, false, until, until));
 }

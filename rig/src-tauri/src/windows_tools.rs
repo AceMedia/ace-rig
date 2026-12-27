@@ -22,7 +22,7 @@ const TOOLS: [(&str, &str, &str); 6] = [
     ("snap", "Arrange windows", "Layouts Windows does not have. Turning this off puts windows back unless you have moved them since."),
     ("opacity", "See-through windows", "Fades the window in front in steps, down to a fifth."),
     ("mute", "Mute the app in front", "Silences one app and leaves the rest playing."),
-    ("border", "Border on the active window", "In your Windows accent colour. Not shown on maximised windows or over full-screen games."),
+    ("border", "Border on the active window", "In your Windows accent colour. Not shown on maximised windows or over full-screen games. An outline chosen under Style takes its place."),
     ("dim", "Dim everything else", "Darkens whatever is behind the active window. Not shown over full-screen games."),
 ];
 
@@ -71,11 +71,13 @@ pub struct Config {
     border_width: u32,
     border_glow: bool,
     dim_amount: u32,
+    /// Whether the window a dialog belongs to stays lit with it.
+    dim_family: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { on: BTreeSet::new(), keys: BTreeMap::new(), gap: 8, opacity_step: 10, border_width: 3, border_glow: true, dim_amount: 30 }
+        Config { on: BTreeSet::new(), keys: BTreeMap::new(), gap: 8, opacity_step: 10, border_width: 3, border_glow: true, dim_amount: 30, dim_family: true }
     }
 }
 
@@ -133,6 +135,8 @@ impl Config {
             }
         } else if id == "border_glow" {
             self.border_glow = on()?;
+        } else if id == "dim_family" {
+            self.dim_family = on()?;
         } else if let Some(r) = RANGES.iter().find(|r| r.0 == id) {
             let v = value.as_f64().filter(|v| v.is_finite()).ok_or("This setting is a number.")?;
             *self.number(id).ok_or("unknown setting")? = v.round().clamp(r.4 as f64, r.5 as f64) as u32;
@@ -176,6 +180,9 @@ impl Config {
             }
             if tool == "border" {
                 add("border_glow".into(), "Glow", "A soft edge around the border.".into(), Kind::Toggle, json!(self.border_glow), json!(plain.border_glow));
+            }
+            if tool == "dim" {
+                add("dim_family".into(), "Keep the window behind a dialog lit", "Such as the app you are choosing a file for.".into(), Kind::Toggle, json!(self.dim_family), json!(plain.dim_family));
             }
         }
         out
@@ -340,6 +347,12 @@ fn border_at(d: f32, width: f32, glow: f32) -> f32 {
     edge.max(soft)
 }
 
+/// The colour `t` of the way from one to another.
+fn blend(from: [u8; 3], to: [u8; 3], t: f32) -> [u8; 3] {
+    let t = t.clamp(0.0, 1.0);
+    std::array::from_fn(|i| (from[i] as f32 + (to[i] as f32 - from[i] as f32) * t + 0.5) as u8)
+}
+
 /// One pixel as a layered window wants it: colour already multiplied by how solid it is.
 fn pixel(rgb: [u8; 3], a: f32) -> u32 {
     let a = a.clamp(0.0, 1.0);
@@ -374,7 +387,7 @@ fn file() -> PathBuf {
 }
 
 /// Adds a line to Ace Rig's log. Tests keep out of the real one.
-fn note(text: &str) {
+pub fn note(text: &str) {
     if !cfg!(test) {
         crate::game::log(&crate::data_dir(), &format!("tools: {text}"));
     }
@@ -382,7 +395,7 @@ fn note(text: &str) {
 
 /// Reads a saved file. One that makes no sense is moved aside, never written over. An error
 /// means it is still in the way, so nothing may be saved there.
-fn read_saved<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Result<T, String> {
+pub fn read_saved<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Result<T, String> {
     let why = match std::fs::read(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
         Err(e) => return Err(format!("{} cannot be read: {e}", path.display())),
@@ -399,15 +412,38 @@ fn read_saved<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Result<T
 }
 
 /// Writes a whole new file, then swaps it in, so a crash never leaves half of one.
-fn write_saved<T: Serialize>(path: &Path, v: &T) -> Result<(), String> {
+pub fn write_saved<T: Serialize>(path: &Path, v: &T) -> Result<(), String> {
     let fail = |e: std::io::Error| format!("The setting could not be saved: {e}");
     let text = serde_json::to_string_pretty(v).map_err(|e| e.to_string())?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(fail)?;
     }
     let part = path.with_extension("new");
-    std::fs::write(&part, text).map_err(fail)?;
+    let mut new = std::fs::File::create(&part).map_err(fail)?;
+    std::io::Write::write_all(&mut new, text.as_bytes()).map_err(fail)?;
+    // On the disk before it takes the old one's place, or a power cut could leave neither.
+    new.sync_all().map_err(fail)?;
+    drop(new);
     std::fs::rename(&part, path).map_err(fail)
+}
+
+/// The files `read_saved` moved aside for this one.
+pub fn unreadable(path: &Path) -> Result<Vec<PathBuf>, String> {
+    let (Some(folder), Some(name)) = (path.parent(), path.file_stem()) else { return Ok(Vec::new()) };
+    let start = format!("{}.unreadable-", name.to_string_lossy());
+    let fail = |e: std::io::Error| format!("{} cannot be read: {e}", folder.display());
+    let entries = match std::fs::read_dir(folder) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        r => r.map_err(fail)?,
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(fail)?;
+        if entry.file_name().to_string_lossy().starts_with(&start) {
+            found.push(entry.path());
+        }
+    }
+    Ok(found)
 }
 
 /// Why the choices cannot be saved, if they cannot.
@@ -441,6 +477,8 @@ pub fn start(app: &tauri::AppHandle) {
     });
 }
 
+pub use os::{accent, build, buttons_left, dress, dress_trouble, programs, ran_as_guard};
+
 /// Undoes everything the tools did. Safe to call more than once.
 pub fn stop() {
     os::stop();
@@ -460,9 +498,9 @@ fn set(id: &str, value: &Value) -> Result<(), String> {
     let mut new = old.clone();
     new.change(id, value)?;
     // The shortcut has to work before it is saved.
-    os::apply(new.clone())?;
+    os::apply(new.clone(), old.clone())?;
     if let Err(e) = write_saved(&file(), &new) {
-        let _ = os::apply(old);
+        let _ = os::apply(old.clone(), old);
         return Err(e);
     }
     *held = Some(new);
@@ -507,11 +545,32 @@ mod os {
     pub fn problems() -> BTreeMap<String, String> {
         BTreeMap::new()
     }
-    pub fn apply(_c: Config) -> Result<(), String> {
+    pub fn apply(_new: Config, _old: Config) -> Result<(), String> {
         Err(NO.into())
     }
     pub fn run(_action: &str) -> Result<(), String> {
         Err(NO.into())
+    }
+    pub fn dress(_d: crate::style::Dress, _old: crate::style::Dress) -> Result<(), String> {
+        Err(NO.into())
+    }
+    pub fn dress_trouble() -> Option<String> {
+        None
+    }
+    pub fn build() -> u32 {
+        0
+    }
+    pub fn accent() -> [u8; 3] {
+        [0, 0x78, 0xd4]
+    }
+    pub fn buttons_left() -> Vec<(String, String)> {
+        Vec::new()
+    }
+    pub fn programs() -> Vec<String> {
+        Vec::new()
+    }
+    pub fn ran_as_guard() -> bool {
+        false
     }
 }
 
@@ -525,9 +584,25 @@ mod tests {
         assert!(c.on.is_empty() && c.keys.is_empty() && c.live_keys().is_empty());
         let b = c.board(&BTreeMap::new());
         assert_eq!(b.iter().map(|c| &c.id).collect::<BTreeSet<_>>().len(), b.len());
-        assert_eq!(b.len(), TOOLS.len() + ACTIONS.len() + RANGES.len() + 1);
+        assert_eq!(b.len(), TOOLS.len() + ACTIONS.len() + RANGES.len() + 2);
         assert!(b.iter().all(|c| c.value == c.default));
         assert!(ACTIONS.iter().all(|a| TOOLS.iter().any(|t| t.0 == a.1)));
+    }
+
+    #[test]
+    fn saved_whole_and_unreadable_ones_are_found() {
+        let folder = std::env::temp_dir().join(format!("acerig-tools-saved-{}", std::process::id()));
+        let file = folder.join("x.json");
+        assert_eq!(unreadable(&file), Ok(Vec::new()), "no folder yet");
+        for n in [1u32, 2] {
+            write_saved(&file, &vec![n; 3]).unwrap();
+            assert_eq!(read_saved::<Vec<u32>>(&file), Ok(vec![n; 3]));
+        }
+        assert!(!file.with_extension("new").exists() && unreadable(&file) == Ok(Vec::new()));
+        std::fs::write(&file, b"[1, 2").unwrap();
+        assert_eq!(read_saved::<Vec<u32>>(&file), Ok(Vec::new()));
+        assert!(!file.exists() && unreadable(&file).unwrap().len() == 1);
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
