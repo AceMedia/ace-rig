@@ -19,7 +19,7 @@ const DockLook = (() => {
     const over = [...(s.noise ? [`repeating-conic-gradient(rgb(255 255 255 / ${(s.noise / 400).toFixed(2)}) 0 25%, rgb(0 0 0 / ${(s.noise / 400).toFixed(2)}) 0 50%) 0 0 / 3px 3px`] : []), ...(s.picture ? ['repeating-linear-gradient(135deg, rgb(255 255 255 / 22%) 0 6px, rgb(0 0 0 / 22%) 6px 12px)'] : [])];
     const background = [...over, over.length && !s.back.stops ? `linear-gradient(${css(s.back)}, ${css(s.back)})` : css(s.back)].join(', ');
     if (s.cassette) return { background, 'border-radius': '3px', 'box-shadow': ['inset 0 0 0 1px #9c9ea2', 'inset 0 0 0 3px #08080a', ...shadows.filter((x) => !x.startsWith('inset'))].join(', ') };
-    return { background, 'border-radius': px(s.radius), ...(shadows.length ? { 'box-shadow': shadows.join(', ') } : {}), ...(s.glass ? { 'backdrop-filter': 'blur(6px)' } : {}) };
+    return { background, 'border-radius': px(s.radius), ...(s.squircle && s.radius ? { 'corner-shape': 'squircle' } : {}), ...(shadows.length ? { 'box-shadow': shadows.join(', ') } : {}), ...(s.glass ? { 'backdrop-filter': 'blur(6px)' } : {}) };
   }
   // How large an icon is with the pointer `away` from its middle.
   const grown = (away, reach, grow) => (Math.abs(away) >= reach ? 1 : 1 + (grow - 1) * (1 + Math.cos(Math.PI * away / reach)) / 2);
@@ -33,6 +33,20 @@ const DockLook = (() => {
   const fresh = (kind, taken) => { for (let n = 1; ; n++) if (!taken.includes(`${kind}-${n}`)) return `${kind}-${n}`; };
   return { css, clear, skin, grown, move, fresh };
 })();
+// The two plain switches of a skin. `kept` holds what one took away, for when it is turned on
+// again. A border is only there with a width and a colour that shows.
+DockLook.hasBorder = (s) => s.border > 0 && !DockLook.clear(s.border_colour);
+DockLook.setBack = (s, on, kept) => {
+  if (on === !DockLook.clear(s.back)) return;
+  if (!on) kept.back = s.back;
+  s.back = on ? kept.back || '#1a1b1ecc' : '#00000000';
+};
+DockLook.setBorder = (s, on, kept) => {
+  if (on === DockLook.hasBorder(s)) return;
+  if (!on) { kept.border = s.border; s.border = 0; return; }
+  s.border ||= kept.border || 1;
+  if (DockLook.clear(s.border_colour)) s.border_colour = '#ffffff33';
+};
 // The first time, the way back is shown before the taskbar goes. Afterwards the switch just works.
 DockLook.asksFirst = (state, on) => on && !state.dock.kept;
 // What the box "Keep this dock?" does with a new state: open it, close it, or leave it as it is.
@@ -88,7 +102,9 @@ const dockPage = (() => {
   const here = () => tab === 'dock';
   const SHOWS = [['hide', 'Hide'], ['cover', 'Hide when covered'], ['always', 'Always show']];
   const PLACES = (edge) => (onSide(edge) ? [['start', 'Top'], ['center', 'Middle'], ['end', 'Bottom']] : [['start', 'Left'], ['center', 'Middle'], ['end', 'Right']]);
-  const NONE = () => ({ back: '#00000000', glass: false, radius: 0, border: 0, border_colour: '#ffffff33', shadow: 0, shadow_colour: '#00000066', glow: 0, glow_colour: 'accent', noise: 0, picture: '', cassette: false });
+  const NONE = () => ({ back: '#00000000', glass: false, radius: 0, squircle: false, border: 0, border_colour: '#ffffff33', shadow: 0, shadow_colour: '#00000066', glow: 0, glow_colour: 'accent', noise: 0, picture: '', cassette: false });
+  // What the switches of a skin took away, by where the skin is. Gone when the page is.
+  const taken = new Map();
 
   function take(s) {
     state = s;
@@ -203,9 +219,12 @@ const dockPage = (() => {
   }
   const pictureRow = (k, label, help, path, set) => row(label, path ? `${fileName(path)}. ${help}` : help, pictureKeys(k, label, path, set));
   function skinRows(k, s) {
-    const none = DockLook.clear(s.back);
+    const none = DockLook.clear(s.back), where = `${strips[at]?.id}/${k === 'strip' ? '' : strips[at]?.groups[group]?.id}/${k}`;
+    const kept = taken.get(where) || taken.set(where, {}).get(where);
     return [
-      colour(k + '/back', 'Background', 'At 0% opacity there is nothing: no border, shadow or glow either.', s, 'back', 'No background'),
+      toggle(k + '/back_on', 'Background', 'Off: nothing is drawn behind, so there is no border, shadow or glow either.', !none, (v) => { DockLook.setBack(s, v, kept); changed(true); }),
+      ...(none || s.cassette ? [] : [toggle(k + '/border_on', 'Border', 'A line around the background.', DockLook.hasBorder(s), (v) => { DockLook.setBorder(s, v, kept); changed(true); })]),
+      colour(k + '/back', 'Background colour', 'At 0% opacity there is nothing: no border, shadow or glow either.', s, 'back', 'No background'),
       ...(none ? [] : [
         toggle(k + '/glass', 'Glass', 'What is behind shows through blurred. Needs a background that is partly clear, and "Transparency effects" on in Windows.', s.glass, (v) => { s.glass = v; changed(); }),
         pictureRow(k + '/picture', 'Picture', 'Fills the background and is cut to its shape. Text on it turns light or dark by what is under it. The preview shows stripes in its place.', s.picture, (v) => { s.picture = v; changed(true); }),
@@ -213,7 +232,8 @@ const dockPage = (() => {
         toggle(k + '/cassette', 'Cassette look', 'The housing of Ace Rig\'s own keys: a light line, a black rim and corners in steps.', s.cassette, (v) => { s.cassette = v; changed(true); }),
         ...(s.cassette ? [] : [
           slider(k + '/radius', 'Corner radius', '', s, 'radius', 0, 100),
-          slider(k + '/border', 'Border', '', s, 'border', 0, 12, (v) => (v ? v + ' px' : 'None')),
+          ...(s.radius ? [toggle(k + '/squircle', 'Squircle corners', 'Corners that ease into the sides, as on Apple devices.', s.squircle, (v) => { s.squircle = v; changed(); })] : []),
+          slider(k + '/border', 'Border width', '', s, 'border', 0, 12, (v) => (v ? v + ' px' : 'None')),
           colour(k + '/border_colour', 'Border colour', '', s, 'border_colour', 'No border')]),
         slider(k + '/shadow', 'Shadow', '', s, 'shadow', 0, 60, (v) => (v ? v + ' px' : 'None')),
         colour(k + '/shadow_colour', 'Shadow colour', '', s, 'shadow_colour', 'No shadow'),

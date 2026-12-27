@@ -235,8 +235,9 @@ stage.addEventListener('pointerup', (e) => {
   const settings = await invoke('get_settings');
   let theme = settings.theme;
   applyTheme(theme);
+  applyCorners(settings.corners);
   matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => applyTheme(theme));
-  listen('settings', (e) => { theme = e.payload.theme; applyTheme(theme); fill(); });
+  listen('settings', (e) => { theme = e.payload.theme; applyTheme(theme); applyCorners(e.payload.corners); fill(); });
   snap = await invoke('get_snapshot');
   if (snap.cores) pushSnap(snap);
   pages = await invoke('dash_pages');

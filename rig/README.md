@@ -25,7 +25,7 @@ A control centre for a Windows PC, in a window and the tray: performance, graphi
 - **Profiles and rules:** profiles are named limits. A rule names a program and says what happens to WSL when it starts: ask, apply a profile without a restart, shut WSL down, or nothing. Whatever a rule changes is put back when the program closes. The game list from the Ace WSL script is copied in as "ask" rules the first time.
 - **Installer:** `npx tauri build --features installer` writes a per-user NSIS installer to `src-tauri/target/release/bundle/nsis`. It is unsigned, so Windows SmartScreen warns.
 - **Updates:** About shows the running version and a "Check for updates" key. It reads the latest GitHub release and, when a newer signed installer is there, offers to install it. Nothing is checked or downloaded until you ask. See [Releases and updates](#releases-and-updates).
-- **Options:** theme, background, tray icons, refresh rate, close-to-tray, and for WSL the shutdown question, the glitch and the helper programs (the hooks from the original Ace WSL script).
+- **Options:** theme, corners (round or squircle, in every window of Ace Rig), background, tray icons, refresh rate, close-to-tray, and for WSL the shutdown question, the glitch and the helper programs (the hooks from the original Ace WSL script).
 
 Not in this build: per-distro `wsl.conf`, port forwarding, snapshots, USB devices, boot media, code signing (Authenticode).
 

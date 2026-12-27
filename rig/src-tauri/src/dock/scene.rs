@@ -61,6 +61,8 @@ pub struct Plate {
     pub back: Fill,
     pub glass: bool,
     pub radius: f32,
+    /// Corners that ease into the sides. Never without a radius or with a cassette.
+    pub squircle: bool,
     pub border: f32,
     pub border_colour: Fill,
     pub shadow: f32,
@@ -79,7 +81,7 @@ impl Plate {
     /// Only a colour and round corners, for the small things on top.
     pub fn plain(back: Fill, radius: f32) -> Plate {
         let none = || Fill::Plain(Colour([0; 4]));
-        Plate { back, glass: false, radius, border: 0.0, border_colour: none(), shadow: 0.0, shadow_colour: none(), glow: 0.0, glow_colour: none(), picture: None, noise: 0, cassette: None }
+        Plate { back, glass: false, radius, squircle: false, border: 0.0, border_colour: none(), shadow: 0.0, shadow_colour: none(), glow: 0.0, glow_colour: none(), picture: None, noise: 0, cassette: None }
     }
 }
 
@@ -105,6 +107,7 @@ pub fn plate(skin: &Skin, scale: f32, look_up: &dyn Fn(&str) -> Option<[u8; 3]>)
         back: skin.back.now(look_up),
         glass: skin.glass,
         radius: skin.radius as f32 * scale,
+        squircle: skin.squircle && skin.radius > 0 && !skin.cassette,
         border: size(skin.border, &skin.border_colour),
         border_colour: skin.border_colour.now(look_up),
         shadow: size(skin.shadow, &skin.shadow_colour),
@@ -347,6 +350,13 @@ mod tests {
         let clear = nodes(Edge::Bottom, &cells, &back("#ffffff00"), 1.0);
         assert_eq!(clear.len(), 2);
         assert!(clear.iter().all(|n| matches!(n.what, What::Picture(_))));
+    }
+
+    #[test]
+    fn a_squircle_needs_a_radius_and_no_cassette() {
+        let of = |radius, cassette| plate(&Skin { radius, cassette, squircle: true, ..back("#ffffff") }, 1.0, &|_| None).unwrap().squircle;
+        assert_eq!([of(20, false), of(0, false), of(20, true)], [true, false, false]);
+        assert!(!plate(&Skin { radius: 20, ..back("#ffffff") }, 1.0, &|_| None).unwrap().squircle);
     }
 
     #[test]

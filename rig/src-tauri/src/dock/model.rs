@@ -320,6 +320,9 @@ pub struct Skin {
     /// What is behind shows through blurred, where the background lets it.
     pub glass: bool,
     pub radius: u32,
+    /// Corners that ease into the sides, as on Apple devices. Only with a radius, and not on
+    /// the cassette.
+    pub squircle: bool,
     pub border: u32,
     #[serde(deserialize_with = "or_default")]
     pub border_colour: Paint,
@@ -359,6 +362,7 @@ impl Skin {
             back: Paint::default(),
             glass: false,
             radius: 0,
+            squircle: false,
             border: 0,
             border_colour: Paint::own("#ffffff33"),
             shadow: 0,
@@ -745,6 +749,17 @@ mod tests {
         // A clear border is no border, and the rest stays.
         k = Skin { back: Paint::Word("accent".into()), border_colour: Paint::own("#ffffff00"), ..k };
         assert_eq!((k.border(), k.halo()), (0, 30));
+    }
+
+    #[test]
+    fn corners_are_round_until_a_squircle_is_asked_for() {
+        // A skin saved before there were squircles.
+        let old: Skin = serde_json::from_value(json!({ "back": "#1a1b1ecc", "radius": 20, "border": 1 })).unwrap();
+        assert!(!old.squircle && !Skin::none().squircle && !Dock::default().strips.iter().any(|s| s.skin.squircle || s.groups.iter().any(|g| g.skin.squircle)));
+        assert_eq!(old, Skin { radius: 20, border: 1, ..Skin::plain("#1a1b1ecc") });
+        let new: Skin = serde_json::from_value(json!({ "back": "#1a1b1ecc", "radius": 20, "squircle": true })).unwrap();
+        assert!(new.squircle);
+        assert_eq!(serde_json::to_value(&new).unwrap()["squircle"], json!(true));
     }
 
     #[test]
