@@ -33,6 +33,7 @@ mod tweaks;
 mod update;
 mod wallpaper;
 mod dash;
+mod remote;
 mod win;
 mod windows_tools;
 mod wsl;
@@ -138,6 +139,8 @@ pub struct Settings {
     /// The dashboard on a spare screen.
     #[serde(deserialize_with = "dash::lenient")]
     dashboard: dash::Dash,
+    /// Other computers, watched over SSH.
+    remote: remote::Remote,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -170,6 +173,7 @@ impl Default for Settings {
             dock: dock::model::Dock::default(),
             debug_link: false,
             dashboard: dash::Dash::default(),
+            remote: remote::Remote::default(),
         }
     }
 }
@@ -399,6 +403,7 @@ fn save_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> 
         s.notifications = now.notifications;
         s.dock = now.dock.clone();
         s.dashboard = now.dashboard.clone();
+        s.remote = now.remote.clone();
         store_settings(&s)?;
         let changed = now.wallpaper != s.wallpaper;
         *now = s.clone();
@@ -1825,6 +1830,8 @@ pub fn run() {
             dash::dash_set,
             dash::dash_pages,
             dash::dash_layout,
+            remote::remote_state,
+            remote::remote_set,
             bar::taskbar_state,
             bar::taskbar_change,
             bar::taskbar_reset,
@@ -1965,6 +1972,7 @@ pub fn run() {
                 });
             }
             dash::start(&handle);
+            remote::start(&handle);
             debug_link::start(&handle);
             watch_main_thread(handle.clone());
             std::thread::spawn(move || sampler(handle));

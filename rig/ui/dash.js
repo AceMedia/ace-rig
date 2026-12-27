@@ -5,6 +5,7 @@ let snap = null;
 let quick = null;     // what Windows last said, as in the tray menu
 let wait = false;     // a change is on its way
 let pages = [];
+let remote = [];      // what the watched computers last said
 let at = 0;           // the page in view
 let drawn = '';       // what the tiles with keys were last drawn from
 let arranging = false; // the tiles are being moved about, here on the dashboard
@@ -74,6 +75,13 @@ const KINDS = {
       // The tile is too narrow for the long form of the disk's line.
       $('[data-sub]', box).textContent = gone ? 'Windows reports no graphics card.' : (id === 'gpu' && cardSays(s)) || m.sub(s).replace(' on the Windows drive', '');
       if (!gone) drawChart($('canvas', box), id);
+    },
+  },
+  host: {
+    make: () => [el('div', { class: 'remote-slot' })],
+    fill(box, t) {
+      const want = dashOption(t, 'host'), r = want ? remote.find((x) => x.host === want) : remote[0];
+      $('.remote-slot', box).replaceChildren(r ? remoteCard(r) : el('p', { class: 'why' }, want ? ` is not being watched. Turn it on on the Computers page in Ace Rig.` : 'No computer is being watched. Choose one on the Computers page in Ace Rig.'));
     },
   },
   power: {
@@ -236,6 +244,9 @@ stage.addEventListener('pointerup', (e) => {
   build();
   setInterval(() => { for (const t of tilesNow()) if (t.kind === 'clock') KINDS.clock.fill(boxOf(t), t); }, 1000);
   listen('snapshot', (e) => { snap = e.payload; pushSnap(snap); fill(); });
+  const hosts = () => { for (const t of tilesNow()) if (t.kind === 'host') KINDS.host.fill(boxOf(t), t); };
+  invoke('remote_state').then((s) => { remote = s.readings; hosts(); }).catch(() => {});
+  listen('remote', (e) => { remote = e.payload; hosts(); });
   // The layout was changed on the Dashboard page.
   // While it is being arranged here, what comes back is this window's own saving.
   listen('dash', (e) => { if (arranging) return; pages = e.payload; build(); });

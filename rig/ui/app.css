@@ -806,3 +806,21 @@ body.popup .toast { left: 12px; right: 12px; bottom: 12px; max-width: none; tran
 .dash-grid-size { display: flex; align-items: center; gap: 8px; }
 .dash-adders { flex: 1 1 100%; }
 .field.stack { grid-template-columns: minmax(0, 1fr); }
+
+/* Other computers (remote.js): rows of bars, one computer to a block. */
+.remote-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+.remote-list .remote-host { background: var(--bg-2); border: 1px solid var(--hairline); padding: 12px 14px; }
+.remote-host { display: grid; align-content: start; gap: 7px; min-width: 0; }
+.remote-head { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.remote-head strong { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.remote-head .muted { font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.remote-dot { flex: none; width: 8px; height: 8px; align-self: center; background: var(--muted); }
+.remote-dot.up { background: var(--ok, #3ddc84); }
+.remote-meter { display: grid; grid-template-columns: 38px minmax(40px, 1fr) auto; align-items: center; gap: 10px; font-size: 13px; }
+.remote-meter .label { color: var(--muted); }
+.remote-meter .bar { height: 10px; background: var(--below); border: 1px solid var(--hairline); }
+.remote-meter .bar i { display: block; height: 100%; background: var(--accent); }
+.remote-meter .bar.high i { background: var(--hot); }
+.remote-meter b { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.remote-meter.net { grid-template-columns: 38px minmax(0, 1fr); }
+.remote-host .why { color: var(--muted); font-size: 12.5px; margin: 0; }

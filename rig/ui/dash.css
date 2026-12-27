@@ -64,3 +64,10 @@ body.dash .dash-tile .ace-range::-webkit-slider-thumb { inline-size: var(--knob)
 .dash-arrange-bar > .label { color: var(--muted); }
 .dash-arrange-bar .ace-cassette { margin: 0; }
 .dash-arrange-bar .ace-cassette:last-child { margin-left: auto; }
+/* A computer watched over SSH: the same rows as on the Computers page, sized by the tile. */
+.kind-host { padding: 0 10px; }
+.kind-host .remote-host { gap: clamp(5px, 4cqh, 14px); }
+.kind-host .remote-head strong { font-size: clamp(15px, 9cqh, 22px); }
+.kind-host .remote-meter { font-size: clamp(12.5px, 6.5cqh, 16px); }
+.kind-host .remote-meter .bar { height: clamp(8px, 5cqh, 16px); }
+@container (max-height: 150px) { .kind-host .remote-meter.net, .kind-host .remote-head .muted { display: none; } }

@@ -1,7 +1,7 @@
 // The Dashboard page of the main window: turns the dashboard on, chooses its screen, and
 // arranges its pages of tiles (src-tauri/src/dash.rs). The dashboard itself is dash.html. A
 // change is saved at once and the dashboard redraws as it is made.
-const dashEdit = { st: null, at: 0, sel: null, timer: 0 };
+const dashEdit = { st: null, at: 0, sel: null, timer: 0, hosts: [] };
 
 function dashSave() {
   clearTimeout(dashEdit.timer);
@@ -63,7 +63,8 @@ function dashOptions(t) {
       input.onchange = () => set(key, input.checked);
       input = el('label', {}, input);
     } else {
-      input = el('select', { 'data-ace': true, 'aria-label': label, 'data-k': `dash-opt-${key}` }, type.map(([v, text]) => el('option', { value: v }, text)));
+      const list = type === 'hosts' ? [['', 'The first one watched'], ...dashEdit.hosts.map((h) => [h, h])] : type;
+      input = el('select', { 'data-ace': true, 'aria-label': label, 'data-k': `dash-opt-${key}` }, list.map(([v, text]) => el('option', { value: v }, text)));
       input.value = String(dashOption(t, key));
       input.onchange = () => set(key, input.value);
     }
@@ -176,5 +177,6 @@ async function dashPage() {
   clearTimeout(dashEdit.timer);
   try { dashEdit.st = await invoke('dash_state'); } catch (e) { toast(e, true); return; }
   dashEdit.sel = null;
+  try { dashEdit.hosts = (await invoke('remote_state')).hosts; } catch { dashEdit.hosts = []; }
   redrawKeeping(page, dashDraw);
 }
