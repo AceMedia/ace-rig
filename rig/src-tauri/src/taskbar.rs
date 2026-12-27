@@ -1001,7 +1001,7 @@ mod os {
             return None;
         }
         let (class, t) = (class_of(w), traits_of(w));
-        let shell = is_bar(&class) || keeps_bar(&class) || matches!(class.as_str(), "Progman" | "WorkerW");
+        let shell = is_bar(&class) || keeps_bar(&class) || matches!(class.as_str(), "Progman" | "WorkerW") || crate::dash::is(w as isize);
         (!shell && is_full_screen(r, screen, t.maximised, t.framed)).then_some(screen)
     }
 
@@ -1359,7 +1359,7 @@ mod os {
                 self.keyboard = None;
             }
             let full_screen = |screen: Rect| {
-                let shell = bar_in_front || is_bar(&class) || keeps_bar(&class) || matches!(class.as_str(), "Progman" | "WorkerW");
+                let shell = bar_in_front || crate::dash::is(front as isize) || is_bar(&class) || keeps_bar(&class) || matches!(class.as_str(), "Progman" | "WorkerW");
                 !shell
                     && front_rect.is_some_and(|r| {
                         let t = traits_of(front);

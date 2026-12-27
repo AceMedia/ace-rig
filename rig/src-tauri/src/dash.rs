@@ -78,13 +78,23 @@ fn tile(id: &str, kind: &str, at: (u32, u32, u32, u32), options: &[(&str, serde_
 }
 
 impl Page {
-    /// The layout a new dashboard has: made for a wide, low screen.
+    /// The layout a new dashboard has, made for a wide, low screen: the clock and the keys on
+    /// the left, the charts in two rows in the middle, the switches stacked on the right.
     pub fn first() -> Page {
-        let chart = |i: u32, m: &str| tile(m, "chart", (3 + 2 * i, 0, 2, 6), &[("metric", m.into())]);
-        let mut tiles = vec![tile("clock", "clock", (0, 0, 3, 6), &[])];
-        tiles.extend(METRICS.iter().enumerate().map(|(i, m)| chart(i as u32, m)));
-        tiles.extend([tile("power", "power", (13, 0, 3, 2), &[]), tile("mode", "mode", (13, 2, 3, 2), &[]), tile("brightness", "brightness", (13, 4, 3, 1), &[]), tile("keys", "keys", (13, 5, 3, 1), &[])]);
-        Page { name: "Home".into(), columns: 16, rows: 6, tiles }
+        let chart = |m: &str, at| tile(m, "chart", at, &[("metric", m.into())]);
+        let tiles = vec![
+            tile("clock", "clock", (0, 0, 3, 4), &[]),
+            tile("keys", "keys", (0, 4, 3, 2), &[]),
+            chart("cpu", (3, 0, 3, 3)),
+            chart("gpu", (6, 0, 3, 3)),
+            chart("mem", (3, 3, 2, 3)),
+            chart("disk", (5, 3, 2, 3)),
+            chart("net", (7, 3, 2, 3)),
+            tile("power", "power", (9, 0, 3, 2), &[]),
+            tile("mode", "mode", (9, 2, 3, 2), &[]),
+            tile("brightness", "brightness", (9, 4, 3, 2), &[]),
+        ];
+        Page { name: "Home".into(), columns: 12, rows: 6, tiles }
     }
 
     fn tidy(mut self, number: usize) -> Page {
@@ -171,13 +181,19 @@ fn room(d: &Dash, places: &[Place]) -> Option<Rect> {
         return None;
     }
     let p = places.iter().find(|p| p.id == d.screen)?;
-    let (s, mut r) = (p.rect, p.work);
-    // A window over the whole screen counts as a full-screen app, for Windows and for Ace Rig's
-    // own dock and taskbar. One row of pixels less, and it is a window like any other.
-    if r.0 <= s.0 && r.1 <= s.1 && r.2 >= s.2 && r.3 >= s.3 {
-        r.3 = s.3 - 1;
-    }
+    // Never past the screen: a taskbar that hides reports a work area a little larger. Where no
+    // taskbar is, this is the whole screen, and `is` keeps it from counting as a full-screen app.
+    let (s, w) = (p.rect, p.work);
+    let r = (w.0.max(s.0), w.1.max(s.1), w.2.min(s.2), w.3.min(s.3));
     (r.2 - r.0 >= LEAST.0 && r.3 - r.1 >= LEAST.1).then_some(r)
+}
+
+static WINDOW: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// Whether this window is the dashboard. It may cover its whole screen and is still no
+/// full-screen app: the taskbar and the dock ask here before they make way for one.
+pub fn is(window: isize) -> bool {
+    window != 0 && WINDOW.load(Ordering::Relaxed) == window
 }
 
 /// What the page in the main window shows.
@@ -241,7 +257,10 @@ pub fn dash_pages(app: AppHandle) -> Vec<Page> {
 /// as the event "dash" and redraws at once.
 #[tauri::command(async)]
 pub fn dash_layout(app: AppHandle, window: WebviewWindow, pages: Vec<Page>) -> Result<State, String> {
-    crate::only_main(&window)?;
+    // From the Dashboard page, or from the dashboard itself while it is being arranged.
+    if window.label() != LABEL {
+        crate::only_main(&window)?;
+    }
     let pages = {
         let st = app.state::<AppState>();
         let mut s = st.settings.lock().unwrap();
@@ -289,6 +308,7 @@ fn sync(app: &AppHandle) {
     let want = if d.on { room(&d, &monitors::places()) } else { None };
     match (want, app.get_webview_window(LABEL)) {
         (None, Some(w)) => {
+            WINDOW.store(0, Ordering::Relaxed);
             let _ = w.destroy();
             note(if d.on { "its screen is away, closed" } else { "off" });
         }
@@ -355,6 +375,7 @@ mod os {
     pub fn place(w: &WebviewWindow, r: Rect, first: bool) {
         let Ok(h) = w.hwnd() else { return };
         let h = h.0 as HWND;
+        super::WINDOW.store(h as isize, super::Ordering::Relaxed);
         unsafe {
             if first {
                 let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
@@ -406,11 +427,15 @@ mod tests {
         // No taskbar on that screen: the room would be the whole of it.
         let bare = place("b", (2560, 0, 4480, 720), (2560, 0, 4480, 720));
         let r = room(&on("b"), &[bare.clone()]).unwrap();
-        assert_eq!(r, (2560, 0, 4480, 719));
-        assert!(!crate::dock::show::full_screen(&[crate::dock::show::Over { rect: r, full: r == bare.rect }], bare.rect));
+        assert_eq!(r, bare.rect, "all of it, with no row left bare");
+        // The taskbar and the dock know the window by its handle, whatever its size.
+        assert!(!is(0) && !is(77));
+        WINDOW.store(77, Ordering::Relaxed);
+        assert!(is(77) && !is(78));
+        WINDOW.store(0, Ordering::Relaxed);
         // A taskbar that hides gives its strip back, and the page with it.
         let hidden = place("b", (0, 0, 1920, 720), (-1, -1, 1921, 721));
-        assert_eq!(room(&on("b"), &[hidden]), Some((-1, -1, 1921, 719)));
+        assert_eq!(room(&on("b"), &[hidden]), Some((0, 0, 1920, 720)));
     }
 
     #[test]

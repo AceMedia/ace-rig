@@ -11,16 +11,10 @@ function dashSave() {
 const dashNow = () => dashEdit.st.pages[dashEdit.at];
 const dashPicked = () => dashNow()?.tiles.find((t) => t.id === dashEdit.sel);
 const dashRedraw = () => { if (tab === 'dash') redrawKeeping(page, dashDraw); };
-const dashNewId = (p) => { for (let n = 1; ; n++) if (!p.tiles.some((t) => t.id === 't' + n)) return 't' + n; };
 
 function dashAdd(kind, options = {}) {
-  const p = dashNow(), k = DASH_KINDS[kind];
-  // Its usual size, or the least it can do with, wherever there is room.
-  const size = [[k.w, k.h], [k.min[0], k.h], k.min].map(([w, h]) => [Math.min(w, p.columns), Math.min(h, p.rows)]).find(([w, h]) => dashRoom(p, w, h));
-  if (p.tiles.length >= 40) { toast('A page holds 40 tiles at most.', true); return; }
-  if (!size) { toast('There is no room left on this page. Make a tile smaller, or add a page.', true); return; }
-  const t = { id: dashNewId(p), kind, ...dashRoom(p, ...size), w: size[0], h: size[1], options };
-  p.tiles.push(t);
+  const t = dashNewTile(dashNow(), kind, options);
+  if (typeof t === 'string') { toast(t, true); return; }
   dashEdit.sel = t.id;
   dashSave(); dashRedraw();
 }
@@ -30,13 +24,8 @@ function dashRemove() {
   dashEdit.sel = null;
   dashSave(); dashRedraw();
 }
-// Moves or resizes the chosen tile by so many cells, if it then still fits.
-function dashNudge(t, dx, dy, dw, dh) {
-  const min = DASH_KINDS[t.kind].min, next = { ...t, x: t.x + dx, y: t.y + dy, w: Math.max(min[0], t.w + dw), h: Math.max(min[1], t.h + dh) };
-  if (!dashFits(dashNow(), next)) return false;
-  Object.assign(t, next);
-  return true;
-}
+const dashNudge = (t, dx, dy, dw, dh) => dashShift(dashNow(), t, dx, dy, dw, dh);
+
 
 // One tile on the plan: drag it to move it, drag its corner to resize it.
 function dashPlanTile(t, plan) {
@@ -44,25 +33,12 @@ function dashPlanTile(t, plan) {
   const grip = el('span', { class: 'grip', 'aria-hidden': 'true' });
   const box = el('button', { type: 'button', class: 'dash-plan-tile', 'data-k': 'dash-tile-' + t.id, 'aria-pressed': String(t.id === dashEdit.sel), style: place(),
     'aria-label': `${dashTileName(t)}, column ${t.x + 1}, row ${t.y + 1}, ${t.w} wide, ${t.h} high` }, el('span', {}, dashTileName(t)), grip);
-  box.onpointerdown = (e) => {
-    const p = dashNow(), r = plan.getBoundingClientRect(), cell = [r.width / p.columns, r.height / p.rows], from = { ...t }, sizing = e.target === grip;
-    let moved = false;
-    box.setPointerCapture(e.pointerId);
-    box.onpointermove = (m) => {
-      const dx = Math.round((m.clientX - e.clientX) / cell[0]), dy = Math.round((m.clientY - e.clientY) / cell[1]);
-      const want = sizing ? [0, 0, from.x + from.w + dx - t.x - t.w, from.y + from.h + dy - t.y - t.h] : [from.x + dx - t.x, from.y + dy - t.y, 0, 0];
-      // Each way by itself, so a tile slides along another that is in its way.
-      const went = [dashNudge(t, want[0], 0, want[2], 0), dashNudge(t, 0, want[1], 0, want[3])];
-      if (went.some(Boolean) && (t.x !== from.x || t.y !== from.y || t.w !== from.w || t.h !== from.h || moved)) { moved = true; box.style.cssText = place(); }
-    };
-    box.onpointerup = () => {
-      box.onpointermove = box.onpointerup = null;
-      const was = dashEdit.sel;
-      dashEdit.sel = t.id;
-      if (moved) dashSave();
-      if (moved || was !== t.id) dashRedraw();
-    };
-  };
+  dashDrag(dashNow(), t, box, grip, plan, () => { box.style.cssText = place(); }, (changed) => {
+    const was = dashEdit.sel;
+    dashEdit.sel = t.id;
+    if (changed) dashSave();
+    if (changed || was !== t.id) dashRedraw();
+  });
   // Arrows move it, with Shift they resize it, Delete removes it.
   box.onkeydown = (e) => {
     const step = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
@@ -155,7 +131,7 @@ function dashDraw() {
     style: `aspect-ratio:${screen[0]} / ${screen[1]};--cols:${p.columns};--rows:${p.rows};grid-template-columns:repeat(${p.columns},minmax(0,1fr));grid-template-rows:repeat(${p.rows},minmax(0,1fr))` });
   plan.append(...p.tiles.filter((t) => DASH_KINDS[t.kind]).map((t) => dashPlanTile(t, plan)));
   // Two rows of keys: the charts, and the rest.
-  const adders = [[DASH_METRICS.map(([m, text]) => ['chart', text, { metric: m }]), 'Add a chart'], [Object.entries(DASH_KINDS).filter(([k]) => k !== 'chart').map(([k, v]) => [k, v.name, {}]), 'Add a tile']].map(([list, label]) => {
+  const adders = [[DASH_ADDS.filter(([k]) => k === 'chart'), 'Add a chart'], [DASH_ADDS.filter(([k]) => k !== 'chart'), 'Add a tile']].map(([list, label]) => {
     const c = cassette(list.map(([kind, text, options]) => { const b = key(text, () => dashAdd(kind, options), 'btn-ghost'); b.dataset.k = `dash-add-${kind}-${options.metric || ''}`; return b; }));
     c.setAttribute('aria-label', label);
     return c;
@@ -177,13 +153,26 @@ function dashDraw() {
     el('h2', { class: 'group' }, 'Tiles on ' + p.name),
     el('div', { class: 'card' },
       plan,
-      el('p', { class: 'muted dash-plan-help' }, p.tiles.length ? 'Press a tile to choose it. Drag it to move it, and its lower right corner to resize it.' : 'This page is empty. Add a tile below.'),
+      el('p', { class: 'muted dash-plan-help' }, p.tiles.length ? 'Press a tile to choose it. Drag it to move it, and its lower right corner to resize it. On the dashboard itself, hold a finger on it for a moment to arrange it there.' : 'This page is empty. Add a tile below.'),
       el('div', { class: 'field stack' }, el('div', {}, el('div', { class: 'name' }, 'Add a tile'), el('div', { class: 'help' }, 'It goes where there is room, and can be moved from there.')), el('div', { class: 'actions dash-adders' }, adders))),
     ...(picked ? dashOptions(picked) : []),
     el('p', { class: 'muted' }, 'On a touchscreen, Windows sends touches to the main screen until it knows which screen is the touchscreen: in Control Panel, open Tablet PC Settings and press Setup. The dashboard works by mouse all the same.')].filter(Boolean));
 }
 
+// The layout was changed on the dashboard itself.
+let dashHears = false;
+function dashListen() {
+  if (dashHears) return;
+  dashHears = true;
+  listen('dash', (e) => {
+    if (tab !== 'dash' || !dashEdit.st || JSON.stringify(e.payload) === JSON.stringify(dashEdit.st.pages)) return;
+    dashEdit.st.pages = e.payload;
+    dashRedraw();
+  });
+}
+
 async function dashPage() {
+  dashListen();
   clearTimeout(dashEdit.timer);
   try { dashEdit.st = await invoke('dash_state'); } catch (e) { toast(e, true); return; }
   dashEdit.sel = null;
