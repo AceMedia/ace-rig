@@ -2,6 +2,8 @@
 
 Agreed with the owner on 24 December 2026. Findings and links are in [RESEARCH.md](RESEARCH.md).
 
+**Focus:** Ace Rig is a control centre for the whole PC. It began as a WSL tool, and Linux is now one section of it. Decided by the owner on 24 December 2026; see "Windows first" below.
+
 ## Decisions
 
 | Decision | Answer |
@@ -39,7 +41,7 @@ Agreed with the owner on 24 December 2026. Findings and links are in [RESEARCH.m
 - **Charts:** one chart per metric (CPU, memory, disk, network, and per distro where the data exists), stacked in the Overview. Each tray chart icon matches one of them.
 - **Tray chart click:** clicking a tray chart icon opens a small detail popup for that metric (current value, history, top consumers), not the whole panel. Interpretation by the relaying session, to confirm with the owner in use.
 - **Options:** expose far more settings in the app itself; nothing should need the settings file.
-- **Window:** tabs down the left: Overview, Distros, Settings, Profiles, Network, Snapshots, Devices, Environments, Boot media, About. Tabs for later phases stay hidden until they work.
+- **Window:** a sidebar in sections; see "Windows first" below for the pages. Pages for later phases (Network, Snapshots, Devices, Environments, Boot media) are not shown until they work.
 
 ## Architecture
 
@@ -104,6 +106,24 @@ Priority from the owner: installers that download and install without a warning.
 - macOS downloads need the Apple Developer Program ($99/year) to open without a Gatekeeper warning.
 - Work in those two repositories is tracked in their own sessions, not here.
 
+## Windows first
+
+The interface leads with the PC, not with WSL (24 December 2026):
+
+| Section | Pages |
+|---|---|
+| Home | Overview, This PC |
+| Performance | Graphics, Power, Gaming |
+| Windows | Taskbar, Window tools, Quick switches, Explorer and desktop, Startup apps |
+| Linux | Distros, Limits, WSL settings; only when WSL is installed |
+| Automation | Profiles and rules |
+| Ace Rig | Options, About |
+
+- "WSL" and "Linux" appear only where something is really about them. The Overview, title bar, tray tips and tray menu show the whole PC first and WSL as a share of it.
+- In charts, WSL's share is always the accent colour and the PC a neutral line, in the window and on the tray icons. On a PC without WSL the whole-PC line takes the accent.
+- New settings are sent by the core as `Control` values (`rig/src-tauri/src/controls.rs`) and drawn by one renderer, so a new setting needs no new screen.
+- Rules still act on WSL only, and the page says so.
+
 ## Windows power tool scope
 
 Added 24 December 2026: Ace Rig also becomes a general Windows monitor and control tool. The owner's answers:
@@ -116,7 +136,7 @@ Added 24 December 2026: Ace Rig also becomes a general Windows monitor and contr
 | Windows control | Power and performance modes; startup apps and services; gaming switches; optional Windows features |
 | Hardware control | GPU power limits through vendor APIs; fan curves |
 | Overlay | Full in-game overlay (frame rate and frame times) |
-| Layout | One sidebar in sections: System, Windows, Linux, Options |
+| Layout | One sidebar in sections; see "Windows first" above |
 | Order | Obvious set first (specs, GPU monitoring, power modes), then finish the WSL release, then the rest |
 
 Constraints these answers run into, to settle before the affected work starts:

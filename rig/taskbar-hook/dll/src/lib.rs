@@ -5,8 +5,11 @@
 //! - Every way in from Windows counts itself in `INSIDE` and catches panics.
 //! - A worker thread waits for the kill switch, for Ace Rig's end and for the OFF file. Any
 //!   of them puts the taskbar back, on the taskbar's own thread, and then unloads.
-//! - It is only unloaded when no window leads to it and the taskbar's thread has provably
-//!   left its code. If that cannot be shown, it stays in memory doing nothing.
+//! - The worker never calls into the taskbar's XAML itself: that can hang, and is done by a
+//!   second thread, the scout.
+//! - It is only unloaded when no window leads to it, the scout has ended, no object of ours is
+//!   held by anyone, and the taskbar's thread has provably left its code. If that cannot be
+//!   shown, it stays in memory doing nothing.
 
 #![allow(linker_messages)] // About exporting the two COM entry points by name.
 
@@ -58,11 +61,18 @@ struct Core {
     tray: usize,
     /// The taskbar thread has put everything back.
     clean: AtomicBool,
+    /// Says to other programs that the taskbar is not as Windows had it.
+    held: Mutex<Option<Handle>>,
+    /// It is leaving without Ace Rig having asked for it, so nobody else may be there to show
+    /// a taskbar that Ace Rig had hidden.
+    rescue: AtomicBool,
     work: work::Wanted,
+    /// Everything is as Windows had it, but the hooks remain, see `Bar::detach`.
+    stays: AtomicBool,
     /// The worker is to look for the taskbar's elements, and what it found.
     look: AtomicBool,
     found: Mutex<Option<Result<Vec<u64>, String>>>,
-    /// Used on the taskbar's thread only, apart from `screen`.
+    /// Used on the taskbar's thread only, apart from `screen` and `had`.
     bar: Bar,
 }
 unsafe impl Sync for Core {}
@@ -153,6 +163,13 @@ fn has(dir: &str, files: &[&str]) -> bool {
     files.iter().any(|f| std::path::Path::new(dir).join(f).exists())
 }
 
+/// Lets a test make a step take long. Only in the stand-in.
+fn dawdle(block: &Block, file: &str) {
+    if !block.live() && has(&block.dir(), &[file]) {
+        unsafe { Sleep(6000) };
+    }
+}
+
 /// Every reason not to touch this window. None when all is well.
 fn objection(window: HWND, block: &Block) -> Option<&'static str> {
     let mut pid = 0;
@@ -178,6 +195,9 @@ fn start(window: HWND, block: Block) -> Result<(), (Block, String)> {
     if let Some(why) = objection(window, &block) {
         return Err((block, why.into()));
     }
+    if !proto::note_build(block.build()) {
+        return Err((block, "Explorer has had another version of the taskbar part.".into()));
+    }
     unsafe {
         let made = (|| {
             let owner = Handle(OpenProcess(PROCESS_SYNCHRONIZE, 0, block.owner_pid()));
@@ -187,12 +207,18 @@ fn start(window: HWND, block: Block) -> Result<(), (Block, String)> {
                 return Err(proto::last("Watching Ace Rig"));
             }
             let stop = proto::stop_event(GetCurrentProcessId())?;
+            dawdle(&block, "TEST-SLOW-START");
             ResetEvent(stop.0);
+            // Ace Rig gives a load up by first cancelling the block and then setting the event.
+            // Either the event is set after this, or the block is seen to be cancelled here.
+            if !block.valid() {
+                return Err("Ace Rig had given up waiting.".into());
+            }
             let config = block.read_config().ok_or("The settings were not understood.")?;
             let bar = Bar::new(window, &block, config)?;
-            Ok((owner, thread, nudge, stop, bar))
+            Ok((owner, thread, nudge, stop, bar, proto::hold()?))
         })();
-        let (owner, thread, nudge, stop, bar) = match made {
+        let (owner, thread, nudge, stop, bar, held) = match made {
             Ok(m) => m,
             Err(e) => return Err((block, e)),
         };
@@ -212,7 +238,10 @@ fn start(window: HWND, block: Block) -> Result<(), (Block, String)> {
             messages: Messages::register(),
             tray: window as usize,
             clean: AtomicBool::new(false),
+            held: Mutex::new(Some(held)),
+            rescue: AtomicBool::new(false),
             work: work::Wanted::default(),
+            stays: AtomicBool::new(false),
             look: AtomicBool::new(false),
             found: Mutex::default(),
             bar,
@@ -228,8 +257,12 @@ fn start(window: HWND, block: Block) -> Result<(), (Block, String)> {
         }
         let thread = Handle(thread);
         let c = &*core;
-        c.block.set_state(proto::STATE_ON, "");
-        guarded(|| c.bar.begin(c));
+        if c.block.valid() {
+            c.block.set_state(proto::STATE_ON, "");
+            guarded(|| c.bar.begin(c));
+        } else {
+            c.leave(); // Nothing was changed yet.
+        }
         ResumeThread(thread.0);
         Ok(())
     }
@@ -241,7 +274,7 @@ unsafe extern "system" fn queue_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT
     if code == HC_ACTION as i32 && w == PM_REMOVE as usize && l != 0 {
         guarded(|| {
             if let Some(c) = core() {
-                c.bar.queued(c, &mut *(l as *mut MSG));
+                c.bar.queued(c, &*(l as *const MSG));
             }
         });
     }
@@ -283,22 +316,73 @@ unsafe extern "system" fn worker(module: *mut c_void) -> u32 {
     0
 }
 
-/// Looks for the taskbar's elements, when asked to.
-fn look(c: &Core, module: *mut c_void, dir: &str) {
-    if !c.look.swap(false, AcqRel) {
-        return;
-    }
-    let found = if has(dir, &proto::NO_XAML_FILES) {
-        Err("Switched off by the file NO-XAML.".into())
-    } else {
-        let ready = if tap::connected() { Ok(()) } else { tap::connect(module) };
-        ready.and_then(|_| tap::elements())
-    };
-    if found.is_err() {
-        unsafe { Sleep(300) };
-    }
+/// Hands the taskbar's thread what was found.
+fn tell(c: &Core, found: Result<Vec<u64>, String>) {
     *c.found.lock().unwrap_or_else(|e| e.into_inner()) = Some(found);
     unsafe { PostMessageW(c.tray as HWND, c.messages.apply, 0, 0) };
+}
+
+/// The thread that looks for the taskbar's elements. Windows gives no time limit for those
+/// calls, so the worker must not make them: it is the one that has to react.
+unsafe extern "system" fn scouting(module: *mut c_void) -> u32 {
+    let _ = catch_unwind(|| {
+        // The worker frees the core only after this thread has ended.
+        let Some(c) = core() else { return };
+        dawdle(&c.block, "TEST-SLOW-XAML");
+        let ready = if tap::connected() { Ok(()) } else { tap::connect(module) };
+        let found = ready.and_then(|_| tap::elements());
+        if found.is_err() {
+            Sleep(300);
+        }
+        tell(c, found);
+    });
+    0
+}
+
+/// The scout, while there is one, and when it left. And whether this load has been counted as
+/// one that uses the taskbar's contents.
+#[derive(Default)]
+struct Scout(Option<(Handle, std::time::Instant)>, bool);
+
+impl Scout {
+    /// True once no scout is out any more. Waits up to `ms`.
+    fn back(&mut self, ms: u32) -> bool {
+        if self.0.as_ref().is_some_and(|(h, _)| unsafe { WaitForSingleObject(h.0, ms) } != WAIT_OBJECT_0) {
+            return false;
+        }
+        self.0 = None;
+        true
+    }
+
+    /// Looks for the taskbar's elements, when asked to.
+    fn look(&mut self, c: &Core, module: *mut c_void, dir: &str) {
+        if !c.look.load(Acquire) {
+            return;
+        }
+        if has(dir, &proto::NO_XAML_FILES) {
+            c.look.store(false, Release);
+            return tell(c, Err("Switched off by the file NO-XAML.".into()));
+        }
+        if !self.back(0) {
+            // One is enough. When it takes very long, go on without the XAML for now.
+            if self.0.as_ref().is_some_and(|(_, since)| since.elapsed().as_secs() >= 15) {
+                c.look.store(false, Release);
+                tell(c, Err("Windows does not answer when asked for the taskbar's elements.".into()));
+            }
+            return;
+        }
+        c.look.store(false, Release);
+        let unlimited = || !c.block.live() && has(dir, &["TEST-MANY-LOADS"]);
+        self.1 = self.1 || unlimited() || proto::use_contents();
+        if !self.1 {
+            return tell(c, Err(proto::SPENT.into()));
+        }
+        let thread = unsafe { CreateThread(std::ptr::null(), 0, Some(scouting), module, 0, std::ptr::null_mut()) };
+        if thread.is_null() {
+            return tell(c, Err("A thread could not be started.".into()));
+        }
+        self.0 = Some((Handle(thread), std::time::Instant::now()));
+    }
 }
 
 /// Watches until it is time to leave, then takes everything out. True when the library may
@@ -306,6 +390,7 @@ fn look(c: &Core, module: *mut c_void, dir: &str) {
 fn run(module: *mut c_void) -> bool {
     let Some(c) = core() else { return false };
     let dir = c.block.dir();
+    let mut scout = Scout::default();
     let why = loop {
         let signals = [c.stop.0, c.owner.0, c.nudge.0];
         match unsafe { WaitForMultipleObjects(3, signals.as_ptr(), 0, if tap::connected() { 250 } else { 1000 }) } {
@@ -313,7 +398,7 @@ fn run(module: *mut c_void) -> bool {
             1 => break "Ace Rig closed.",
             2 => {
                 work::settle(c, false);
-                look(c, module, &dir);
+                scout.look(c, module, &dir);
             }
             WAIT_TIMEOUT => {
                 if has(&dir, &proto::OFF_FILES) {
@@ -324,6 +409,7 @@ fn run(module: *mut c_void) -> bool {
                 }
                 ask(c, c.messages.tick, 500);
                 work::settle(c, false);
+                scout.look(c, module, &dir);
             }
             _ => {
                 c.fault("Waiting failed.");
@@ -332,17 +418,52 @@ fn run(module: *mut c_void) -> bool {
         }
     };
 
+    c.rescue.store(c.block.asked.load(Acquire) != 1, Release);
+
     let thread_ended = || unsafe { WaitForSingleObject(c.thread.0, 0) == WAIT_OBJECT_0 };
     let window_there = || unsafe { IsWindow(c.tray as HWND) != 0 };
     let mut wait = 20;
+    let mut since: Option<std::time::Instant> = None;
     while !c.clean.load(Acquire) && window_there() && !thread_ended() {
-        if !ask(c, c.messages.detach, 2000) || !c.clean.load(Acquire) {
+        let answered = ask(c, c.messages.detach, 2000);
+        if c.stays.load(Acquire) {
+            work::settle(c, true);
+            if !c.rescue.swap(false, AcqRel) && c.block.out.load(Acquire) == 1 {
+                unsafe { WaitForSingleObject(c.nudge.0, 1000) };
+                continue;
+            }
+            // The taskbar is as it was, so nobody need wait. From now on it is only held.
+            if c.block.state.load(Acquire) == proto::STATE_ON {
+                let why = format!("{why} It stays in Explorer until that closes, and keeps the taskbar at Windows' own size.");
+                c.block.set_state(proto::STATE_OFF, why.trim());
+            }
+            c.block.out.store(1, Release);
+            if let Some(h) = &*c.held.lock().unwrap_or_else(|e| e.into_inner()) {
+                unsafe { SetEvent(h.0) };
+            }
+        } else if !answered || !c.clean.load(Acquire) {
             // Hung, or someone else has hooked the window over us and must go first.
             unsafe { Sleep(wait) };
-            wait = (wait * 2).min(1000);
+            let soon = since.get_or_insert_with(std::time::Instant::now).elapsed().as_secs() < 2;
+            wait = (wait * 2).min(if soon { 60 } else { 1000 });
+            if soon {
+                work::settle(c, true);
+            }
         }
     }
     work::settle(c, true);
+    drop(c.held.lock().unwrap_or_else(|e| e.into_inner()).take());
+
+    if !scout.back(3000) {
+        // Everything is as it was, so Ace Rig need not wait. But the scout is still in our code
+        // and uses the core: both stay until it is back, however long that takes.
+        if c.block.state.load(Acquire) == proto::STATE_ON {
+            c.block.set_state(proto::STATE_OFF, why);
+        }
+        c.block.out.store(1, Release);
+        scout.back(INFINITE);
+    }
+    tap::disconnect(); // In case the site came late.
 
     // Out of every call that was already on its way, including ones waiting underneath an
     // open menu or dialog. Then one more answer from the thread: it handles messages only
@@ -364,5 +485,15 @@ fn run(module: *mut c_void) -> bool {
     } else {
         c.block.out.store(1, Release);
     }
-    left
+    // XAML may still hold an object of ours, which leads to our code.
+    let held = || tap::OBJECTS.load(SeqCst) != 0;
+    for _ in 0..100 {
+        if !held() {
+            break;
+        }
+        unsafe { Sleep(20) };
+    }
+    // The last one's release may be on its way out.
+    unsafe { Sleep(50) };
+    left && !held()
 }

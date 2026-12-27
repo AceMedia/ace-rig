@@ -52,6 +52,12 @@ pub fn unscale(px: i32, dpi: u32) -> u32 {
     ((px.max(0) as u64 * 96 + dpi as u64 / 2) / dpi.max(1) as u64) as u32
 }
 
+/// Real pixels at one scaling as real pixels at another.
+pub fn rescale(px: i32, from: u32, to: u32) -> i32 {
+    let from = from.max(1) as i64;
+    ((px as i64 * to as i64 + from / 2) / from) as i32
+}
+
 /// The largest thickness allowed on this screen, in real pixels.
 pub fn limit(px: i32, screen: Rect, edge: Edge, dpi: u32) -> i32 {
     let across = if edge.vertical() { screen.w() } else { screen.h() };
@@ -97,6 +103,11 @@ fn reach(bar: Rect, screen: Rect, edge: Edge) -> i32 {
 /// Whether the bar is partly or fully off its edge.
 pub fn slid_away(bar: Rect, screen: Rect, edge: Edge) -> bool {
     reach(bar, screen, edge) < thickness_of(bar, edge)
+}
+
+/// Whether only the sliver shows that Windows' own auto-hide leaves.
+pub fn tucked(bar: Rect, screen: Rect, edge: Edge) -> bool {
+    (1..=8).contains(&reach(bar, screen, edge))
 }
 
 /// The bar at the same size, right against its edge.

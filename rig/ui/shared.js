@@ -48,7 +48,7 @@ function switchRows(board, onBoard, compact, onTaskbar) {
   for (const g of [...board.switches, ...board.links].map((x) => x.group)) if (!groups.includes(g)) groups.push(g);
   return groups.map((g) => {
     const toggles = board.switches.filter((s) => s.group === g).map((s) => {
-      const input = el('input', { type: 'checkbox', 'data-ace': 'switch', role: 'switch', 'aria-label': s.label });
+      const input = el('input', { type: 'checkbox', 'data-ace': 'switch', role: 'switch', 'aria-label': s.label, 'data-k': 'switch-' + s.id });
       input.checked = s.on;
       input.onchange = async () => {
         input.disabled = true;
@@ -67,65 +67,115 @@ function switchRows(board, onBoard, compact, onTaskbar) {
 // History of snapshots, newest last.
 const HISTORY = 120;
 const history = [];
-function pushSnap(s) { history.push(s); if (history.length > HISTORY) history.shift(); }
+function pushSnap(s) { s.at = Date.now(); history.push(s); if (history.length > HISTORY) history.shift(); }
 
+// Whether WSL is set up here. Until the core has looked, the pages keep room for it.
+const hasWsl = (s) => s?.wsl_installed !== false;
+const runningDistros = (s) => (s?.distros || []).filter((d) => d.state === 'Running');
+
+// Each metric is the whole PC's. `part` is WSL's share of it, in words.
 const METRICS = {
   cpu: {
-    title: 'CPU', max: () => 1,
+    title: 'Processor', max: () => 1, fmt: fmtPct,
     host: (s) => s.host_cpu, wsl: (s) => s.wsl_cpu,
-    big: (s) => fmtPct(s.wsl_cpu), unit: 'of this PC',
-    sub: (s) => 'PC total ' + fmtPct(s.host_cpu) + ' across ' + s.cores + ' threads',
-  },
-  gpu: {
-    title: 'GPU', max: () => 1, solo: true, seen: (s) => s.gpu_seen,
-    host: (s) => s.gpu_load, wsl: (s) => s.gpu_load,
-    big: (s) => fmtPct(s.gpu_load), unit: 'busiest graphics card',
-    sub: (s) => fmtGb(s.gpu_mem) + ' of graphics memory in use',
+    big: (s) => fmtPct(s.host_cpu), unit: 'in use',
+    sub: (s) => s.cores + ' threads',
   },
   mem: {
-    title: 'Memory', max: (s) => s.host_mem_total || 1,
+    title: 'Memory', max: (s) => s.host_mem_total || 1, fmt: fmtGb,
     host: (s) => s.host_mem_used, wsl: (s) => s.wsl_mem,
-    big: (s) => fmtGb(s.wsl_mem), unit: s => s.limit_mem_gb ? 'of ' + s.limit_mem_gb + ' GB limit' : 'no limit set',
-    sub: (s) => 'PC using ' + fmtGb(s.host_mem_used) + ' of ' + fmtGb(s.host_mem_total, 0),
+    big: (s) => fmtGb(s.host_mem_used), unit: (s) => 'of ' + fmtGb(s.host_mem_total, 0),
+    sub: (s) => fmtGb(s.host_mem_total - s.host_mem_used) + ' free',
+  },
+  gpu: {
+    title: 'Graphics', max: () => 1, fmt: fmtPct, solo: true, seen: (s) => s.gpu_seen,
+    host: (s) => s.gpu_load, wsl: () => 0,
+    big: (s) => fmtPct(s.gpu_load), unit: 'busiest card',
+    sub: (s) => fmtGb(s.gpu_mem) + ' of graphics memory in use',
   },
   disk: {
-    title: 'Disk', max: (s) => s.host_disk_total || 1,
+    title: 'Disk', max: (s) => s.host_disk_total || 1, fmt: (b) => fmtGb(b, 0),
     host: (s) => s.host_disk_used, wsl: (s) => s.wsl_disk,
-    big: (s) => fmtGb(s.wsl_disk), unit: 'in distro disks',
-    sub: (s) => 'System drive ' + fmtGb(s.host_disk_used, 0) + ' of ' + fmtGb(s.host_disk_total, 0) + ' used',
+    big: (s) => fmtGb(s.host_disk_used, 0), unit: (s) => 'of ' + fmtGb(s.host_disk_total, 0),
+    sub: (s) => fmtGb(s.host_disk_total - s.host_disk_used, 0) + ' free on the Windows drive',
   },
   net: {
-    title: 'Network', max: () => Math.max(65536, ...history.map((h) => Math.max(h.host_net_rx + h.host_net_tx, h.wsl_net_rx + h.wsl_net_tx))),
+    title: 'Network', max: () => Math.max(65536, ...history.map((h) => Math.max(h.host_net_rx + h.host_net_tx, h.wsl_net_rx + h.wsl_net_tx))), fmt: fmtRate,
     host: (s) => s.host_net_rx + s.host_net_tx, wsl: (s) => s.wsl_net_rx + s.wsl_net_tx,
-    big: (s) => fmtRate(s.wsl_net_rx + s.wsl_net_tx), unit: 'through WSL',
-    sub: (s) => 'PC ' + fmtRate(s.host_net_rx) + ' down, ' + fmtRate(s.host_net_tx) + ' up',
+    big: (s) => fmtRate(s.host_net_rx + s.host_net_tx), unit: 'in and out',
+    sub: (s) => fmtRate(s.host_net_rx) + ' down, ' + fmtRate(s.host_net_tx) + ' up',
   },
 };
+const unitOf = (m, s) => (typeof m.unit === 'function' ? m.unit(s) : m.unit);
+// WSL's part of a metric while it runs, or its disks at any time. Empty when there is none.
+const wslPart = (m, s) => (m.solo || !hasWsl(s) || (!s.wsl_running && m !== METRICS.disk) ? '' : 'WSL ' + m.fmt(m.wsl(s)));
 
-// Area chart: whole machine as a muted line, WSL's share filled in the accent colour.
-function drawChart(canvas, metric) {
-  const m = METRICS[metric];
+// The key to a chart: only needed where WSL's share is drawn as well.
+function legend(s, solo) {
+  return el('div', { class: 'legend' }, solo || !hasWsl(s) ? null : [el('span', {}, el('i', {}), 'Whole PC'), el('span', {}, el('i', { class: 'w' }), 'WSL')]);
+}
+
+// A canvas with a readout that follows the pointer.
+function chartBox(attrs) {
+  const canvas = el('canvas', { role: 'img', ...attrs }), tip = el('span', { class: 'chart-tip', hidden: true });
+  canvas.onpointermove = (e) => { canvas.at = e.offsetX; canvas.redraw?.(); };
+  canvas.onpointerleave = () => { canvas.at = null; tip.hidden = true; canvas.redraw?.(); };
+  return el('div', { class: 'plot' }, canvas, tip);
+}
+
+// Lines over time, newest on the right. Each line is { values, colour, fill }; a null value
+// leaves a gap. `words(i)` says what a sample was, for the readout.
+function plot(canvas, lines, max, words) {
+  canvas.redraw = () => plot(canvas, lines, max, words);
   const dpr = window.devicePixelRatio || 1;
   const w = canvas.clientWidth, h = canvas.clientHeight;
   if (!w || !h) return;
-  if (canvas.width !== Math.round(w * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr); }
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr); }
   const c = canvas.getContext('2d');
   c.setTransform(dpr, 0, 0, dpr, 0, 0);
   c.clearRect(0, 0, w, h);
-  const line = cssVar('--hairline'), muted = cssVar('--muted'), accent = cssVar('--accent');
-  c.strokeStyle = line; c.lineWidth = 1;
+  c.strokeStyle = cssVar('--hairline'); c.lineWidth = 1;
   for (let i = 1; i < 4; i++) { const y = Math.round((h * i) / 4) + 0.5; c.beginPath(); c.moveTo(0, y); c.lineTo(w, y); c.stroke(); }
-  if (!history.length) return;
-  const last = history[history.length - 1];
-  const max = m.max(last) || 1;
+  const n = lines[0].values.length;
+  if (!n) return;
   const step = w / (HISTORY - 1);
-  const x = (i) => w - (history.length - 1 - i) * step;
-  const y = (v) => h - 2 - Math.min(1, v / max) * (h - 6);
-  const path = (get) => { c.beginPath(); history.forEach((s, i) => (i ? c.lineTo(x(i), y(get(s))) : c.moveTo(x(i), y(get(s))))); };
-  path(m.wsl); c.lineTo(w, h); c.lineTo(x(0), h); c.closePath();
-  c.globalAlpha = 0.28; c.fillStyle = accent; c.fill(); c.globalAlpha = 1;
-  if (!m.solo) { path(m.host); c.strokeStyle = muted; c.lineWidth = 1.5; c.stroke(); }
-  path(m.wsl); c.strokeStyle = accent; c.lineWidth = 2; c.stroke();
+  const x = (i) => w - (n - 1 - i) * step;
+  const y = (v) => h - 2 - Math.min(1, Math.max(0, v / (max || 1))) * (h - 6);
+  for (const line of lines) {
+    // One run for each stretch without a gap.
+    let run = [];
+    const done = () => {
+      if (run.length) {
+        const path = () => { c.beginPath(); run.forEach(([px, py], i) => (i ? c.lineTo(px, py) : c.moveTo(px, py))); };
+        c.strokeStyle = c.fillStyle = line.colour;
+        path(); c.lineTo(run[run.length - 1][0], h); c.lineTo(run[0][0], h); c.closePath();
+        c.globalAlpha = line.fill; c.fill(); c.globalAlpha = 1;
+        path(); c.lineWidth = 2; c.stroke();
+      }
+      run = [];
+    };
+    line.values.forEach((v, i) => (v == null ? done() : run.push([x(i), y(v)])));
+    done();
+  }
+  const tip = canvas.nextElementSibling;
+  if (canvas.at == null || !tip || !words) return;
+  const i = Math.min(n - 1, Math.max(0, Math.round((canvas.at - x(0)) / step)));
+  c.strokeStyle = cssVar('--ink'); c.lineWidth = 1; c.globalAlpha = 0.6;
+  c.beginPath(); c.moveTo(Math.round(x(i)) + 0.5, 0); c.lineTo(Math.round(x(i)) + 0.5, h); c.stroke(); c.globalAlpha = 1;
+  tip.textContent = words(i); tip.hidden = false;
+  tip.style.left = Math.min(w - tip.offsetWidth - 4, Math.max(4, x(i) - tip.offsetWidth / 2)) + 'px';
+}
+const ago = (at) => { const s = Math.round((Date.now() - at) / 1000); return s < 2 ? 'now' : s < 60 ? s + ' s ago' : Math.round(s / 60) + ' min ago'; };
+
+// The whole PC as one line, with WSL's share in the accent colour, as on the tray icons.
+// Where there is only the PC to show, it takes the accent.
+function drawChart(canvas, metric) {
+  const m = METRICS[metric], last = history[history.length - 1];
+  if (!last) return;
+  const accent = cssVar('--accent'), both = !m.solo && hasWsl(last);
+  const lines = [{ values: history.map(m.host), colour: both ? cssVar('--muted') : accent, fill: both ? 0.16 : 0.28 }];
+  if (both) lines.push({ values: history.map(m.wsl), colour: accent, fill: 0.34 });
+  plot(canvas, lines, m.max(last), (i) => { const s = history[i], part = wslPart(m, s); return m.fmt(m.host(s)) + (part ? ', ' + part : '') + ', ' + ago(s.at); });
 }
 
 function toast(msg, isErr = false) {
@@ -193,5 +243,5 @@ function redrawKeeping(root, draw) {
   draw();
   // Dressing a new control moves it into its well, which would drop the focus, so do that first.
   window.AceControls?.app?.scan(root);
-  if (k) $(`[data-k="${k}"]`, root)?.focus({ preventScroll: true });
+  if (k) $(`[data-k="${CSS.escape(k)}"]`, root)?.focus({ preventScroll: true });
 }

@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 taskbar-xaml = { path = "../xaml" }
 windows-core.workspace = true
+windows-collections.workspace = true
 taskbar-hook = { path = ".." }
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",

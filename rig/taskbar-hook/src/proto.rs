@@ -11,11 +11,11 @@ use windows_sys::Win32::Security::Authorization::*;
 use windows_sys::Win32::Security::*;
 use windows_sys::Win32::System::Memory::*;
 use windows_sys::Win32::System::Threading::*;
-use windows_sys::Win32::UI::WindowsAndMessaging::RegisterWindowMessageW;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 pub const MAGIC: u32 = u32::from_le_bytes(*b"AceT");
 /// Raise this whenever `Shared` or the meaning of a field changes.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 7;
 
 /// The class of the real taskbar. Anything of this class counts as live.
 pub const LIVE_CLASS: &str = "Shell_TrayWnd";
@@ -30,7 +30,8 @@ pub const STATE_REFUSED: u32 = 3;
 /// Something went wrong while running. It is taking itself out.
 pub const STATE_FAULT: u32 = 4;
 
-/// What the library can do on this taskbar, found out after loading.
+/// What the library can do on this taskbar, found out after loading. A size of its own needs
+/// the taskbar's XAML: without that, what is inside would keep Windows' size.
 pub const CAP_THICKNESS: u32 = 1;
 pub const CAP_MENU: u32 = 2;
 pub const CAP_ALIGN: u32 = 4;
@@ -42,7 +43,7 @@ pub const EV_RESIZED: u32 = 1;
 pub const EV_MENU: u32 = 2;
 
 const EVENTS: usize = 64;
-const CONFIG: usize = 9;
+const CONFIG: usize = 10;
 const REASON: usize = 600;
 const CLASS: usize = 64;
 const DIR: usize = 400;
@@ -50,7 +51,8 @@ const DIR: usize = 400;
 /// Files looked for in the state folder. Either one keeps the library out, and takes it out
 /// within a second. The second name is what Explorer makes when it hides file extensions.
 pub const OFF_FILES: [&str; 2] = ["OFF", "OFF.txt"];
-/// With one of these there, the taskbar's XAML is not touched: only size and dragging work.
+/// With one of these there, the taskbar's XAML is not touched. Then hardly anything works, not
+/// even another size.
 pub const NO_XAML_FILES: [&str; 2] = ["NO-XAML", "NO-XAML.txt"];
 
 #[repr(C)]
@@ -60,6 +62,8 @@ pub struct Shared {
     size: AtomicU32,
     pub flags: AtomicU32,
     nonce: AtomicU64,
+    /// Which build of the library was sent.
+    build: AtomicU64,
     owner_pid: AtomicU32,
     target_pid: AtomicU32,
     window: AtomicU32,
@@ -73,9 +77,12 @@ pub struct Shared {
     config: [AtomicU32; CONFIG],
     /// See `control::Session::hold_hidden`.
     pub hold: AtomicU32,
+    /// 1 when Ace Rig itself asks the library to leave. Without it something has gone wrong,
+    /// and a taskbar that Ace Rig had hidden is shown.
+    pub asked: AtomicU32,
 
     pub state: AtomicU32,
-    /// 1 once everything was put back and no window of the taskbar leads to the library.
+    /// 1 once everything was put back. The library may remain, see `settled_in`.
     pub out: AtomicU32,
     pub caps: AtomicU32,
     /// Counts up from the taskbar's own thread, so it stops when that thread hangs.
@@ -99,12 +106,15 @@ pub struct Config {
     pub magnify: u32,
     pub opacity: Option<u32>,
     pub drag: bool,
+    /// Report a right-click on an empty part.
     pub menu: bool,
+    /// Also ask the taskbar not to open its own menu there. Off: the click is only watched.
+    pub claim: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { thickness: 0, align: 3, dock: false, gap: 8, radius: 16, magnify: 100, opacity: None, drag: true, menu: true }
+        Config { thickness: 0, align: 3, dock: false, gap: 8, radius: 16, magnify: 100, opacity: None, drag: true, menu: true, claim: false }
     }
 }
 
@@ -133,6 +143,7 @@ impl Config {
             self.opacity.unwrap_or(u32::MAX),
             self.drag as u32,
             self.menu as u32,
+            self.claim as u32,
         ]
     }
 
@@ -149,6 +160,7 @@ impl Config {
             opacity: (v[6] != u32::MAX).then_some(v[6]),
             drag: flag(v[7])?,
             menu: flag(v[8])?,
+            claim: flag(v[9])?,
         };
         (c == c.tidy()).then_some(c)
     }
@@ -184,11 +196,18 @@ impl Shared {
     pub fn cancel(&self) {
         self.magic.store(0, Release);
     }
+    /// False once the load was given up.
+    pub fn valid(&self) -> bool {
+        self.magic.load(Acquire) == MAGIC
+    }
     pub fn live(&self) -> bool {
         self.flags.load(Relaxed) & FLAG_LIVE != 0
     }
     pub fn owner_pid(&self) -> u32 {
         self.owner_pid.load(Relaxed)
+    }
+    pub fn build(&self) -> u64 {
+        self.build.load(Relaxed)
     }
     pub fn class(&self) -> String {
         get(&self.class)
@@ -200,10 +219,14 @@ impl Shared {
         get_rect(&self.screen)
     }
     pub fn work(&self) -> Rect {
-        get_rect(&self.work)
+        let there = (!self.live()).then(|| stand_in_work(self.window.load(Relaxed) as usize)).flatten();
+        there.unwrap_or_else(|| get_rect(&self.work))
     }
     pub fn set_work(&self, r: Rect) {
         put_rect(&self.work, r);
+        if !self.live() {
+            set_stand_in_work(self.window.load(Relaxed) as usize, r, true);
+        }
     }
     pub fn reason(&self) -> String {
         get(&self.reason)
@@ -266,6 +289,35 @@ impl Shared {
 
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// A property of a stand-in's window: the scaling it pretends to have.
+pub const STAND_IN_DPI: &str = "AceRigTest.Dpi";
+
+pub fn stand_in_dpi(window: usize) -> u32 {
+    (unsafe { GetPropW(window as HWND, wide(STAND_IN_DPI).as_ptr()) } as usize as u32).max(96)
+}
+
+const STAND_IN_WORK: &str = "AceRigTest.Work";
+/// Tells the stand-in that its work area was changed. WM_SETTINGCHANGE cannot be posted.
+pub const STAND_IN_CLAIMED: u32 = WM_APP + 3;
+
+/// The pretend work area, kept at the stand-in's window, where every process finds the same.
+pub fn stand_in_work(window: usize) -> Option<Rect> {
+    let v = unsafe { GetPropW(window as HWND, wide(STAND_IN_WORK).as_ptr()) } as u64;
+    let n = |i: u32| (v >> (16 * i)) as i16 as i32;
+    (v != 0).then(|| Rect::new(n(0), n(1), n(2), n(3)))
+}
+
+/// `tell`: the stand-in hears of it, as Explorer does when someone else changes the real one.
+pub fn set_stand_in_work(window: usize, r: Rect, tell: bool) {
+    let v = [r.l, r.t, r.r, r.b].iter().rev().fold(0u64, |v, n| v << 16 | *n as u16 as u64);
+    unsafe {
+        SetPropW(window as HWND, wide(STAND_IN_WORK).as_ptr(), v as HANDLE);
+        if tell {
+            PostMessageW(window as HWND, STAND_IN_CLAIMED, 0, 0);
+        }
+    }
 }
 
 /// A closed-on-drop kernel handle.
@@ -360,6 +412,7 @@ pub fn last(what: &str) -> String {
 pub struct Setup<'a> {
     pub live: bool,
     pub target_pid: u32,
+    pub build: u64,
     pub window: u32,
     pub class: &'a str,
     pub dir: &'a str,
@@ -394,6 +447,7 @@ pub fn create(nonce: u64, s: &Setup) -> Result<Block, String> {
         b.size.store(size as u32, Relaxed);
         b.flags.store(if s.live { FLAG_LIVE } else { 0 }, Relaxed);
         b.nonce.store(nonce, Relaxed);
+        b.build.store(s.build, Relaxed);
         b.owner_pid.store(GetCurrentProcessId(), Relaxed);
         b.target_pid.store(s.target_pid, Relaxed);
         b.window.store(s.window, Relaxed);
@@ -402,6 +456,9 @@ pub fn create(nonce: u64, s: &Setup) -> Result<Block, String> {
         put_rect(&b.screen, s.screen);
         put_rect(&b.work, s.work);
         b.write_config(s.config);
+        if !s.live {
+            b.set_work(s.work);
+        }
         b.magic.store(MAGIC, Release);
         Ok(b)
     }
@@ -410,7 +467,16 @@ pub fn create(nonce: u64, s: &Setup) -> Result<Block, String> {
 /// The library's side: opens the block and checks that it was meant for this process and
 /// this window, by this version.
 pub fn open(nonce: u64, window: u32) -> Result<Block, String> {
-    let me = unsafe { GetCurrentProcessId() };
+    let b = open_of(unsafe { GetCurrentProcessId() }, nonce)?;
+    if b.window.load(Relaxed) == window {
+        Ok(b)
+    } else {
+        Err("The shared memory is for another window.".into())
+    }
+}
+
+/// The block of a load in process `me`.
+pub fn open_of(me: u32, nonce: u64) -> Result<Block, String> {
     let size = std::mem::size_of::<Shared>();
     unsafe {
         let file = OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, 0, block_name(me, nonce).as_ptr());
@@ -429,7 +495,6 @@ pub fn open(nonce: u64, window: u32) -> Result<Block, String> {
             && b.size.load(Relaxed) as usize == size
             && b.nonce.load(Relaxed) == nonce
             && b.target_pid.load(Relaxed) == me
-            && b.window.load(Relaxed) == window
             && b.owner_pid.load(Relaxed) != 0;
         if ok {
             Ok(b)
@@ -442,6 +507,124 @@ pub fn open(nonce: u64, window: u32) -> Result<Block, String> {
 /// Windows lets no program post pointer messages. In the stand-in, each has a substitute this
 /// much higher. The library only knows them there.
 pub const STAND_IN_POINTER: u32 = 0x8200;
+
+fn held_name(pid: u32) -> Vec<u16> {
+    wide(&format!("Local\\AceRig.Taskbar.Held.{pid}"))
+}
+
+/// An event only this user may open, which stays until it is signalled again.
+fn event(name: &[u16]) -> Result<Handle, String> {
+    let mine = OnlyMe::new()?;
+    let h = unsafe { CreateEventW(&mine.attributes(), 1, 0, name.as_ptr()) };
+    (!h.is_null()).then_some(Handle(h)).ok_or_else(|| last("CreateEvent"))
+}
+
+fn open_event(name: &[u16]) -> Option<Handle> {
+    let h = unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, 0, name.as_ptr()) };
+    (!h.is_null()).then_some(Handle(h))
+}
+
+/// Made by the library in its own process before it changes anything, and closed once it has let
+/// go of the taskbar. That it is then still in memory does not matter to anyone. Signalled when
+/// everything is put back but the library has to stay.
+pub fn hold() -> Result<Handle, String> {
+    event(&held_name(unsafe { GetCurrentProcessId() }))
+}
+
+/// Whether the library in process `pid` still has hold of the taskbar.
+pub fn held_in(pid: u32) -> bool {
+    open_event(&held_name(pid)).is_some()
+}
+
+/// Whether process `pid` has its taskbar as Windows made it: no library has hold of it, or only
+/// one that keeps it like that.
+pub fn settled_in(pid: u32) -> bool {
+    open_event(&held_name(pid)).is_none_or(|h| unsafe { WaitForSingleObject(h.0, 0) } == WAIT_OBJECT_0)
+}
+
+fn used_name(pid: u32) -> Vec<u16> {
+    wide(&format!("Local\\AceRig.Taskbar.Used.{pid}"))
+}
+
+/// Notes in this process that its taskbar has had a size of ours. The note lasts as long as the
+/// process does, whatever becomes of the library and of Ace Rig.
+pub fn mark_used() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        if let Ok(h) = event(&used_name(unsafe { GetCurrentProcessId() })) {
+            std::mem::forget(h);
+        }
+    });
+}
+
+/// Whether the taskbar of process `pid` has had a size of ours. Explorer then goes back to that
+/// size until it closes.
+pub fn used_in(pid: u32) -> bool {
+    open_event(&used_name(pid)).is_some()
+}
+
+/// Loads into one Explorer that may use its XAML. Each leaves something of Windows' diagnostics
+/// behind in there, and nobody has tried many of them on a real one.
+pub const CONTENT_LOADS: u32 = 3;
+/// What is said after those.
+pub const SPENT: &str = "The taskbar's contents have been changed and put back several times since you signed in. Size, alignment and shape work again the next time you sign in to Windows.";
+
+/// What a process has had of the library.
+#[repr(C)]
+struct Loads {
+    build: AtomicU64,
+    contents: AtomicU32,
+}
+
+/// Looks at that note of process `pid`. With `make` it is made if need be; like the one of
+/// `mark_used` it then lasts as long as this process does.
+fn loads<R>(pid: u32, make: bool, f: impl FnOnce(&Loads) -> R) -> Option<R> {
+    let (name, size) = (wide(&format!("Local\\AceRig.Taskbar.Loads.{pid}")), std::mem::size_of::<Loads>());
+    let mine = OnlyMe::new().ok()?;
+    unsafe {
+        let file = if make {
+            CreateFileMappingW(INVALID_HANDLE_VALUE, &mine.attributes(), PAGE_READWRITE, 0, size as u32, name.as_ptr())
+        } else {
+            OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, 0, name.as_ptr())
+        };
+        let new = make && GetLastError() != ERROR_ALREADY_EXISTS;
+        if file.is_null() {
+            return None;
+        }
+        let file = Handle(file);
+        let at = MapViewOfFile(file.0, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, size);
+        if at.Value.is_null() {
+            return None;
+        }
+        let r = f(&*(at.Value as *const Loads));
+        UnmapViewOfFile(at);
+        if new {
+            std::mem::forget(file);
+        }
+        Some(r)
+    }
+}
+
+/// Notes in this process which build of the library it has. False when it has had another.
+pub fn note_build(build: u64) -> bool {
+    loads(unsafe { GetCurrentProcessId() }, true, |l| l.build.compare_exchange(0, build, SeqCst, SeqCst).map_or_else(|had| had == build, |_| true)).unwrap_or(false)
+}
+
+/// The build of the library that process `pid` has had, if any.
+pub fn build_in(pid: u32) -> Option<u64> {
+    loads(pid, false, |l| l.build.load(SeqCst)).filter(|b| *b != 0)
+}
+
+/// Counts a load of this process that uses the taskbar's XAML. False when there were enough.
+pub fn use_contents() -> bool {
+    // Only the library's one worker asks, so nothing comes between.
+    let count = |l: &Loads| {
+        let had = l.contents.load(SeqCst);
+        l.contents.store((had + 1).min(CONTENT_LOADS), SeqCst);
+        had < CONTENT_LOADS
+    };
+    loads(unsafe { GetCurrentProcessId() }, true, count).unwrap_or(false)
+}
 
 /// Creates or opens the kill switch of process `pid`.
 pub fn stop_event(pid: u32) -> Result<Handle, String> {
@@ -476,7 +659,7 @@ mod tests {
     use super::*;
 
     fn setup(config: Config) -> Setup<'static> {
-        Setup { live: false, target_pid: std::process::id(), window: 7, class: "Test", dir: "C:\\x", screen: Rect::new(0, 0, 10, 10), work: Rect::new(0, 0, 9, 10), config }
+        Setup { live: false, target_pid: std::process::id(), build: 1, window: 7, class: "Test", dir: "C:\\x", screen: Rect::new(0, 0, 10, 10), work: Rect::new(0, 0, 9, 10), config }
     }
 
     #[test]

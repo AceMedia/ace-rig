@@ -5,13 +5,18 @@
 //! Only properties of existing elements are changed, never the tree. Each one is noted
 //! before its first change and put back on leaving. A property that Explorer has already
 //! given a value that could not be put back is left alone.
+#![allow(non_snake_case)]
 
-use crate::tap;
+use crate::{guarded, tap, Inside};
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering::*};
+use std::time::{Duration, Instant};
 use taskbar_hook::geom::{self, Edge};
 use taskbar_hook::proto::{self, Config};
 use taskbar_xaml::*;
-use windows_core::{IInspectable, Interface, Result};
+use std::ffi::c_void;
+use windows_core::{interface, IInspectable, IUnknown, IUnknown_Vtbl, Interface, Result, HRESULT};
 
 /// Space around the icons of a dock, in the units of XAML (pixels at 100%).
 const PAD: f64 = 8.0;
@@ -34,6 +39,9 @@ const EMPTY: [&str; 13] = [
     "Windows.UI.Xaml.Shapes.Path",
 ];
 
+/// Set by a test: the next property that is put back brings a panic.
+pub static SABOTAGE: AtomicBool = AtomicBool::new(false);
+
 /// The part of a dock's window that shows, in the window's own pixels.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Shown {
@@ -51,12 +59,83 @@ pub struct Around {
     /// The window's size in real pixels.
     pub size: (i32, i32),
     pub dpi: u32,
+    /// The bar has a size of ours, which the elements must follow.
+    pub resized: bool,
+    /// Windows' own thickness in real pixels.
+    pub own: i32,
+    /// Where the window is on the desktop, and whether all of it shows.
+    pub at: (i32, i32),
+    pub shown: bool,
+}
+
+/// Our listeners on one element, for its two events that ask for a menu.
+struct Claim {
+    on: UIElement,
+    context: i64,
+    tapped: i64,
+}
+impl Drop for Claim {
+    fn drop(&mut self) {
+        let _ = self.on.RemoveContextRequested(self.context);
+        let _ = self.on.RemoveRightTapped(self.tapped);
+    }
 }
 
 struct Noted {
     on: UIElement,
     what: DependencyProperty,
     was: Option<IInspectable>,
+    /// What was put there instead.
+    ours: Is,
+}
+
+/// A property's own value, to compare with a later one.
+#[derive(Clone, PartialEq)]
+enum Is {
+    Unset,
+    Number(f64),
+    /// Held on to: XAML would give one that nobody holds another address next time.
+    Object(IUnknown),
+    Unknown,
+}
+
+/// Windows.Foundation.IPropertyValue: numbers come out of XAML wrapped in this. Nothing after
+/// these methods is called.
+#[interface("4bd682dd-7554-40e9-9a9b-82654ede7e62")]
+unsafe trait IPropertyValue: IUnknown {
+    fn GetIids(&self, n: *mut u32, out: *mut *mut c_void) -> HRESULT;
+    fn GetRuntimeClassName(&self, out: *mut *mut c_void) -> HRESULT;
+    fn GetTrustLevel(&self, out: *mut i32) -> HRESULT;
+    fn Type(&self, out: *mut i32) -> HRESULT;
+    fn IsNumericScalar(&self, out: *mut bool) -> HRESULT;
+    fn GetUInt8(&self, out: *mut u8) -> HRESULT;
+    fn GetInt16(&self, out: *mut i16) -> HRESULT;
+    fn GetUInt16(&self, out: *mut u16) -> HRESULT;
+    fn GetInt32(&self, out: *mut i32) -> HRESULT;
+    fn GetUInt32(&self, out: *mut u32) -> HRESULT;
+    fn GetInt64(&self, out: *mut i64) -> HRESULT;
+    fn GetUInt64(&self, out: *mut u64) -> HRESULT;
+    fn GetSingle(&self, out: *mut f32) -> HRESULT;
+    fn GetDouble(&self, out: *mut f64) -> HRESULT;
+}
+
+fn is_now(on: &UIElement, what: &DependencyProperty) -> Is {
+    let Ok(v) = on.ReadLocalValue(what) else { return Is::Unknown };
+    if DependencyProperty::UnsetValue().is_ok_and(|u| u == v) {
+        return Is::Unset;
+    }
+    if let Ok(p) = v.cast::<IPropertyValue>() {
+        let mut n = 0.0;
+        return if unsafe { p.GetDouble(&mut n) }.is_ok() { Is::Number(n) } else { Is::Unknown };
+    }
+    v.cast().map_or(Is::Unknown, Is::Object)
+}
+
+/// Something worth telling about the elements.
+pub struct Complaint {
+    pub what: String,
+    /// The bar had better go back to Windows' own size.
+    pub hopeless: bool,
 }
 
 pub struct Xaml {
@@ -67,12 +146,32 @@ pub struct Xaml {
     tray: Option<FrameworkElement>,
     background: Option<FrameworkElement>,
     noted: Vec<Noted>,
+    claim: Option<Claim>,
     moved: HashMap<usize, (UIElement, CompositeTransform)>,
     /// How far the growing of icons has come, 0 to 1, and where the pointer is.
     grown: f64,
     pointer: Option<f64>,
     leaving: bool,
+    /// Since when some element has not been as thick as the bar.
+    short: Option<Instant>,
+    /// Elements that had a thickness of their own before the bar changed. None: not looked yet.
+    odd: Option<Vec<FrameworkElement>>,
+    /// When the bar got a size of ours, and whether the ones above were mentioned.
+    since: Option<Instant>,
+    told: bool,
+    /// The thickness to follow, and whether that is a width.
+    goal: (f64, bool),
+    /// Where the window was last.
+    at: (i32, i32),
+    /// When Windows began to undo the thickness of the elements, and how often it has.
+    tug: Option<(Instant, u32)>,
+    /// When the icon list was last looked for, while there was none.
+    searched: Cell<Instant>,
 }
+
+/// So many times within so long is no coincidence.
+const TUGS: u32 = 12;
+const TUG_TIME: Duration = Duration::from_secs(10);
 
 fn children(of: &DependencyObject) -> Vec<DependencyObject> {
     let n = VisualTreeHelper::GetChildrenCount(of).unwrap_or(0).clamp(0, 2000);
@@ -111,8 +210,9 @@ impl Xaml {
         let mut frames: Vec<FrameworkElement> = Vec::new();
         for e in handles.iter().filter_map(|&h| tap::element(h)) {
             if class_of(&e, pretend) == "Taskbar.TaskbarFrame" {
-                if let Ok(f) = e.cast() {
-                    if !frames.contains(&f) {
+                if let Ok(f) = e.cast::<FrameworkElement>() {
+                    // One that Explorer has taken away meanwhile, or has not put in yet, is none.
+                    if f.IsLoaded().unwrap_or(false) && !frames.contains(&f) {
                         frames.push(f);
                     }
                 }
@@ -134,10 +234,19 @@ impl Xaml {
             tray: None,
             background: None,
             noted: Vec::new(),
+            claim: None,
             moved: HashMap::new(),
             grown: 0.0,
             pointer: None,
             leaving: false,
+            short: None,
+            odd: None,
+            since: None,
+            told: false,
+            goal: (0.0, false),
+            at: (0, 0),
+            tug: None,
+            searched: Cell::new(Instant::now()),
         };
         let mut open = vec![top];
         let mut seen = 0;
@@ -159,6 +268,9 @@ impl Xaml {
             }
             open.extend(children(&e));
         }
+        if x.icons.as_ref().is_some_and(|i| !i.IsLoaded().unwrap_or(false)) {
+            return Err("The taskbar's icon list is not there yet.".into());
+        }
         Ok(x)
     }
 
@@ -179,9 +291,31 @@ impl Xaml {
         e.cast::<UIElement>().is_ok_and(|e| self.moved.contains_key(&key(&e)))
     }
 
-    /// False once Explorer has replaced these elements.
+    /// False once Explorer has replaced these elements, or some of them.
     pub fn alive(&self) -> bool {
-        self.frame.IsLoaded().unwrap_or(false) && self.icons.as_ref().is_none_or(|i| i.IsLoaded().unwrap_or(false))
+        let loaded = |e: &FrameworkElement| e.IsLoaded().unwrap_or(false);
+        loaded(&self.frame) && self.icons.as_ref().map_or_else(|| !self.icons_came(), loaded)
+    }
+
+    /// There was no icon list, perhaps because Explorer was just replacing it. Now there is.
+    fn icons_came(&self) -> bool {
+        if self.searched.get().elapsed() < Duration::from_secs(2) {
+            return false;
+        }
+        self.searched.set(Instant::now());
+        let Ok(top) = self.frame.cast::<DependencyObject>() else { return false };
+        let (mut open, mut seen) = (vec![top], 0);
+        while let Some(e) = open.pop() {
+            seen += 1;
+            if seen > 5000 {
+                break;
+            }
+            if e.cast::<FrameworkElement>().and_then(|f| f.Name()).is_ok_and(|n| n == "TaskbarFrameRepeater") {
+                return true;
+            }
+            open.extend(children(&e));
+        }
+        false
     }
 
     /// Whether nothing but the bar itself is at this place (window pixels).
@@ -210,10 +344,15 @@ impl Xaml {
         any
     }
 
-    /// Notes what a property is now, once. False when it cannot be put back later.
+    /// Notes what a property is now, before it is changed. False when it cannot be put back
+    /// later. When Windows has set it anew since, that is what it goes back to.
     fn note(&mut self, on: &UIElement, what: &DependencyProperty) -> Result<bool> {
-        if self.noted.iter().any(|n| n.on == *on && n.what == *what) {
-            return Ok(true);
+        if let Some(i) = self.noted.iter().position(|n| n.on == *on && n.what == *what) {
+            let ours = &self.noted[i].ours;
+            if *ours == Is::Unknown || is_now(on, what) == *ours {
+                return Ok(true);
+            }
+            self.noted.remove(i);
         }
         let now = on.ReadLocalValue(what);
         let unset = DependencyProperty::UnsetValue()?;
@@ -223,11 +362,55 @@ impl Xaml {
             Ok(v) => Some(v),
             Err(_) => return Ok(false), // Set to nothing on purpose.
         };
-        self.noted.push(Noted { on: on.clone(), what: what.clone(), was });
+        self.noted.push(Noted { on: on.clone(), what: what.clone(), was, ours: Is::Unknown });
         Ok(true)
     }
 
+    /// Remembers what a noted property has just been set to.
+    fn ours_now(&mut self, on: &UIElement, what: &DependencyProperty) {
+        if let Some(n) = self.noted.iter_mut().find(|n| n.on == *on && n.what == *what) {
+            n.ours = is_now(on, what);
+        }
+    }
+
+    /// Keeps the taskbar's own menu from opening after a right-click that was ours, or stops
+    /// doing so. The request for the menu travels up from the element that was hit; one level
+    /// below the taskbar's frame it is marked as dealt with, as any XAML program may do. The
+    /// pointer's messages themselves always reach the taskbar.
+    fn claim(&mut self, on: bool) -> Result<()> {
+        if on == self.claim.is_some() {
+            return Ok(());
+        }
+        self.claim = None;
+        if on {
+            let below: UIElement = VisualTreeHelper::GetChild(&self.frame, 0)?.cast()?;
+            let (a, b) = (tap::Counted::new(), tap::Counted::new());
+            let context = below.ContextRequested(&TypedEventHandler::<UIElement, ContextRequestedEventArgs>::new(move |_, e| {
+                let (_inside, _) = (Inside::enter(), &a);
+                match (guarded(crate::bar::claimed), e.as_ref()) {
+                    (Some(true), Some(e)) => e.SetHandled(true),
+                    _ => Ok(()),
+                }
+            }))?;
+            let mut claim = Claim { on: below.clone(), context, tapped: 0 };
+            claim.tapped = below.RightTapped(&RightTappedEventHandler::new(move |_, e| {
+                let (_inside, _) = (Inside::enter(), &b);
+                match (guarded(crate::bar::claimed), e.as_ref()) {
+                    (Some(true), Some(e)) => e.SetHandled(true),
+                    _ => Ok(()),
+                }
+            }))?;
+            self.claim = Some(claim);
+        }
+        Ok(())
+    }
+
     fn put_back(n: &Noted) {
+        assert!(!SABOTAGE.swap(false, SeqCst), "asked for by a test");
+        // Windows has given it another value meanwhile, which is the right one now.
+        if n.ours != Is::Unknown && is_now(&n.on, &n.what) != n.ours {
+            return;
+        }
         let _ = match &n.was {
             Some(v) => n.on.SetValue(&n.what, v),
             None => n.on.ClearValue(&n.what),
@@ -244,6 +427,7 @@ impl Xaml {
         }
         let t = CompositeTransform::new()?;
         on.SetRenderTransform(&t)?;
+        self.ours_now(on, &UIElement::RenderTransformProperty()?);
         self.moved.insert(key(on), (on.clone(), t.clone()));
         Ok(Some(t))
     }
@@ -301,7 +485,9 @@ impl Xaml {
         let (w, h) = (around.size.0 as f64 / unit, around.size.1 as f64 / unit);
         let (length, across) = if v { (h, w) } else { (w, h) };
 
-        self.fill(across, v)?;
+        // Without it both menus open, which is no reason to stop here.
+        let _ = self.claim(c.menu && c.claim);
+        self.fill(across, v, around, around.own as f64 / unit)?;
         self.fade(c.opacity)?;
 
         let list = self.icon_list();
@@ -385,23 +571,146 @@ impl Xaml {
         }
     }
 
-    /// Explorer gives the taskbar's outermost element a fixed thickness. It must follow the
-    /// window's.
-    fn fill(&mut self, across: f64, vertical: bool) -> Result<()> {
-        let f = self.frame.clone();
-        let now = if vertical { f.Width()? } else { f.Height()? };
-        if now.is_nan() || (now - across).abs() < 0.6 {
+    /// The elements that have to be as thick as the bar, outermost first: those around the
+    /// taskbar's frame, the frame, and those from there to the background. The outermost ones,
+    /// marked true, have both a width and a height set: XAML keeps those the size of its window by
+    /// itself, and a value put back there would be from before the taskbar moved to another edge.
+    fn layers(&self) -> Vec<(FrameworkElement, bool)> {
+        let mut all = Vec::new();
+        let mut at = self.background.clone().unwrap_or_else(|| self.frame.clone());
+        let (mut around, mut own) = (false, false);
+        let xamls = |e: &FrameworkElement| e.Width().is_ok_and(f64::is_finite) && e.Height().is_ok_and(f64::is_finite);
+        loop {
+            own |= around && xamls(&at);
+            all.push((at.clone(), own));
+            around |= at == self.frame;
+            match VisualTreeHelper::GetParent(&at).and_then(|p| p.cast()) {
+                Ok(up) if all.len() < 100 => at = up,
+                _ => break,
+            }
+        }
+        all.reverse();
+        all
+    }
+
+    /// Explorer gives some element of the taskbar a fixed thickness. It must follow the
+    /// window's, or what shows is only a part of the bar.
+    fn fill(&mut self, across: f64, vertical: bool, around: Around, own: f64) -> Result<()> {
+        let resized = around.resized;
+        let sizes = [FrameworkElement::WidthProperty()?, FrameworkElement::HeightProperty()?, FrameworkElement::MaxWidthProperty()?, FrameworkElement::MaxHeightProperty()?];
+        let (size, most) = if vertical { (&sizes[0], &sizes[2]) } else { (&sizes[1], &sizes[3]) };
+        // On another edge the bar lies the other way, and what was its thickness is its length.
+        while let Some(i) = self.noted.iter().position(|n| sizes.contains(&n.what) && (!resized || (n.what != *size && n.what != *most))) {
+            Self::put_back(&self.noted.remove(i));
+        }
+        if !resized {
+            (self.short, self.since, self.tug, self.odd) = (None, None, None, None);
             return Ok(());
         }
-        let what = if vertical { FrameworkElement::WidthProperty()? } else { FrameworkElement::HeightProperty()? };
-        if self.note(&f.cast()?, &what)? {
-            if vertical {
-                f.SetWidth(across)?;
-            } else {
-                f.SetHeight(across)?;
+        let new_goal = std::mem::replace(&mut self.goal, (across, vertical)) != (across, vertical);
+        let moved = std::mem::replace(&mut self.at, around.at) != around.at;
+        // Whether the elements follow is only judged on a bar that is there to see: a hidden
+        // one need not be laid out. And they need time, as after every step of a drag.
+        if new_goal || !around.shown {
+            self.short = None;
+        }
+        if new_goal || moved || !around.shown {
+            self.tug = None;
+        }
+        self.since = self.since.or_else(|| Some(Instant::now())).filter(|_| around.shown);
+        let thick = |f: &FrameworkElement| if vertical { f.ActualWidth() } else { f.ActualHeight() }.unwrap_or(0.0);
+        // The layout follows later, so this is still what Windows had made of them.
+        if self.odd.is_none() {
+            let far = |a: f64, b: f64| (a - b).abs() > 4.0;
+            self.odd = Some(self.layers().into_iter().map(|l| l.0).filter(|f| thick(f) > 0.0 && far(thick(f), own) && far(thick(f), across)).collect());
+        }
+        let mut undone = false;
+        let mut inside = false;
+        // One of XAML's own that is too thin cuts off what is in it, whatever that is told.
+        let (mut short, mut cut) = (None, false);
+        for (f, xamls) in self.layers() {
+            let is = thick(&f);
+            let thin = is > 0.0 && (is - across).abs() > 4.0 && !self.odd.iter().flatten().any(|o| *o == f);
+            if xamls {
+                cut |= thin;
+                continue;
+            }
+            let on: UIElement = f.cast()?;
+            let fixed = if vertical { f.Width()? } else { f.Height()? };
+            let limit = if vertical { f.MaxWidth()? } else { f.MaxHeight()? };
+            let ours = self.noted.iter().any(|n| n.on == on && n.what == *size);
+            // Inside the frame, only what is as thick as Windows' own bar stands for all of it.
+            let counts = !inside || ours || (fixed - own).abs() < 2.0;
+            inside |= f == self.frame;
+            if limit < across && (!inside || limit > own - 2.0) {
+                undone |= self.set_size(&f, most, across)?;
+            }
+            if !fixed.is_nan() && counts && (fixed - across).abs() >= 0.6 {
+                undone |= self.set_size(&f, size, across)?;
+            }
+            if short.is_none() && thin {
+                short = Some(f);
+            }
+        }
+        if undone && around.shown && !moved && !new_goal {
+            let (since, n) = self.tug.filter(|t| t.0.elapsed() < TUG_TIME).unwrap_or((Instant::now(), 0));
+            self.tug = Some((since, n + 1));
+        }
+        // The layout follows a moment later. Whoever is still too thin then is told outright.
+        if !around.shown || !(cut || short.is_some()) {
+            self.short = None;
+        } else if self.short.get_or_insert_with(Instant::now).elapsed() > Duration::from_millis(400) {
+            if let Some(f) = short {
+                self.set_size(&f, size, across)?;
             }
         }
         Ok(())
+    }
+
+    /// Sets one of an element's sizes, if it can be put back. True when Windows had undone an
+    /// earlier one of ours.
+    fn set_size(&mut self, f: &FrameworkElement, what: &DependencyProperty, to: f64) -> Result<bool> {
+        let on: UIElement = f.cast()?;
+        let before = self.noted.iter().find(|n| n.on == on && n.what == *what).map(|n| n.ours.clone());
+        let undone = before.is_some_and(|b| b != Is::Unknown && b != is_now(&on, what));
+        if self.note(&on, what)? {
+            if *what == FrameworkElement::WidthProperty()? {
+                f.SetWidth(to)?;
+            } else if *what == FrameworkElement::HeightProperty()? {
+                f.SetHeight(to)?;
+            } else if *what == FrameworkElement::MaxWidthProperty()? {
+                f.SetMaxWidth(to)?;
+            } else {
+                f.SetMaxHeight(to)?;
+            }
+            self.ours_now(&on, what);
+        }
+        Ok(undone)
+    }
+
+    /// Says so when the elements have not followed the bar's size for some time, or Windows
+    /// keeps undoing it.
+    pub fn complaint(&mut self) -> Option<Complaint> {
+        let long = |t: Option<Instant>| t.is_some_and(|t| t.elapsed() > Duration::from_secs(3));
+        let (what, hopeless) = if self.tug.is_some_and(|t| t.1 >= TUGS) {
+            ("Windows keeps giving the taskbar's contents its own size", true)
+        } else if long(self.short) {
+            ("The taskbar's contents do not fill it", true)
+        } else if long(self.since) && !self.told && self.odd.as_ref().is_some_and(|o| !o.is_empty()) {
+            self.told = true;
+            ("Some of the taskbar's contents had a size of their own before", false)
+        } else {
+            return None;
+        };
+        let sizes: Vec<String> = self.layers().iter().map(|(f, _)| format!("{}x{}", f.ActualWidth().unwrap_or(-1.0).round(), f.ActualHeight().unwrap_or(-1.0).round())).collect();
+        Some(Complaint { what: format!("{what}. Outermost first: {}.", sizes.join(", ")), hopeless })
+    }
+
+    /// Puts one property back, if it was changed.
+    fn forget(&mut self, on: &UIElement, what: &DependencyProperty) {
+        if let Some(i) = self.noted.iter().position(|n| n.on == *on && n.what == *what) {
+            Self::put_back(&self.noted.remove(i));
+        }
     }
 
     fn fade(&mut self, opacity: Option<u32>) -> Result<()> {
@@ -412,17 +721,10 @@ impl Xaml {
             Some(p) => {
                 if self.note(&on, &what)? && (on.Opacity()? - p as f64 / 100.0).abs() > 0.004 {
                     on.SetOpacity(p as f64 / 100.0)?;
+                    self.ours_now(&on, &what);
                 }
             }
-            None => {
-                self.noted.retain(|n| {
-                    let keep = !(n.on == on && n.what == what);
-                    if !keep {
-                        Self::put_back(n);
-                    }
-                    keep
-                });
-            }
+            None => self.forget(&on, &what),
         }
         Ok(())
     }
@@ -514,11 +816,13 @@ impl Xaml {
         !done
     }
 
-    /// Puts back every property that was changed.
+    /// Puts back every property that was changed, each on its own: one that fails does not
+    /// keep the others from it.
     pub fn restore(&mut self) {
+        guarded(|| self.claim = None);
         self.moved.clear();
-        for n in self.noted.drain(..).rev() {
-            Self::put_back(&n);
+        while let Some(n) = self.noted.pop() {
+            guarded(|| Self::put_back(&n));
         }
     }
 }

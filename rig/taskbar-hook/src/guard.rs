@@ -1,16 +1,45 @@
 //! The crash guard. A marker is written before the library is loaded and removed once
-//! Explorer has run well with it for a while. A marker whose Explorer is gone means the
-//! load may have brought it down, so it is not tried again until the user asks.
+//! Explorer has run well with it for a while; the same again while it is taken out. A marker
+//! whose Explorer is gone means that we may have brought it down, so the library is not
+//! loaded again until the user asks.
 
 use crate::proto::{Handle, OFF_FILES};
 use std::fs;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 use windows_sys::Win32::Foundation::{FILETIME, STILL_ACTIVE};
+use windows_sys::Win32::System::RemoteDesktop::*;
+use windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 use windows_sys::Win32::System::Threading::*;
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
+
+/// In the units of FILETIME.
+const SECOND: u64 = 10_000_000;
+/// An Explorer that started this soon after a marker may have replaced one that we broke.
+const SOON: u64 = 120 * SECOND;
 
 pub struct Guard {
     dir: PathBuf,
+}
+
+/// One marker. Only that one is removed by `end`, never one that was written later.
+pub struct Mark(String);
+
+/// Several threads may use the same files.
+static ONE: Mutex<()> = Mutex::new(());
+/// Trips that could not be written down. They hold at least until Ace Rig closes.
+static UNWRITTEN: Mutex<Vec<(PathBuf, String)>> = Mutex::new(Vec::new());
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn write(file: &Path, text: &str) -> std::io::Result<()> {
+    fs::create_dir_all(file.parent().unwrap_or(file))?;
+    let mut f = fs::File::create(file)?;
+    f.write_all(text.as_bytes())?;
+    f.sync_all()
 }
 
 impl Guard {
@@ -27,55 +56,170 @@ impl Guard {
 
     /// The kill switch as a file. It works with Ace Rig closed.
     pub fn switched_off(&self) -> bool {
-        OFF_FILES.iter().any(|f| self.dir.join(f).exists())
+        self.kept_off().is_some()
+    }
+
+    /// The same, in words for the user.
+    pub fn kept_off(&self) -> Option<String> {
+        self.off_file().map(|f| format!("The emergency switch, the file {}, keeps it off.", f.display()))
+    }
+
+    pub fn off_file(&self) -> Option<PathBuf> {
+        OFF_FILES.iter().map(|f| self.dir.join(f)).find(|f| f.exists())
+    }
+
+    /// Takes the kill switch file away, for the user who has just been told about it.
+    pub fn clear_off(&self) -> Result<(), String> {
+        while let Some(f) = self.off_file() {
+            // It may be a folder, too.
+            fs::remove_file(&f).or_else(|_| fs::remove_dir(&f)).map_err(|e| format!("{} could not be removed: {e}", f.display()))?;
+        }
+        Ok(())
     }
 
     /// Why it is staying off, if it is. Notices a marker left by an earlier run.
     pub fn tripped(&self) -> Option<String> {
-        if let Ok(why) = fs::read_to_string(self.trip_file()) {
-            return Some(why);
+        let _one = lock(&ONE);
+        match fs::read_to_string(self.trip_file()) {
+            Ok(why) => return Some(why),
+            Err(e) if e.kind() != ErrorKind::NotFound => return Some("The crash guard turned the taskbar part off.".into()),
+            Err(_) => {}
         }
-        let mark = fs::read_to_string(self.attempt()).ok()?;
-        let mut parts = mark.split_whitespace().map(|p| p.parse::<u64>().unwrap_or(0));
-        let (pid, born) = (parts.next().unwrap_or(0) as u32, parts.next().unwrap_or(0));
+        if let Some((_, why)) = lock(&UNWRITTEN).iter().find(|(d, _)| *d == self.dir) {
+            return Some(why.clone());
+        }
+        let mark = match fs::read_to_string(self.attempt()) {
+            Ok(m) => m,
+            Err(e) if e.kind() == ErrorKind::NotFound => return None,
+            Err(_) => String::new(),
+        };
+        let mut parts = mark.split_whitespace();
+        let mut number = || parts.next().and_then(|p| p.parse::<u64>().ok()).unwrap_or(0);
+        let (pid, born, at) = (number() as u32, number(), number());
+        let leaving = parts.next() == Some("leaving");
         if pid != 0 && born != 0 && started(pid) == Some(born) {
-            return None; // Only Ace Rig went away; Explorer is still the same one.
+            // Only Ace Rig went away; Explorer is still the same one.
+            if now().saturating_sub(at) > SOON {
+                let _ = fs::remove_file(self.attempt());
+            }
+            return None;
         }
-        let why = "Windows Explorer closed or restarted just after the taskbar part was loaded.";
-        self.trip(why);
+        // Ace Rig closed too, so nobody saw how it went on. If the user has signed in since, that
+        // is why Explorer is another one. And after the library had left, a crashed Explorer is
+        // replaced at once; one that started later has nothing to do with us.
+        if at != 0 && (signed_in().is_some_and(|s| s > at) || (leaving && shell_started().is_some_and(|s| s > at + SOON))) {
+            let _ = fs::remove_file(self.attempt());
+            return None;
+        }
+        let why = if leaving {
+            "Windows Explorer closed or restarted just after the taskbar part was taken out."
+        } else {
+            "Windows Explorer closed or restarted just after the taskbar part was loaded."
+        };
+        self.record(why);
         Some(why.into())
     }
 
+    fn record(&self, why: &str) {
+        if write(&self.trip_file(), why).is_ok() {
+            let _ = fs::remove_file(self.attempt());
+        } else {
+            // The marker stays: it may still say the same after a restart.
+            lock(&UNWRITTEN).push((self.dir.clone(), why.into()));
+        }
+    }
+
     pub fn trip(&self, why: &str) {
-        let _ = fs::create_dir_all(&self.dir);
-        let _ = fs::write(self.trip_file(), why);
-        let _ = fs::remove_file(self.attempt());
+        let _one = lock(&ONE);
+        self.record(why);
     }
 
     /// The user turned it on again.
     pub fn clear_trip(&self) {
+        let _one = lock(&ONE);
+        lock(&UNWRITTEN).retain(|(d, _)| *d != self.dir);
         let _ = fs::remove_file(self.trip_file());
+        let _ = fs::remove_file(self.attempt());
+    }
+
+    fn mark(&self, pid: u32, what: &str) -> Result<Mark, String> {
+        let born = started(pid).ok_or("Windows Explorer could not be looked at.")?;
+        let text = format!("{pid} {born} {} {what}", now());
+        let _one = lock(&ONE);
+        write(&self.attempt(), &text).map_err(|e| format!("The crash guard's marker could not be written: {e}"))?;
+        Ok(Mark(text))
     }
 
     /// Must reach the disk before the load, or it could not be relied on.
-    pub fn begin(&self, pid: u32) -> Result<(), String> {
-        let born = started(pid).ok_or("Windows Explorer could not be looked at.")?;
-        let write = || {
-            fs::create_dir_all(&self.dir)?;
-            let mut f = fs::File::create(self.attempt())?;
-            write!(f, "{pid} {born}")?;
-            f.sync_all()
-        };
-        write().map_err(|e| format!("The crash guard's marker could not be written: {e}"))
+    pub fn begin(&self, pid: u32) -> Result<Mark, String> {
+        self.mark(pid, "loading")
     }
 
-    pub fn end(&self) {
-        let _ = fs::remove_file(self.attempt());
+    /// The library is about to be taken out. That must go on even if this cannot be written.
+    pub fn begin_leaving(&self, pid: u32) -> Option<Mark> {
+        self.mark(pid, "leaving").ok()
+    }
+
+    /// The marker there is now, if it is about process `pid`.
+    pub fn current(&self, pid: u32) -> Option<Mark> {
+        let _one = lock(&ONE);
+        let text = fs::read_to_string(self.attempt()).ok()?;
+        (text.split_whitespace().next()?.parse() == Ok(pid)).then_some(Mark(text))
+    }
+
+    /// Whether another marker than this one was written since.
+    pub fn replaced(&self, mark: &Mark) -> bool {
+        let _one = lock(&ONE);
+        fs::read_to_string(self.attempt()).is_ok_and(|now| now != mark.0)
+    }
+
+    pub fn end(&self, mark: &Mark) {
+        let _one = lock(&ONE);
+        if fs::read_to_string(self.attempt()).is_ok_and(|now| now == mark.0) {
+            let _ = fs::remove_file(self.attempt());
+        }
     }
 
     pub fn attempting(&self) -> bool {
         self.attempt().exists()
     }
+}
+
+fn join(t: FILETIME) -> u64 {
+    (t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64
+}
+
+fn now() -> u64 {
+    let mut t = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    unsafe { GetSystemTimeAsFileTime(&mut t) };
+    join(t)
+}
+
+/// When the user signed in to this session. Also right after a fast start of the PC, which
+/// keeps the system running but signs everybody out.
+fn signed_in() -> Option<u64> {
+    let mut at = std::ptr::null_mut();
+    let mut size = 0;
+    unsafe {
+        if WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTSSessionInfo, &mut at, &mut size) == 0 {
+            return None;
+        }
+        let time = (size as usize >= std::mem::size_of::<WTSINFOW>()).then(|| std::ptr::read_unaligned(at as *const WTSINFOW).LogonTime);
+        WTSFreeMemory(at.cast());
+        time.filter(|t| *t > 0).map(|t| t as u64)
+    }
+}
+
+/// When the Explorer that shows the desktop started.
+fn shell_started() -> Option<u64> {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(GetShellWindow(), &mut pid) };
+    started(pid)
+}
+
+/// How long a process has been running. None when it is not.
+pub fn age(pid: u32) -> Option<std::time::Duration> {
+    started(pid).map(|s| std::time::Duration::from_nanos(now().saturating_sub(s).saturating_mul(100)))
 }
 
 /// When a running process started. None when it is not running.
@@ -94,7 +238,7 @@ fn started(pid: u32) -> Option<u64> {
         if GetProcessTimes(h.0, &mut a, &mut b, &mut c, &mut d) == 0 {
             return None;
         }
-        Some((a.dwHighDateTime as u64) << 32 | a.dwLowDateTime as u64)
+        Some(join(a))
     }
 }
 
@@ -112,17 +256,24 @@ mod tests {
     #[test]
     fn a_marker_from_a_running_process_is_not_a_crash() {
         let (g, dir) = fresh("alive");
-        g.begin(std::process::id()).unwrap();
+        let me = std::process::id();
+        let first = g.begin(me).unwrap();
         assert_eq!(g.tripped(), None);
-        g.end();
+        let second = g.begin_leaving(me).unwrap();
+        g.end(&first);
+        assert!(g.attempting(), "a later marker stays");
+        g.end(&second);
         assert!(!g.attempting());
+        // Long ago, and the same Explorer still runs: it went well.
+        fs::write(dir.join("attempt"), format!("{me} {} 5 loading", started(me).unwrap())).unwrap();
+        assert_eq!((g.tripped(), g.attempting()), (None, false));
         fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_marker_from_a_gone_process_trips_and_stays() {
         let (g, dir) = fresh("gone");
-        fs::write(dir.join("attempt"), format!("{} 12345", std::process::id())).unwrap();
+        fs::write(dir.join("attempt"), format!("{} 12345 {} loading", std::process::id(), now())).unwrap();
         assert!(g.tripped().is_some(), "same number, another process");
         assert!(g.tripped().is_some() && !g.attempting());
         g.clear_trip();
@@ -133,11 +284,52 @@ mod tests {
     }
 
     #[test]
+    fn a_marker_left_on_the_way_out() {
+        let Some(shell) = shell_started() else { return };
+        let (g, dir) = fresh("out");
+        let mark = |at: u64| fs::write(dir.join("attempt"), format!("{} 12345 {at} leaving", std::process::id())).unwrap();
+        let signed_in = signed_in().expect("the time of the sign-in");
+        assert!(signed_in < now() && signed_in > now() - 400 * 86_400 * SECOND, "a plausible time");
+        mark(shell - SOON - SECOND);
+        assert_eq!((g.tripped(), g.attempting()), (None, false), "Explorer was restarted later on");
+        mark(signed_in - SECOND);
+        assert_eq!((g.tripped(), g.attempting()), (None, false), "from before the sign-in");
+        // Later than the sign-in and shortly before Explorer, or after both.
+        mark((shell - 3 * SECOND).max(signed_in + SECOND));
+        assert!(g.tripped().is_some(), "Explorer was replaced at once");
+        // A load that never came to an end: signing out explains it too, a later Explorer does not.
+        g.clear_trip();
+        let load = |at: u64| fs::write(dir.join("attempt"), format!("{} 12345 {at} loading", std::process::id())).unwrap();
+        load(signed_in - SECOND);
+        assert_eq!((g.tripped(), g.attempting()), (None, false), "signed out soon after a load");
+        load(signed_in + SECOND);
+        assert!(g.tripped().is_some());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_trip_that_cannot_be_written_keeps_the_marker() {
+        let (g, dir) = fresh("full");
+        g.begin(std::process::id()).unwrap();
+        // A folder in the file's place makes every write fail.
+        fs::create_dir(dir.join("tripped")).unwrap();
+        g.trip("because");
+        assert!(g.attempting() && g.tripped().is_some());
+        fs::remove_dir(dir.join("tripped")).unwrap();
+        assert_eq!(g.tripped(), Some("because".into()), "still known");
+        g.clear_trip();
+        assert_eq!(g.tripped(), None);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn off_files() {
         let (g, dir) = fresh("off");
         assert!(!g.switched_off());
         fs::write(dir.join("OFF.txt"), "").unwrap();
+        fs::create_dir(dir.join("OFF")).unwrap();
         assert!(g.switched_off());
+        assert_eq!((g.clear_off(), g.switched_off()), (Ok(()), false));
         fs::remove_dir_all(dir).unwrap();
     }
 }
