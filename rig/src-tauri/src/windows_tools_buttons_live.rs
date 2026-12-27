@@ -95,8 +95,17 @@ fn covers_what_it_is_sure_of_and_leaves_the_rest() {
         put_on(&mut e, dress(Kind::Cassette), plain);
         assert!(t.elapsed() < Duration::from_millis(1500), "a stuck program holds nothing up: {:?}", t.elapsed());
 
-        for w in [plain, dialog, no_max.w, grey.w] {
-            assert!(covered(&e, w), "{:?}", cover(&e, w).left);
+        // A slow PC takes longer over its answers, which is no fault. Not for ever: the stuck one
+        // answers after four seconds.
+        let sure = [("plain", plain), ("dialog", dialog), ("no maximise", no_max.w), ("grey close", grey.w)];
+        let until = Instant::now() + Duration::from_millis(1500);
+        while Instant::now() < until && !sure.iter().all(|s| covered(&e, s.1)) {
+            live_on(&mut e, 100, plain);
+        }
+        println!("all covered {:?} after the look began", t.elapsed());
+        for (name, w) in sure {
+            let c = cover(&e, w);
+            assert!(covered(&e, w), "{name} at {:?}: left {:?}, found {:?}, colours {:?}, asked {}, looks {}, alpha {}, overlay shown {}", bounds(w), c.left, c.found, c.colours, c.asked, c.looks, c.alpha, shown(c.overlay.0));
             let o = &cover(&e, w).overlay;
             harmless(o);
             assert!(below(o.0, w));

@@ -1971,6 +1971,13 @@ mod os {
                 let s = real_screen();
                 // To the left and higher, so every coordinate on it is negative.
                 let far = (s.0 - 1920, s.1 - 1300, s.0, s.1 - 100);
+                // Windows puts a maximised window back on a real screen when it is moved to where there
+                // is none, so the stand-in monitor has to lie on a real one.
+                let real = monitors();
+                if !real.iter().any(|m| !m.primary && overlap(m.rect, far) > 0) {
+                    println!("skipped: this needs a second screen up and to the left of the main one, and this PC has {} screen(s) with none there", real.len());
+                    return;
+                }
                 let desk = FakeDesk::new(vec![
                     Monitor { rect: far, work: (far.0, far.1, far.2, far.3 - 72), primary: false },
                     Monitor { rect: s, work: (s.0 + 48, s.1, s.2, s.3), primary: true },
@@ -2873,7 +2880,7 @@ mod os {
             use crate::notify::{followers, Choice, Spot};
             on_private_desktop("notify-shown", |all| {
                 assert!(!super::super::hidden(), "nothing hides the taskbar here");
-                let s = followers::main_screen().rect;
+                let (s, work) = (followers::main_screen().rect, followers::main_screen().work);
                 // The follower may be quicker than a second look, so this does not check the place.
                 let windows_puts = |w: HWND, r: Rect| unsafe { SetWindowPos(w, null_mut(), r.0, r.1, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSENDCHANGING) };
                 let docked = (s.2 - 48, s.1, s.2, s.3);
@@ -2888,8 +2895,9 @@ mod os {
                     followers::with_follower(all, sight, Choice { spot, ..Choice::default() }, |_| {
                         let clear = || {
                             let r = rect_of(note).unwrap();
-                            // Some padding, on this side and at the top or bottom.
-                            let (side, end) = (docked.0 - r.2, if at_top { r.1 - s.1 } else { s.3 - r.3 });
+                            // Some padding, on this side and at the top or bottom. There it is counted from
+                            // what the real taskbar has reserved, which the stand-in at the side leaves be.
+                            let (side, end) = (docked.0 - r.2, if at_top { r.1 - work.1 } else { work.3 - r.3 });
                             overlap(r, docked) == 0 && side == end && (8..=48).contains(&side)
                         };
                         // Twice, since Windows uses one window for all of them.

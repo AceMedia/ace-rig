@@ -78,7 +78,7 @@ impl Choice {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Screen {
     pub(crate) rect: Rect,
-    work: Rect,
+    pub(crate) work: Rect,
     primary: bool,
     /// 1.0 at 100% scaling.
     scale: f32,
@@ -1085,7 +1085,7 @@ mod os {
                 let sight = LateOne { popup: w, bar: bar_at(s.rect, Edge::Right, 48, 0, 0), looked: AtomicBool::new(false) };
                 let pad = (12.0 * s.scale).round() as i32;
                 with_follower(all, sight, Choice::default(), |_| {
-                    soon("it makes room", || rect_of(w).is_some_and(|r| (r.2, r.3) == (s.rect.2 - 48 - pad, s.rect.3 - pad)));
+                    soon("it makes room", || rect_of(w).is_some_and(|r| (r.2, r.3) == (s.rect.2 - 48 - pad, s.work.3 - pad)));
                 });
             });
         }
@@ -1094,6 +1094,8 @@ mod os {
             on_private_desktop("notify-grow", |all| {
                 let s = main_screen();
                 let (pad, r) = ((12.0 * s.scale).round() as i32, s.rect);
+                // The stand-in taskbar is at the side. Top and bottom keep what the real one has reserved.
+                let (high, low) = (s.work.1, s.work.3);
                 let own = windows_own(r, 396, 200);
                 let (w, other) = (popup(all, own), popup(all, own));
                 let bar = bar_at(r, Edge::Right, 48, 0, 0);
@@ -1103,22 +1105,22 @@ mod os {
                     show(w, true);
                     let right = r.2 - 48 - pad;
                     let at = |want: Rect| soon(&format!("{want:?}"), || rect_of(w) == Some(want));
-                    at((right - 396, r.3 - pad - 200, right, r.3 - pad));
+                    at((right - 396, low - pad - 200, right, low - pad));
                     // It grows from its top left corner, and later from the one Windows uses.
-                    put(w, (right - 396, r.3 - pad - 200, right, r.3 - pad + 120));
-                    at((right - 396, r.3 - pad - 320, right, r.3 - pad));
+                    put(w, (right - 396, low - pad - 200, right, low - pad + 120));
+                    at((right - 396, low - pad - 320, right, low - pad));
                     std::thread::sleep(Duration::from_millis(100));
                     put(w, windows_own(r, 396, 500));
-                    at((right - 396, r.3 - pad - 500, right, r.3 - pad));
+                    at((right - 396, low - pad - 500, right, low - pad));
                     // Another place, chosen while it is up. It then grows downwards.
                     *c.lock().unwrap() = Choice { spot: Spot::TopRight, padding: 20, on: true };
                     poke();
                     let pad = (20.0 * s.scale).round() as i32;
                     let right = r.2 - 48 - pad;
-                    at((right - 396, r.1 + pad, right, r.1 + pad + 500));
-                    put(w, (right - 396, r.1 + pad, right, r.1 + pad + 640));
+                    at((right - 396, high + pad, right, high + pad + 500));
+                    put(w, (right - 396, high + pad, right, high + pad + 640));
                     std::thread::sleep(Duration::from_millis(100));
-                    at((right - 396, r.1 + pad, right, r.1 + pad + 640));
+                    at((right - 396, high + pad, right, high + pad + 640));
                 });
                 // Turned off, or Ace Rig quits.
                 soon("back where Windows had it", || rect_of(w) == Some(windows_own(r, 396, 640)));

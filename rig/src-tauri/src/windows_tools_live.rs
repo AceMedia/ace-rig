@@ -449,6 +449,23 @@ fn silent_stream() -> windows::Win32::Media::Audio::IAudioClient {
     }
 }
 
+/// Why no sound can be played here, if none can: no device to play it on, or no sound service.
+/// It opens no stream, so this program still has no sound of its own afterwards.
+fn no_sound_here() -> Option<String> {
+    use windows::Win32::Media::Audio::{eConsole, eRender, IAudioClient, IMMDeviceEnumerator, MMDeviceEnumerator};
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED};
+    let look = || -> windows::core::Result<()> {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let c: IAudioClient = all.GetDefaultAudioEndpoint(eRender, eConsole)?.Activate(CLSCTX_ALL, None)?;
+            CoTaskMemFree(Some(c.GetMixFormat()? as *const _));
+            Ok(())
+        }
+    };
+    look().err().map(|e| format!("{} ({:#x})", e.message(), e.code().0))
+}
+
 /// Not a test: the program with sound that `Player` runs. It ends with its input.
 #[test]
 #[ignore]
@@ -487,6 +504,10 @@ impl Drop for Player {
 
 #[test]
 fn mute_only_this_program() {
+    if let Some(why) = no_sound_here() {
+        println!("skipped: this needs something to play sound on, and this PC has nothing: {why}");
+        return;
+    }
     private(|| {
         let own = Own::plain();
         let exe = sound::app(own.w).unwrap();
