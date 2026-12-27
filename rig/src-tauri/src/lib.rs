@@ -1852,6 +1852,7 @@ pub fn run() {
         .setup(move |app| {
             let handle = app.handle().clone();
             let blank = icons::chart(&[], ACCENT);
+            // The dock knows the charts by these names: `dock::pieces::CHART_TIPS`.
             build_tray(&handle, "mem", "Memory", blank.clone())?;
             build_tray(&handle, "cpu", "Processor", blank)?;
             build_tray(&handle, "rig", "Ace Rig", icons::glyph(&load_glyph("spliced", ""), 0, false, false))?;

@@ -417,7 +417,7 @@ const dockPage = (() => {
       s.show === 'always' ? toggle('reserve', 'Windows maximise beside it', 'Off: it floats over them.', s.reserve, (v) => { s.reserve = v; changed(); }) : null,
       toggle('whole', 'The whole edge brings it out', 'Off: each group comes out only where it is.', s.whole_edge, (v) => { s.whole_edge = v; changed(); }),
       slider('thickness', onSide(s.edge) ? 'Width' : 'Height', 'At 100% scaling.', s, 'thickness', 20, 200),
-      slider('icon', 'Icon size', '', s, 'icon', 12, 128),
+      slider('icon', 'Icon size', 'At most 12 less than the strip, so the dots of open windows have room.', s, 'icon', 12, 128),
       slider('grow', 'Icon growth', 'How large an icon gets under the pointer.', s, 'grow', 100, 250, (v) => (v === 100 ? 'Off' : v + '%'), 5),
       s.grow > 100 ? slider('reach', 'Growth reaches', 'How many neighbours swell with it.', s, 'reach', 10, 60, (v) => (v / 10).toFixed(1) + ' icons', 5) : null,
       slider('margin', 'Gap to the screen edge', '', s, 'margin', 0, 80),

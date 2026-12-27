@@ -614,19 +614,23 @@ fn tray_worker(shared: &Shared, source: &dyn TraySource, jobs: mpsc::Receiver<Tr
     #[cfg(test)]
     tests::enter();
     let changes = source.watch();
+    let me = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     let mut drawn: HashMap<String, usize> = HashMap::new();
     let mut first = true;
     loop {
         // More than one change at a time is one look.
         if changes.try_iter().count() > 0 || std::mem::take(&mut first) {
-            let icons = source.icons();
+            let mut icons = source.icons();
+            icons.retain(|i| pieces::ours(&i.program, &i.tooltip, &me) != pieces::Ours::Chart);
             let mut pictures = Vec::new();
             for i in &icons {
-                let version = i.picture.as_ref().map_or(1, |p| Arc::as_ptr(p) as usize);
+                // Windows keeps one frame of the mark, taken at any moment of its glitch.
+                let saved = i.picture.as_ref().filter(|_| pieces::ours(&i.program, &i.tooltip, &me) == pieces::Ours::No);
+                let version = saved.map_or(1, |p| Arc::as_ptr(p) as usize);
                 if drawn.insert(i.id.clone(), version) == Some(version) {
                     continue;
                 }
-                let own = i.picture.as_ref().and_then(|p| Pixels::from_png(p)).or_else(|| shell::picture("", &i.program, "", 32));
+                let own = saved.and_then(|p| Pixels::from_png(p)).or_else(|| shell::picture("", &i.program, "", 32));
                 pictures.extend(own.map(|p| (pieces::tray_picture(&i.id), p)));
             }
             drawn.retain(|id, _| icons.iter().any(|i| i.id == *id));
@@ -2815,6 +2819,29 @@ pub(super) mod tests {
                 }
             }
             run.stop();
+        });
+    }
+
+    /// A narrow strip with open windows, as it was (an icon of 37 in a strip of 44) and as the
+    /// model now makes it. Run by hand; `THIN_BEFORE` and `THIN_AFTER` name the pictures.
+    #[test]
+    #[ignore]
+    fn draws_a_narrow_strip_with_open_windows() {
+        with_dock("dock-thin", |all| {
+            let s = shell::screens().into_iter().find(|s| s.1).unwrap().0;
+            let _open = [app(all, "One", (s.0 + 100, s.1 + 100, s.0 + 500, s.1 + 400)), app(all, "Two", (s.0 + 200, s.1 + 200, s.0 + 600, s.1 + 500))];
+            let mut dock = side(Show::Always, Show::Always);
+            dock.strips[0].groups.truncate(1);
+            dock.strips[0].groups[0].skin = Skin { back: Paint::Own(Fill::Plain(Colour([0x1a, 0x1b, 0x1e, 0xe0]))), radius: 20, border: 1, ..Skin::none() };
+            (dock.strips[0].thickness, dock.strips[0].icon, dock.strips[0].margin) = (44, 37, 10);
+            for (name, dock) in [("THIN_BEFORE", dock.clone()), ("THIN_AFTER", dock.clean())] {
+                let run = Run::start(all, dock);
+                soon("it stands", || shown(PAINT_CLASS).len() == 1);
+                std::thread::sleep(Duration::from_millis(1500));
+                let (w, r) = shown(PAINT_CLASS)[0];
+                keep_picture(name, r, &picture_of(w, r).unwrap());
+                run.stop();
+            }
         });
     }
 

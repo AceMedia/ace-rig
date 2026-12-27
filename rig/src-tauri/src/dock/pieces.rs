@@ -376,6 +376,30 @@ pub fn tray_picture(id: &str) -> String {
     format!("tray:{id}")
 }
 
+/// A tray icon of Ace Rig itself, among those read from Windows' tray.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ours {
+    No,
+    /// The processor or memory chart. Windows only hands out the last picture it saved, so on
+    /// the dock it would stand still, often empty. The stats piece shows the same, live.
+    Chart,
+    /// The mark that opens the menu. It gets the program's own icon, not a saved frame.
+    Mark,
+}
+
+/// The names the charts' icons begin with, as `lib.rs` gives them.
+pub const CHART_TIPS: [&str; 2] = ["Processor", "Memory"];
+
+pub fn ours(program: &str, tooltip: &str, me: &str) -> Ours {
+    if me.is_empty() || !program.eq_ignore_ascii_case(me) {
+        Ours::No
+    } else if CHART_TIPS.iter().any(|t| tooltip.starts_with(t)) {
+        Ours::Chart
+    } else {
+        Ours::Mark
+    }
+}
+
 /// The name of an app: beside its icon under the pointer, always beside it, or not at all.
 pub const LABELS: [&str; 3] = ["hover", "beside", "none"];
 
@@ -607,6 +631,16 @@ pub fn start_mark(side: u32) -> super::pixels::Pixels {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn knows_ace_rigs_own_tray_icons() {
+        let me = r"C:\Apps\Ace Rig\ace-rig.exe";
+        assert_eq!(ours(r"c:\apps\ace rig\ace-rig.exe", "Processor: 23%, WSL 1%", me), Ours::Chart);
+        assert_eq!(ours(me, "Memory: 16.2 of 32 GB", me), Ours::Chart);
+        assert_eq!(ours(me, "Ace Rig\nWSL stopped", me), Ours::Mark);
+        assert_eq!(ours(r"C:\other.exe", "Memory: 1 GB", me), Ours::No);
+        assert_eq!(ours("", "Memory", ""), Ours::No);
+    }
     use serde_json::json;
 
     fn piece(kind: &str, options: serde_json::Value) -> Piece {

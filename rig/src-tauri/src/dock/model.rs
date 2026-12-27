@@ -464,6 +464,9 @@ fn only_looks(strips: &mut [Strip]) {
     }
 }
 
+/// What is left free between an icon and each side of its strip: a dot of 4 with 1 around it.
+pub const BESIDE_ICON: u32 = 6;
+
 fn clean_strips(strips: &mut Vec<Strip>) {
     strips.truncate(MOST_STRIPS);
     let (mut strip_ids, mut group_ids) = (Vec::new(), Vec::new());
@@ -476,7 +479,8 @@ fn clean_strips(strips: &mut Vec<Strip>) {
         s.split = s.split.min(400);
         s.grow = s.grow.clamp(100, 250);
         s.reach = s.reach.clamp(10, 60);
-        s.icon = s.icon.clamp(12, s.thickness);
+        // Room on both sides for the dots of open windows, clear of the border and of the icon.
+        s.icon = s.icon.clamp(12, s.thickness.saturating_sub(BESIDE_ICON * 2).max(12));
         s.skin.clean();
         s.groups.truncate(MOST_GROUPS);
         for g in &mut s.groups {
@@ -671,6 +675,18 @@ pub fn preset(id: &str) -> Option<Vec<Strip>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_icon_leaves_room_for_the_dots_beside_it() {
+        let strip = |thickness, icon| {
+            let mut all = vec![Strip { thickness, icon, ..Strip::default() }];
+            clean_strips(&mut all);
+            all[0].icon
+        };
+        assert_eq!(strip(44, 37), 32, "the dots lay on the border and on the icon");
+        assert_eq!(strip(64, 44), 44);
+        assert_eq!(strip(20, 20), 12);
+    }
     use serde_json::json;
 
     fn dock(v: Value) -> Dock {

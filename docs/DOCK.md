@@ -18,7 +18,7 @@ Saved in `settings.json` under `dock`; `rig/src-tauri/src/dock/model.rs` is the 
 |---|---|---|
 | strips, groups in a strip, pieces in a group, pins | 12, 12, 40, 200 | the side split |
 | `thickness`, `margin`, `ends`, `split` | 20-200, 0-80, 0-400, 0-400 px | 64, 8, 8, 12 |
-| `icon`, `grow`, `reach` | 12 to the thickness, 100-250 %, 1-6 icons (saved times ten) | 44, 100, 2.5 |
+| `icon`, `grow`, `reach` | 12 to the thickness less 12 (room for the dots of open windows), 100-250 %, 1-6 icons (saved times ten) | 44, 100, 2.5 |
 | `show` | `hide`, `cover`, `always`; a group may differ from its strip | `hide` |
 | `reserve` | windows maximise beside it; only with `always` | off |
 | `radius`, `border`, `shadow`, `glow` | 0-200, 0-12, 0-60, 0-60 px | 0 |
@@ -108,6 +108,8 @@ From MET Norway, `locationforecast/2.0/compact`, data under CC BY 4.0. The piece
 - **Towns:** `data/towns.tsv.gz`, 1 MB, 64,789 towns, from GeoNames `cities5000` of 25 December 2026, CC BY 4.0, changed: fewer fields, two decimals, no parts of towns. It is unpacked for a search and let go of after; about 0.5 seconds in an unoptimised build. What is typed stays in Ace Rig. Made by the test `makes_the_town_list` in `towns.rs`, with `GEONAMES_FILE` naming the unpacked download.
 - Asked once for Oslo by hand on 25 December 2026: the answer was read as it should be. All other tests use a made-up forecast.
 - No new crates: `reqwest`, `rustls` and `flate2` were there for the updater and for pictures.
+
+**Ace Rig's own tray icons.** Windows hands out only the last picture it saved of a tray icon. So the processor and memory charts are left off the dock (the stats piece shows them live), and the mark is drawn from the program's own icon, not from one frame of its glitch.
 
 **Names, jumps, numbers and progress.** The name of an app is under the pointer, beside its icon or off. Icons jump while an app starts and three times when it wants attention, not with animations off. Numbers and progress come from window titles, "(3) Chat" and "45% complete": Windows gives the real ones to Explorer only. A percentage counts once it has moved.
 
