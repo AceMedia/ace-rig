@@ -59,22 +59,33 @@ const KINDS = {
   chart: {
     make(t) {
       const m = METRICS[dashOption(t, 'metric')];
-      return [el('div', { class: 'metric-head' }, el('span', { class: 'pixel label' }, m.title), el('span', { class: 'part', 'data-part': '' })),
+      return [el('div', { class: 'metric-head' }, el('span', { class: 'pixel label' }, dashWslOnly(t) ? 'WSL ' + m.title.toLowerCase() : m.title), el('span', { class: 'part', 'data-part': '' })),
         el('div', { class: 'big' }, el('span', { 'data-big': '' }, '--'), ' ', el('small', { 'data-unit': '' })),
         el('div', { class: 'sub', 'data-sub': '' }),
         chartBox({ 'aria-label': m.title + ' history' })];
     },
     fill(box, t) {
-      const s = snap, id = dashOption(t, 'metric'), m = METRICS[id];
+      const s = snap, id = dashOption(t, 'metric'), m = METRICS[id], wsl = dashOption(t, 'wsl');
       if (!s) return;
+      if (dashWslOnly(t)) {
+        // WSL's own share, on its own scale. Its disks are there whether it runs or not.
+        const none = !hasWsl(s), idle = !s.wsl_running && id !== 'disk', n = runningDistros(s).length;
+        box.classList.toggle('none', none || idle);
+        $('[data-big]', box).textContent = none ? 'None' : idle ? 'Off' : m.fmt(m.wsl(s));
+        $('[data-unit]', box).textContent = none || idle ? '' : id === 'cpu' ? 'of the PC' : id === 'mem' ? 'in use' : id === 'disk' ? 'on disk' : 'in and out';
+        $('[data-part]', box).textContent = '';
+        $('[data-sub]', box).textContent = none ? 'WSL is not set up here.' : idle ? 'WSL is not running.' : id === 'net' ? `${fmtRate(s.wsl_net_rx)} down, ${fmtRate(s.wsl_net_tx)} up` : n ? `${n} ${n === 1 ? 'distro' : 'distros'} running` : '';
+        if (!none && !idle) drawChart($('canvas', box), id, 'wsl');
+        return;
+      }
       const gone = !!m.seen && !m.seen(s);
       box.classList.toggle('none', gone);
       $('[data-big]', box).textContent = gone ? 'None' : m.big(s);
       $('[data-unit]', box).textContent = gone ? '' : unitOf(m, s);
-      $('[data-part]', box).textContent = gone ? '' : wslPart(m, s);
+      $('[data-part]', box).textContent = gone || wsl === 'off' ? '' : wslPart(m, s);
       // The tile is too narrow for the long form of the disk's line.
       $('[data-sub]', box).textContent = gone ? 'Windows reports no graphics card.' : (id === 'gpu' && cardSays(s)) || m.sub(s).replace(' on the Windows drive', '');
-      if (!gone) drawChart($('canvas', box), id);
+      if (!gone) drawChart($('canvas', box), id, wsl === 'off' ? 'pc' : undefined);
     },
   },
   host: {

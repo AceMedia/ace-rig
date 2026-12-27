@@ -6,7 +6,7 @@
 const DASH_METRICS = [['cpu', 'Processor'], ['mem', 'Memory'], ['gpu', 'Graphics'], ['disk', 'Disk'], ['net', 'Network']];
 const DASH_KINDS = {
   clock: { name: 'Clock', w: 3, h: 3, min: [2, 1], options: [['date', 'Date', 'bool', true], ['seconds', 'Seconds', 'bool', false], ['hours', 'Hours', [['', 'As Windows has it'], ['24', '24 hours'], ['12', '12 hours']], '']] },
-  chart: { name: 'Chart', w: 2, h: 3, min: [2, 1], options: [['metric', 'Shows', DASH_METRICS, 'cpu']] },
+  chart: { name: 'Chart', w: 2, h: 3, min: [2, 1], options: [['metric', 'Shows', DASH_METRICS, 'cpu'], ['wsl', 'WSL', [['over', 'Over the PC'], ['only', 'By itself'], ['off', 'Left out']], 'over']] },
   power: { name: 'Power mode', w: 3, h: 2, min: [3, 1], options: [] },
   mode: { name: 'Gaming mode', w: 3, h: 2, min: [3, 1], options: [] },
   brightness: { name: 'Brightness', w: 3, h: 1, min: [2, 1], options: [] },
@@ -15,7 +15,9 @@ const DASH_KINDS = {
 };
 // What a tile is set to, or the kind's own default.
 const dashOption = (t, key) => { const o = DASH_KINDS[t.kind]?.options.find((x) => x[0] === key); return t.options?.[key] ?? o?.[3]; };
-const dashTileName = (t) => (t.kind === 'host' && dashOption(t, 'host')) || (t.kind === 'chart' ? DASH_METRICS.find(([v]) => v === dashOption(t, 'metric'))?.[1] : DASH_KINDS[t.kind]?.name) || t.kind;
+// A chart of WSL by itself. Graphics has no share of WSL's to show.
+const dashWslOnly = (t) => t.kind === 'chart' && dashOption(t, 'wsl') === 'only' && dashOption(t, 'metric') !== 'gpu';
+const dashTileName = (t) => (dashWslOnly(t) ? 'WSL ' + DASH_METRICS.find(([v]) => v === dashOption(t, 'metric'))?.[1].toLowerCase() : '') || (t.kind === 'host' && dashOption(t, 'host')) || (t.kind === 'chart' ? DASH_METRICS.find(([v]) => v === dashOption(t, 'metric'))?.[1] : DASH_KINDS[t.kind]?.name) || t.kind;
 const dashOverlap = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 // Whether a tile would lie inside the page and on no other tile.
 const dashFits = (page, t) => t.x >= 0 && t.y >= 0 && t.x + t.w <= page.columns && t.y + t.h <= page.rows && !page.tiles.some((o) => o.id !== t.id && dashOverlap(o, t));
