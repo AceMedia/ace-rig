@@ -8,6 +8,7 @@ A control centre for a Windows PC, in a window and the tray: performance, graphi
 - **Window:** its own title bar and window keys, no Windows frame.
 - **Sections:** Home, Performance, Windows, Linux, Automation and Ace Rig. The Linux section, the WSL part of the tray menu and the WSL options only appear when WSL is installed; About says how to add it.
 - **Overview:** one chart each for processor, memory, graphics, disk and network, for the whole PC, with WSL's share drawn in when WSL is installed. Click a chart for detail. GPU load and memory come from Windows counters, so NVIDIA, AMD and Intel all work with no driver.
+- **Dashboard:** the clock, the five charts, and the power mode, gaming mode, brightness, mute and lock keys, over one screen that you choose. Off until you turn it on. It lies under your windows like a desktop, leaves the taskbar its room, and never takes the keyboard, so a click or a touch on it does not disturb a game. It stays on its screen: while that is unplugged the dashboard is closed. Where the graphics card tells its temperature, fan speed and power without a driver of ours (AMD's do), the Graphics tile shows them. `src-tauri/src/dash.rs` and `ui/dash.*`.
 - **This PC:** processor, graphics, memory, drives, board and Windows version, with copy-as-text. No serial numbers.
 - **Graphics:** live readings and charts for each graphics card, and the settings its driver offers, with a fan curve editor that works by mouse and keyboard. A reading the card does not give shows as not available. Risky changes undo themselves after 15 seconds unless you keep them.
 - **Power:** see and switch the Windows power plan, and keep the PC awake.
@@ -43,7 +44,7 @@ npx tauri build --no-bundle
 .\src-tauri\target\release\ace-rig.exe --show
 ```
 
-Without `--show` it starts in the tray only. `--tab distros` opens a given page (the ids are in `NAV` in `ui/app.js`); `--popup cpu --pin-popup` opens a tray popup and keeps it open, for checking it.
+Without `--show` it starts in the tray only. `--tab distros` opens a given page (the ids are in `NAV` in `ui/app.js`); `--dash spare` (or `main`, or a number in Windows' order) shows the dashboard for that run without saving it; `--popup cpu --pin-popup` opens a tray popup and keeps it open, for checking it.
 
 Tests: `cargo test --lib` in `src-tauri`.
 

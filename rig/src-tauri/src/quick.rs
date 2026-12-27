@@ -24,9 +24,10 @@ fn state(app: &AppHandle) -> Quick {
     Quick { power: power::state(), modes: modes::state(app), switches: board(app), muted: os::muted(), paused: modes::paused() }
 }
 
-/// The wallpaper may play a video or a scene from elsewhere, and has no business here.
+/// The wallpaper may play a video or a scene from elsewhere, and has no business here. The
+/// dashboard is a page of our own, with the same keys as the tray menu.
 pub(crate) fn from_our_controls(label: &str) -> Result<(), String> {
-    if ["popup", "main"].contains(&label) {
+    if ["popup", "main", crate::dash::LABEL].contains(&label) {
         Ok(())
     } else {
         Err("Not from this window.".into())
@@ -216,7 +217,7 @@ mod tests {
 
     #[test]
     fn the_wallpaper_cannot_press_our_buttons() {
-        assert!(from_our_controls("popup").is_ok() && from_our_controls("main").is_ok());
+        assert!(from_our_controls("popup").is_ok() && from_our_controls("main").is_ok() && from_our_controls("dash").is_ok());
         for other in ["wallpaper", "", "popup2"] {
             assert!(from_our_controls(other).is_err());
         }

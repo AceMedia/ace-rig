@@ -509,6 +509,24 @@ impl Desk {
     }
 }
 
+/// A part of the desktop, for whatever wants a window on one screen and no other.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Place {
+    /// The same id its first screen has in the list of screens: it outlasts a restart.
+    pub id: String,
+    pub name: String,
+    /// Left, top, right and bottom of the whole screen, in pixels.
+    pub rect: (i32, i32, i32, i32),
+    /// The same without the taskbar and whatever else has taken a strip.
+    pub work: (i32, i32, i32, i32),
+    pub main: bool,
+}
+
+/// Every part of the desktop that is there now. Asks no screen anything.
+pub fn places() -> Vec<Place> {
+    os::places()
+}
+
 // ---------- the app's side ----------
 
 static DESK: OnceLock<Arc<Desk>> = OnceLock::new();
@@ -689,6 +707,33 @@ mod os {
             }
         }
         out
+    }
+
+    pub fn places() -> Vec<Place> {
+        type Seen = (String, RECT, RECT, bool);
+        unsafe extern "system" fn each(m: HMONITOR, _: HDC, _: *mut RECT, out: LPARAM) -> i32 {
+            let mut info: MONITORINFOEXW = std::mem::zeroed();
+            info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+            if GetMonitorInfoW(m, &mut info as *mut MONITORINFOEXW as *mut MONITORINFO) != 0 {
+                // 1 is MONITORINFOF_PRIMARY.
+                (*(out as *mut Vec<Seen>)).push((text(&info.szDevice), info.monitorInfo.rcMonitor, info.monitorInfo.rcWork, info.monitorInfo.dwFlags & 1 != 0));
+            }
+            1
+        }
+        let mut all: Vec<Seen> = Vec::new();
+        unsafe { EnumDisplayMonitors(std::ptr::null_mut(), std::ptr::null(), Some(each), &mut all as *mut _ as LPARAM) };
+        let mut names = names();
+        let tuple = |r: RECT| (r.left, r.top, r.right, r.bottom);
+        all.into_iter()
+            .map(|(device, rect, work, main)| {
+                // As `list` names the first screen of this part.
+                let who = names.remove(&device).and_then(|v| v.into_iter().next());
+                let laptop = who.as_ref().is_some_and(|w| w.laptop);
+                let id = who.as_ref().map(|w| w.path.clone()).filter(|p| !p.is_empty()).unwrap_or_else(|| format!("{device}/0"));
+                let name = who.map(|w| w.name).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| if laptop { "Built-in screen" } else { "Screen" }.into());
+                Place { id, name, rect: tuple(rect), work: tuple(work), main }
+            })
+            .collect()
     }
 
     /// After a swap the handles and Windows' own names may be as before, but not the paths.
@@ -905,6 +950,9 @@ mod os {
     }
     pub fn wires() -> Box<dyn Wires> {
         Box::new(NoScreens)
+    }
+    pub fn places() -> Vec<Place> {
+        Vec::new()
     }
 }
 

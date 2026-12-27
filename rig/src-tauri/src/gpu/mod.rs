@@ -813,7 +813,6 @@ pub fn stop() {
 
 /// The latest readings by card, for the 1 s loop. Never waits for the driver: it returns
 /// what is known and asks for the next lot. Empty until there is one, or if they are old.
-#[allow(dead_code)]
 pub fn sample() -> Vec<(String, Metrics)> {
     let (ask, readings) = latest(|l| {
         // Only one request at a time, so a stuck driver does not collect a queue.
