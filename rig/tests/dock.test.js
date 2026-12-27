@@ -21,6 +21,36 @@ test('0% opacity leaves no border, shadow or glow', () => {
   assert.ok(!('box-shadow' in Look.skin(skin({ border: 0, shadow: 0 }), 1)));
 });
 
+test('the two switches take the background and the border away and bring them back', () => {
+  const s = skin({ border: 3 }), kept = {};
+  Look.setBorder(s, false, kept);
+  assert.deepEqual([s.border, Look.hasBorder(s)], [0, false]);
+  Look.setBorder(s, true, kept);
+  assert.deepEqual([s.border, s.border_colour, Look.hasBorder(s)], [3, '#ffffff33', true]);
+  Look.setBack(s, false, kept);
+  assert.ok(Look.clear(s.back));
+  assert.deepEqual(Look.skin(s, 1), {});
+  Look.setBack(s, true, kept);
+  assert.equal(s.back, '#1a1b1e8c');
+  // With nothing to bring back there is still something to see.
+  const bare = skin({ back: '#00000000', border: 0, border_colour: '#ffffff00' });
+  Look.setBack(bare, true, {});
+  Look.setBorder(bare, true, {});
+  assert.deepEqual([bare.back, bare.border, bare.border_colour], ['#1a1b1ecc', 1, '#ffffff33']);
+  // A width with a clear colour is no border, and the switch says so.
+  assert.equal(Look.hasBorder(skin({ border_colour: '#ffffff00' })), false);
+  // Asked for what is already so, nothing changes.
+  const same = skin();
+  Look.setBack(same, true, { back: '#ff0000' });
+  Look.setBorder(same, true, { border: 9 });
+  assert.deepEqual(same, skin());
+});
+
+test('squircle corners show in the preview, with a radius and without the cassette', () => {
+  assert.equal(Look.skin(skin({ squircle: true }), 1)['corner-shape'], 'squircle');
+  for (const o of [{}, { squircle: true, radius: 0 }, { squircle: true, cassette: true }]) assert.ok(!('corner-shape' in Look.skin(skin(o), 1)), JSON.stringify(o));
+});
+
 test('gradients and words become CSS', () => {
   assert.equal(Look.css({ angle: 45, stops: [{ at: 0, colour: '#ff0000' }, { at: 100, colour: '#0000ff' }] }), 'linear-gradient(45deg, #ff0000 0%, #0000ff 100%)');
   assert.equal(Look.css('accent'), 'var(--accent)');

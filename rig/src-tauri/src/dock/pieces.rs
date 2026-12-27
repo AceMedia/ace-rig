@@ -387,8 +387,10 @@ pub enum Ours {
     Mark,
 }
 
-/// The names the charts' icons begin with, as `lib.rs` gives them.
-pub const CHART_TIPS: [&str; 2] = ["Processor", "Memory"];
+/// The names the charts' icons begin with, as `lib.rs` gives them. The last is what the
+/// processor's was called at first: Windows remembers an icon by the name it first had, and
+/// that is all the dock is told of it while the taskbar is hidden.
+pub const CHART_TIPS: [&str; 3] = ["Processor", "Memory", "CPU"];
 
 pub fn ours(program: &str, tooltip: &str, me: &str) -> Ours {
     if me.is_empty() || !program.eq_ignore_ascii_case(me) {
@@ -640,6 +642,17 @@ mod tests {
         assert_eq!(ours(me, "Ace Rig\nWSL stopped", me), Ours::Mark);
         assert_eq!(ours(r"C:\other.exe", "Memory: 1 GB", me), Ours::No);
         assert_eq!(ours("", "Memory", ""), Ours::No);
+    }
+
+    #[test]
+    fn knows_the_charts_by_the_names_an_older_ace_rig_gave_them() {
+        let me = r"C:\Apps\Ace Rig\ace-rig.exe";
+        // As Windows saved it, and as it read while that version ran.
+        assert_eq!(ours(me, "CPU", me), Ours::Chart);
+        assert_eq!(ours(me, "CPU: WSL 2% of PC, PC total 14%", me), Ours::Chart);
+        assert_eq!(ours(me, "Memory: WSL 1.2 GB, PC 9.0 of 32 GB", me), Ours::Chart);
+        assert_eq!(ours(r"C:\other.exe", "CPU", me), Ours::No);
+        assert_eq!(ours(me, "Ace Rig", me), Ours::Mark);
     }
     use serde_json::json;
 

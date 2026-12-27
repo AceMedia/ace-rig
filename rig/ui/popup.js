@@ -306,6 +306,7 @@ screensDraw.on = quickDraw;
 (async function init() {
   settings = await invoke('get_settings');
   applyTheme(settings.theme);
+  applyCorners(settings.corners);
   mode = await invoke('popup_mode');
   // --popup switches opens the menu on that section.
   if (TAB_NAMES[mode]) { menuTab = TAB_NAMES[mode]; mode = 'menu'; }
@@ -319,7 +320,7 @@ screensDraw.on = quickDraw;
   let ticks = 0;
   listen('snapshot', (e) => { snap = e.payload; pushSnap(snap); build(); matchTaskbar(); if (mode === 'menu' && ++ticks % 4 === 0 && (menuTab === 'quick' || menuTab === 'wsl')) loadQuick(true); });
   listen('modes', () => loadQuick(true));
-  listen('settings', async (e) => { settings = e.payload; await matchTaskbar(); built = ''; build(); });
+  listen('settings', async (e) => { settings = e.payload; applyCorners(settings.corners); await matchTaskbar(); built = ''; build(); });
   listen('popup-mode', async (e) => { if (TAB_NAMES[e.payload]) menuTab = TAB_NAMES[e.payload]; fromMenu = false; mode = METRICS[e.payload] || e.payload === 'game' || e.payload === 'taskbar' ? e.payload : 'menu'; if (mode === 'taskbar') { bar = null; await matchTaskbar(); await loadBar(); focusBar(); return; } if (mode === 'game') note = await invoke('get_game_note'); await matchTaskbar(); built = ''; build(); if (mode === 'game') return; if (mode === 'menu') openTab(); ($('.pop-tabs [aria-selected=true]', pop) || $('.menu button, .btn', pop))?.focus(); });
   listen('taskbar', (e) => { if (barSend.waiting()) return; bar = e.payload; if (mode === 'taskbar') build(); });
   // Test hook: the core only sends this in a dry run started with ACE_RIG_TEST_CHOICE.

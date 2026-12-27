@@ -425,7 +425,7 @@ const pages = {
     };
     const tiles = (prop, label, help, opts, extra) => {
       const row = el('div', { class: 'tiles', role: 'radiogroup', 'aria-label': label }, opts.map(([v, t, preview]) =>
-        el('button', { type: 'button', class: 'tile', role: 'radio', 'aria-checked': String(String(s[prop]) === v), onclick: () => { s[prop] = v; save(); if (prop === 'theme') applyTheme(s.theme); if (prop === 'backdrop') Backdrop.set(v); pages.options(); } }, preview, el('span', {}, t))), extra);
+        el('button', { type: 'button', class: 'tile', role: 'radio', 'aria-checked': String(String(s[prop]) === v), onclick: () => { s[prop] = v; save(); if (prop === 'theme') applyTheme(s.theme); if (prop === 'corners') applyCorners(v); if (prop === 'backdrop') Backdrop.set(v); pages.options(); } }, preview, el('span', {}, t))), extra);
       return el('div', { class: 'field stack' }, el('div', {}, el('div', { class: 'name' }, label), el('div', { class: 'help' }, help)), row);
     };
     const share = hasWsl(snap) ? ', with WSL\'s share picked out' : '';
@@ -438,6 +438,7 @@ const pages = {
       el('h2', { class: 'group' }, 'Appearance'),
       el('div', { class: 'card' },
         tiles('theme', 'Theme', 'Follow Windows, or always dark or light.', [['system', 'Follow Windows', el('span', { class: 'swatch theme-system' })], ['dark', 'Dark', el('span', { class: 'swatch theme-dark' })], ['light', 'Light', el('span', { class: 'swatch theme-light' })]]),
+        tiles('corners', 'Corners', 'Round, or squircles: corners that ease into the sides, as on Apple devices. The cassette keys keep their own.', [['round', 'Round', el('span', { class: 'swatch corner-prev' })], ['squircle', 'Squircle', el('span', { class: 'swatch corner-prev squircle' })]]),
         tiles('backdrop', 'Background', 'A moving scene behind the pages, in the theme\'s colours. Starfield, Code rain and Load pulse speed up as the PC works harder. Still if Windows is set to reduce motion.', [['none', 'None', el('span', { class: 'swatch backdrop-prev' })], ...Backdrop.names().map(([v, t]) => [v, t, Backdrop.preview(v)])])),
       el('h2', { class: 'group' }, 'Tray'),
       el('div', { class: 'card' },
@@ -802,13 +803,14 @@ async function go(name) {
   buildNav();
   settings = await invoke('get_settings');
   applyTheme(settings.theme);
+  applyCorners(settings.corners);
   Backdrop.set(settings.backdrop);
   matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => applyTheme(settings.theme));
   snap = await invoke('get_snapshot');
   if (snap.cores) pushSnap(snap);
   await go('overview');
   listen('snapshot', (e) => { snap = e.payload; Backdrop.setLoad(snap.host_cpu / 100); pushSnap(snap); render(); });
-  listen('settings', (e) => { const was = settings?.backdrop; settings = e.payload; applyTheme(settings.theme); if (was !== settings.backdrop) Backdrop.set(settings.backdrop); });
+  listen('settings', (e) => { const was = settings?.backdrop; settings = e.payload; applyTheme(settings.theme); applyCorners(settings.corners); if (was !== settings.backdrop) Backdrop.set(settings.backdrop); });
   listen('goto', (e) => go(e.payload));
   listen('taskbar', (e) => drawTaskbar(e.payload));
 listen('dock', (e) => dockPage.heard(e.payload));

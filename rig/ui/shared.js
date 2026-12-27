@@ -40,6 +40,10 @@ function applyTheme(theme) {
   window.AceControls?.app?.setTheme(mode);
   followAccent();
 }
+// Round corners, or squircles: app.css has the one rule that reads this.
+function applyCorners(corners) {
+  if (corners === 'squircle') document.documentElement.dataset.corners = corners; else delete document.documentElement.dataset.corners;
+}
 // The accent chosen for Ace Rig, on top of the theme. The core knows it as a colour, whatever
 // it follows. The tray menu does the same with what panel.rs says, so it is left alone here.
 function paintAccent(colour) {
