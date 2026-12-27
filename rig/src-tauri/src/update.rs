@@ -77,10 +77,12 @@ pub async fn update_install(app: AppHandle) -> Result<(), String> {
     let Some(update) = find(&app).await? else {
         return Err("There is no newer version to install.".into());
     };
-    update
-        .download_and_install(|_, _| {}, || {})
-        .await
-        .map_err(|e| format!("The update was not installed: {e}"))
+    let result = update.download_and_install(|_, _| {}, || {}).await;
+    if result.is_err() && crate::bar::stopped() {
+        // The installer did not start, but Ace Rig has already taken itself apart for it.
+        app.restart();
+    }
+    result.map_err(|e| format!("The update was not installed: {e}"))
 }
 
 #[cfg(test)]

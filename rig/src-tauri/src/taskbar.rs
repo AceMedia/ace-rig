@@ -254,8 +254,9 @@ struct Traits {
     hung: bool,
 }
 
-fn may_refit(t: Traits) -> bool {
-    t.visible && t.maximised && t.framed && !t.minimised && !t.cloaked && !t.hung
+/// `all` takes in windows on other virtual desktops, for when there is no second chance.
+fn may_refit(t: Traits, all: bool) -> bool {
+    t.visible && t.maximised && t.framed && !t.minimised && (all || !t.cloaked) && !t.hung
 }
 
 /// Full screen, as opposed to maximised, which covers the monitor too once the taskbar hides.
@@ -423,6 +424,53 @@ pub fn recover() {
     }
 }
 
+const GUARD_ARG: &str = "--taskbar-guard";
+
+/// Starts a second, windowless Ace Rig that waits for this one to end, however it ends, and
+/// then brings the taskbar back. Without it a crash, or Windows closing a hung Ace Rig,
+/// leaves the taskbar hidden until Ace Rig is started again.
+pub fn start_guard() -> std::io::Result<()> {
+    static STARTED: Mutex<Option<std::process::Child>> = Mutex::new(None);
+    let mut started = STARTED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(child) = started.as_mut() {
+        if matches!(child.try_wait(), Ok(None)) {
+            return Ok(());
+        }
+    }
+    let child = std::process::Command::new(guard_program()?).arg(GUARD_ARG).arg(std::process::id().to_string()).spawn()?;
+    *started = Some(child);
+    Ok(())
+}
+
+/// The guard runs from a copy under its own name. Whatever ends every `ace-rig.exe`, such as
+/// an installer closing a hung one, then leaves it alone.
+fn guard_program() -> std::io::Result<std::path::PathBuf> {
+    let own = std::env::current_exe()?;
+    let Some(base) = std::env::var_os("LOCALAPPDATA") else { return Ok(own) };
+    let folder = std::path::PathBuf::from(base).join("AceRig");
+    let copy = folder.join("taskbar-guard.exe");
+    let _ = std::fs::create_dir_all(&folder);
+    // Fails while an earlier guard is still finishing. Without a fresh copy, use our own file.
+    Ok(if std::fs::copy(&own, &copy).is_ok() { copy } else { own })
+}
+
+/// Runs as that guard when started as one. True means the work is done and the caller must
+/// not start the app.
+pub fn ran_as_guard() -> bool {
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() != Some(GUARD_ARG) {
+        return false;
+    }
+    if let Some(pid) = args.next().and_then(|a| a.parse::<u32>().ok()) {
+        os::wait_for_exit(pid);
+        // Leaves it alone if Ace Rig has already been started again and is hiding it.
+        recover();
+        // Time for the requests this posted, and the thread that tells Explorer.
+        std::thread::sleep(Duration::from_millis(1500));
+    }
+    true
+}
+
 /// Every taskbar, one per monitor that has one.
 pub fn bars() -> Vec<BarInfo> {
     os::bars()
@@ -447,9 +495,10 @@ mod os {
     use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
     use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
     use windows_sys::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
-    use windows_sys::Win32::System::Threading::{CreateMutexW, OpenMutexW};
+    use windows_sys::Win32::System::Threading::{CreateMutexW, OpenMutexW, OpenProcess, WaitForSingleObject, INFINITE};
     use windows_sys::Win32::UI::HiDpi::{SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_LWIN, VK_RWIN};
+    use windows_sys::Win32::UI::Shell::{SHAppBarMessage, ABM_GETSTATE, ABS_AUTOHIDE, APPBARDATA};
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
     const TASKBAR_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
@@ -520,6 +569,18 @@ mod os {
         fn saved_edge(&self) -> Option<Edge> {
             let key = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).open_subkey(TASKBAR_KEY).ok()?;
             edge_from_number(key.get_value("TaskbarLocation").ok()?)
+        }
+        /// Windows' own auto-hide. Explorer has to answer, so a thread asks and we wait only a
+        /// moment. Its saved setting (StuckRects3) is no substitute: it was seen saying "on"
+        /// while the taskbar's auto-hide was off.
+        fn auto_hide(&self) -> bool {
+            let (send, answer) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut data: APPBARDATA = unsafe { std::mem::zeroed() };
+                data.cbSize = std::mem::size_of::<APPBARDATA>() as u32;
+                let _ = send.send((unsafe { SHAppBarMessage(ABM_GETSTATE, &mut data) }) as u32 & ABS_AUTOHIDE != 0);
+            });
+            answer.recv_timeout(Duration::from_millis(300)).unwrap_or(false)
         }
         /// Asks Explorer to lay its taskbar out again.
         fn nudge(&self) {
@@ -660,7 +721,7 @@ mod os {
 
     /// Fits maximised windows to the given work areas, one per monitor with its taskbar's edge.
     /// The monitor's work area has to be right first: Windows cuts windows down to it.
-    pub fn refit_windows(desk: &dyn Desk, areas: &[(Rect, Edge, Rect)], asked: &mut Asked, now: u64) {
+    pub fn refit_windows(desk: &dyn Desk, areas: &[(Rect, Edge, Rect)], asked: &mut Asked, now: u64, all: bool) {
         const TRIES: u32 = 3;
         const FORGET_MS: u64 = 30_000;
         /// Time to act on a request before it is repeated.
@@ -672,7 +733,7 @@ mod os {
         let monitors = desk.monitors();
         for w in top_windows() {
             // Cheapest question first: few windows are maximised.
-            if unsafe { IsZoomed(w) } == 0 || !may_refit(traits_of(w)) {
+            if unsafe { IsZoomed(w) } == 0 || !may_refit(traits_of(w), all) {
                 continue;
             }
             let Some(r) = rect_of(w) else { continue };
@@ -946,7 +1007,7 @@ mod os {
                 }
             }
             if claimed || now >= self.fit_at {
-                refit_windows(desk, &areas, &mut self.asked, now);
+                refit_windows(desk, &areas, &mut self.asked, now, false);
                 // Soon again after a change, for any window that missed it.
                 self.fit_at = now + if claimed { FIT_MS / 3 } else { FIT_MS };
             }
@@ -1002,6 +1063,7 @@ mod os {
     pub fn restore(desk: &dyn Desk) {
         let _px = RealPixels::new();
         let mut areas = Vec::new();
+        let auto_hide = desk.auto_hide();
         let (mut changed, mut lost) = (false, false);
         for mut bar in find_bars(desk) {
             let mut midway = sliding();
@@ -1012,18 +1074,22 @@ mod os {
                 move_to(bar.window, bar.home, null_mut(), SWP_NOZORDER);
             }
             drop(midway);
+            if bar.place == Place::Tucked && !auto_hide {
+                // Only Windows' own auto-hide leaves a sliver on purpose.
+                bar.place = Place::Lost;
+            }
             bring_home(&bar);
             lost |= bar.place == Place::Lost;
             // Even if it looks visible: a request to hide it may still be on its way.
             unsafe { ShowWindowAsync(bar.window, SW_SHOWNA) };
-            let area = if bar.place == Place::Tucked { bar.monitor.work } else { give_back(bar.monitor.work, bar.home, bar.edge) };
+            let area = if auto_hide { bar.monitor.work } else { give_back(bar.monitor.work, bar.home, bar.edge) };
             if area != bar.monitor.work {
                 desk.set_work(area);
                 changed = true;
             }
             areas.push((bar.monitor.rect, bar.edge, area));
         }
-        refit_windows(desk, &areas, &mut Asked::new(), 0);
+        refit_windows(desk, &areas, &mut Asked::new(), 0, true);
         if changed {
             desk.announce();
         }
@@ -1061,6 +1127,17 @@ mod os {
         } else if !on && *held != 0 {
             unsafe { CloseHandle(*held as _) };
             *held = 0;
+        }
+    }
+
+    /// Returns once the process has ended, or at once if it is already gone.
+    pub fn wait_for_exit(pid: u32) {
+        unsafe {
+            let process = OpenProcess(SYNCHRONIZE, 0, pid);
+            if !process.is_null() {
+                WaitForSingleObject(process, INFINITE);
+                CloseHandle(process);
+            }
         }
     }
 
@@ -1244,6 +1321,9 @@ mod os {
             }
             fn saved_edge(&self) -> Option<Edge> {
                 None
+            }
+            fn auto_hide(&self) -> bool {
+                false
             }
             fn nudge(&self) {
                 self.nudged.set(self.nudged.get() + 1);
@@ -1700,6 +1780,7 @@ mod os {
     }
     pub fn nudge() {}
     pub fn mark(_on: bool) {}
+    pub fn wait_for_exit(_pid: u32) {}
     pub fn marked() -> bool {
         false
     }
@@ -1807,7 +1888,8 @@ mod tests {
     #[test]
     fn leaves_other_windows_alone() {
         let max = Traits { visible: true, maximised: true, minimised: false, framed: true, cloaked: false, hung: false };
-        assert!(may_refit(max));
+        assert!(may_refit(max, false));
+        assert!(may_refit(Traits { cloaked: true, ..max }, true), "the last pass takes in other desktops");
         for no in [
             Traits { visible: false, ..max },
             Traits { maximised: false, ..max },
@@ -1816,7 +1898,7 @@ mod tests {
             Traits { cloaked: true, ..max },
             Traits { hung: true, ..max },
         ] {
-            assert!(!may_refit(no), "{no:?}");
+            assert!(!may_refit(no, false), "{no:?}");
         }
     }
 

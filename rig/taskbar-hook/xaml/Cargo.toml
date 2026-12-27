@@ -1,0 +1,16 @@
+# The few types of Windows.UI.Xaml that are used here, generated from Windows' metadata.
+[package]
+name = "taskbar-xaml"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+windows-core.workspace = true
+windows-collections.workspace = true
+windows-numerics.workspace = true

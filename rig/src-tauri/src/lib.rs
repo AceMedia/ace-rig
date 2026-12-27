@@ -537,7 +537,7 @@ fn taskbar_accent(abgr: u32) -> String {
 
 // ---------- quick switches ----------
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_switches() -> switches::Board {
     switches::board()
 }
@@ -557,7 +557,7 @@ async fn set_switch(app: AppHandle, id: String, on: bool) -> Result<switches::Bo
     .map_err(|e| e.to_string())?
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn open_settings(id: String) -> Result<(), String> {
     switches::open(&id)
 }
@@ -743,6 +743,8 @@ fn game_popup_open(app: &AppHandle) -> bool {
 /// The game popup sits in the middle of the main screen and stays until it is answered.
 fn show_game_popup(app: &AppHandle, note: GameNote) {
     let Some(st) = app.try_state::<AppState>() else { return };
+    // The menu may be open from a hover, which would close it over the question.
+    pin_popup();
     st.game.lock().unwrap().note = Some(note);
     *st.popup_mode.lock().unwrap() = "game".into();
     let Some(w) = app.get_webview_window("popup") else { return };
@@ -972,21 +974,21 @@ fn known_distro(name: &str) -> Result<(), String> {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn distro_terminate(app: AppHandle, name: String) -> Result<(), String> {
     known_distro(&name)?;
     mark_busy(&app, 4);
     wsl::run(&["--terminate", &name]).map(|_| ())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn distro_start(app: AppHandle, name: String) -> Result<(), String> {
     known_distro(&name)?;
     mark_busy(&app, 6);
     wsl::spawn(&["-d", &name, "-e", "true"])
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn distro_set_default(name: String) -> Result<(), String> {
     known_distro(&name)?;
     wsl::run(&["--set-default", &name]).map(|_| ())
@@ -1096,7 +1098,7 @@ fn with_wsl_stopped(op: impl Fn() -> Result<String, String>) -> Result<String, S
 }
 
 /// Saves a distro to a .tar archive (works while it runs) or a .vhdx copy of its disk.
-#[tauri::command]
+#[tauri::command(async)]
 fn distro_export(app: AppHandle, name: String, file: String) -> Result<(), String> {
     known_distro(&name)?;
     checked_path(&file, "The backup file")?;
@@ -1120,7 +1122,7 @@ fn distro_export(app: AppHandle, name: String, file: String) -> Result<(), Strin
 }
 
 /// Registers a new distro from a backup file, with its disk in `folder`.
-#[tauri::command]
+#[tauri::command(async)]
 fn distro_import(app: AppHandle, name: String, folder: String, file: String) -> Result<(), String> {
     new_distro_name(&name)?;
     checked_path(&folder, "The folder")?;
@@ -1138,7 +1140,7 @@ fn distro_import(app: AppHandle, name: String, folder: String, file: String) -> 
 }
 
 /// Copies a distro under a new name: an export to a temporary archive, then an import.
-#[tauri::command]
+#[tauri::command(async)]
 fn distro_clone(app: AppHandle, name: String, new_name: String, folder: String) -> Result<(), String> {
     known_distro(&name)?;
     new_distro_name(&new_name)?;
@@ -1156,7 +1158,7 @@ fn distro_clone(app: AppHandle, name: String, new_name: String, folder: String) 
 }
 
 /// Moves a distro's disk to another folder. All of WSL is shut down for it.
-#[tauri::command]
+#[tauri::command(async)]
 fn distro_move(app: AppHandle, name: String, folder: String) -> Result<(), String> {
     known_distro(&name)?;
     checked_path(&folder, "The folder")?;
@@ -1167,7 +1169,7 @@ fn distro_move(app: AppHandle, name: String, folder: String) -> Result<(), Strin
 }
 
 /// Sets the largest size a distro's disk may grow to. All of WSL is shut down for it.
-#[tauri::command]
+#[tauri::command(async)]
 fn distro_resize(app: AppHandle, name: String, size_gb: u32) -> Result<(), String> {
     known_distro(&name)?;
     if !(1..=16384).contains(&size_gb) {
@@ -1179,7 +1181,7 @@ fn distro_resize(app: AppHandle, name: String, size_gb: u32) -> Result<(), Strin
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn distro_shell(name: String) -> Result<(), String> {
     known_distro(&name)?;
     wsl::open_shell(&name)
@@ -1274,6 +1276,27 @@ fn build_tray(app: &AppHandle, id: &'static str, tip: &str, rgba: Vec<u8>) -> ta
 
 // ---------- sampler ----------
 
+/// Notes in the log when the thread that runs the windows stops answering, and for how long.
+/// Windows closes an app in that state, and its own report does not say when it began.
+fn watch_main_thread(app: AppHandle) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_secs(5));
+        let (send, answer) = std::sync::mpsc::channel();
+        let asked = Instant::now();
+        if app.run_on_main_thread(move || {
+            let _ = send.send(());
+        }).is_err() {
+            return;
+        }
+        if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = answer.recv_timeout(Duration::from_secs(4)) {
+            game::log(&data_dir(), "windows: not answering for 4 s");
+            if answer.recv().is_ok() {
+                game::log(&data_dir(), &format!("windows: answering again after {} s", asked.elapsed().as_secs()));
+            }
+        }
+    });
+}
+
 fn sampler(app: AppHandle) {
     let mut glyph_key = (String::new(), String::from("?"));
     let mut glyph_base = Vec::new();
@@ -1289,6 +1312,7 @@ fn sampler(app: AppHandle) {
     let mut last_disks = Instant::now();
     let mut was_running: Option<bool> = None;
     let mut state_changed_at = Instant::now() - Duration::from_secs(60);
+    let mut last_tip = String::new();
     let mut frame: u32 = 0;
     let mut last_glyph: (bool, bool, u32) = (false, false, u32::MAX);
     let mut active = false;
@@ -1428,19 +1452,23 @@ fn sampler(app: AppHandle) {
             let _ = app.emit("snapshot", &snap);
 
             let gb = |b: u64| b as f64 / 1_073_741_824.0;
-            if let Some(t) = app.tray_by_id("cpu") {
+            // Each tray change waits for Explorer, so hidden icons and unchanged tips are skipped.
+            if let Some(t) = app.tray_by_id("cpu").filter(|_| settings.show_cpu_icon) {
                 let v: Vec<_> = cpu_hist.iter().copied().collect();
                 let _ = t.set_icon(Some(icon(icons::chart(&v, ACCENT))));
                 let _ = t.set_tooltip(Some(format!("CPU: WSL {:.0}% of PC, PC total {:.0}%", wsl_cpu * 100.0, host_cpu * 100.0)));
             }
-            if let Some(t) = app.tray_by_id("mem") {
+            if let Some(t) = app.tray_by_id("mem").filter(|_| settings.show_mem_icon) {
                 let v: Vec<_> = mem_hist.iter().copied().collect();
                 let _ = t.set_icon(Some(icon(icons::chart(&v, ACCENT))));
                 let _ = t.set_tooltip(Some(format!("Memory: WSL {:.1} GB, PC {:.1} of {:.0} GB", gb(wsl_mem), gb(sys.used_memory()), gb(total))));
             }
             if let Some(t) = app.tray_by_id("rig") {
-                let tip = if running { format!("Ace Rig: WSL running, {:.1} GB", gb(wsl_mem)) } else { "Ace Rig: WSL stopped".to_string() };
-                let _ = t.set_tooltip(Some(tip));
+                let tip: String = if running { format!("Ace Rig: WSL running, {:.1} GB", gb(wsl_mem)) } else { "Ace Rig: WSL stopped".to_string() };
+                if tip != last_tip {
+                    let _ = t.set_tooltip(Some(&tip));
+                    last_tip = tip;
+                }
             }
         }
 
@@ -1469,6 +1497,9 @@ fn sampler(app: AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if taskbar::ran_as_guard() {
+        return;
+    }
     let settings = load_settings();
     let (show_cpu, show_mem) = (settings.show_cpu_icon, settings.show_mem_icon);
     tauri::Builder::default()
@@ -1603,6 +1634,7 @@ pub fn run() {
                     let _ = h.emit("backdrop", scene);
                 });
             }
+            watch_main_thread(handle.clone());
             std::thread::spawn(move || sampler(handle));
             if std::env::args().any(|a| a == "--show") {
                 if let Some(w) = app.get_webview_window("main") {

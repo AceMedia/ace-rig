@@ -323,15 +323,28 @@ fn popup_open(app: &AppHandle) -> bool {
     app.get_webview_window("popup").and_then(|w| w.is_visible().ok()).unwrap_or(false)
 }
 
-fn apply_hide(app: &AppHandle, bar: &Bar) {
+/// Hides or shows the taskbar as the saved choice says. One at a time, and never on the way
+/// out: the choice is read inside the lock, so the last one made wins.
+fn apply_hide(app: &AppHandle) {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    if QUITTING.load(Ordering::SeqCst) {
+        return;
+    }
+    let bar = saved(app);
     taskbar::set_hide_options(bar.hide_options());
     if bar.hide == taskbar::hidden() {
         return;
     }
+    if bar.hide {
+        if let Err(e) = taskbar::start_guard() {
+            log(&format!("the taskbar guard did not start: {e}"));
+        }
+    }
     // The taskbar stays on screen while the tray menu is open.
     let app = app.clone();
     taskbar::set_hidden(bar.hide, move || popup_open(&app));
-    if !bar.hide {
+    if !bar.hide || QUITTING.load(Ordering::SeqCst) {
         taskbar::restore();
     }
 }
@@ -390,6 +403,10 @@ fn moved(seen: &mut Option<Edge>, now: Option<Edge>) -> bool {
 /// Called now and then. When the taskbar was moved, perhaps in Windows Settings, the size saved
 /// for its new edge applies.
 pub fn check_edge(app: &AppHandle) {
+    if taskbar::hidden() && !QUITTING.load(Ordering::SeqCst) {
+        // Does nothing while the guard is alive.
+        let _ = taskbar::start_guard();
+    }
     if !moved(&mut SEEN.lock().unwrap(), edge_now()) {
         return;
     }
@@ -422,7 +439,7 @@ fn change(app: &AppHandle, c: Change) -> Result<BarState, String> {
         }
         Ok(())
     })?;
-    apply_hide(app, &bar);
+    apply_hide(app);
     let mut result = Ok(());
     if let Some(to) = c.edge.filter(|e| Some(*e) != edge_was) {
         result = taskbar::set_edge(to);
@@ -472,7 +489,7 @@ fn reset(app: &AppHandle) -> Result<BarState, String> {
         Ok(())
     })?;
     let mut result = apply_hook(app, false, None);
-    apply_hide(app, &Bar::default());
+    apply_hide(app);
     if let Some(edge) = before {
         let moved = taskbar::set_edge(edge);
         if moved.is_ok() {
@@ -513,7 +530,7 @@ pub async fn taskbar_reset(app: AppHandle) -> Result<BarState, String> {
     off_thread(move || reset(&app)).await
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn open_task_manager() -> Result<(), String> {
     crate::switches::task_manager()
 }
@@ -534,7 +551,7 @@ pub fn start(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
         let bar = saved(&app);
-        apply_hide(&app, &bar);
+        apply_hide(&app);
         if bar.hook {
             let _ = apply_hook(&app, false, None);
         }
@@ -579,9 +596,17 @@ fn on_event(app: &AppHandle, event: HookEvent) {
     announce(app);
 }
 
+/// True once `stop` has run.
+pub fn stopped() -> bool {
+    QUITTING.load(Ordering::SeqCst)
+}
+
 /// On the way out: the library leaves Explorer first, then a hidden taskbar comes back.
 pub fn stop() {
     if QUITTING.swap(true, Ordering::SeqCst) {
+        if taskbar::hidden() {
+            taskbar::restore();
+        }
         return;
     }
     // Wait for a change in progress, but not for ever.
