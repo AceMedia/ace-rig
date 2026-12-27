@@ -237,6 +237,11 @@ body.glitching .wordmark .g-m { animation: gl-m .9s steps(1) infinite; }
 .theme-dark { background: #1a1b1e; } .theme-dark::before { background: #0f1012; }
 .theme-light { background: #f1f1f3; } .theme-light::before { background: #cfcfd6; } .theme-light::after { background: #d81fb0; }
 .theme-system { background: linear-gradient(115deg, #1a1b1e 50%, #f1f1f3 50%); } .theme-system::before { background: linear-gradient(115deg, #0f1012 50%, #cfcfd6 50%); }
+.corner-prev { background: var(--accent); border: 0; border-radius: 16px; } .corner-prev::before, .corner-prev::after { content: none; }
+/* Every round corner in Ace Rig's own pages becomes a squircle. The cassette keys are pictures. */
+:root[data-corners="squircle"] *, :root[data-corners="squircle"] *::before, :root[data-corners="squircle"] *::after { corner-shape: squircle; }
+/* The two choices show what they are, whichever is chosen. */
+:root .tile .corner-prev { corner-shape: round; } :root .tile .corner-prev.squircle { corner-shape: squircle; }
 .tray-preview { display: inline-flex; align-items: center; gap: 12px; padding: 8px 16px; background: #0d0e10; border: 1px solid var(--k-outline); color: #e8e8ea; font-size: 12px; }
 .tray-preview .mark-prev { width: 24px; height: 24px; }
 .tray-preview.live .mark-prev { animation: mark-gl 7s steps(1) infinite; }

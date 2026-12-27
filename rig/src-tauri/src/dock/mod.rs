@@ -19,6 +19,7 @@ pub mod room;
 pub mod scene;
 pub mod show;
 pub mod signs;
+pub mod squircle;
 pub mod towns;
 pub mod visit;
 pub mod weather;
