@@ -130,7 +130,7 @@ async function restart() {
 // Sections and their pages, in the order they are shown. `wsl` marks a section that is only
 // there when WSL is installed.
 const NAV = [
-  { title: 'Home', items: [['overview', 'Overview'], ['specs', 'This PC'], ['dash', 'Dashboard']] },
+  { title: 'Home', items: [['overview', 'Overview'], ['specs', 'This PC'], ['dash', 'Dashboard'], ['remote', 'Computers']] },
   { title: 'Performance', items: [['graphics', 'Graphics'], ['power', 'Power'], ['gaming', 'Gaming']] },
   { title: 'Windows', items: [['taskbar', 'Taskbar'], ['dock', 'Dock'], ['tools', 'Window tools'], ['switches', 'Quick switches'], ['desktop', 'Explorer and desktop'], ['startup', 'Startup apps']] },
   { title: 'Style', items: [['looks', 'Looks'], ['windows', 'Windows'], ['colours', 'Colours']] },
@@ -163,6 +163,7 @@ const pages = {
 
   // The dashboard on a spare screen, and what is on it (dashedit.js).
   dash: dashPage,
+  remote: remotePage,
 
   overview() {
     const pending = el('div', { class: 'banner hidden', id: 'ov-pending' },
