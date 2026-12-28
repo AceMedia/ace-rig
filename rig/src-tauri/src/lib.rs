@@ -206,6 +206,7 @@ pub struct Snapshot {
     gpu_temp_c: Option<f64>,
     gpu_fan_rpm: Option<f64>,
     gpu_power_w: Option<f64>,
+    gpu_fps: Option<f64>,
     limit_mem_gb: Option<f64>,
     limit_cpus: Option<u32>,
     config_pending: bool,
@@ -1600,7 +1601,10 @@ fn sampler(app: AppHandle) {
             let rules = effective_rules(&settings);
             let names: Vec<String> = rules.iter().map(|r| r.process.clone()).collect();
             let rule_now = game::find(sys.processes().values().filter_map(|p| p.name().to_str()), &names).and_then(|g| rules.iter().find(|r| r.process == g).cloned());
-            game::set_running(rule_now.as_ref().map(|r| r.process.clone()));
+            if game::set_running(rule_now.as_ref().map(|r| r.process.clone())) {
+                // The dashboard asks about a mode and shows the game's own view.
+                let _ = app.emit("game", game::running());
+            }
             game_watch(&app, &st, rule_now, &game_cfg, running, wsl_mem, settings.game_watch);
             // The VM is a protected process: its CPU time comes from performance counters.
             if running {
@@ -1696,6 +1700,7 @@ fn sampler(app: AppHandle) {
                 gpu_temp_c: card.as_ref().and_then(|m| m.temp_c),
                 gpu_fan_rpm: card.as_ref().and_then(|m| m.fan_rpm),
                 gpu_power_w: card.as_ref().and_then(|m| m.power_w),
+                gpu_fps: card.as_ref().and_then(|m| m.fps),
                 limit_mem_gb,
                 limit_cpus,
                 config_pending: pending,
@@ -1813,6 +1818,8 @@ pub fn run() {
             quick::quick_power_mode,
             quick::quick_power_plan,
             quick::quick_mode,
+            quick::game_now,
+            quick::game_mode,
             quick::quick_mode_edit,
             quick::quick_pause,
             quick::quick_mute,

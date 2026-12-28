@@ -51,7 +51,9 @@ pub(super) mod slot {
     pub const DISPLAY_GPU: usize = 12;
     pub const DISPLAY_UNIQUE: usize = 13;
     pub const PERF_CURRENT: usize = 18;
+    pub const PERF_FPS: usize = 20;
     pub const PERF_SUPPORT: usize = 21;
+    pub const FPS_VALUE: usize = 4;
     pub const TUNE_FACTORY: usize = 4;
     pub const TUNE_RESET: usize = 5;
     pub const TUNE_HAS_AUTO: usize = 6;
@@ -411,6 +413,11 @@ impl Radeon {
         out.fan_rpm = whole(10, 11);
         out.vram_used_mb = whole(11, 12);
         out.voltage_mv = some(whole(12, 13));
+        // The driver counts frames only for a game in exclusive full screen, and the call is not
+        // a quick one, so it is made only while a listed game runs. Anything else is no reading.
+        if crate::game::running().is_some() {
+            out.fps = self.perf.child(slot::PERF_FPS).ok().and_then(|f| f.int(slot::FPS_VALUE).ok()).filter(|v| *v > 0).map(f64::from);
+        }
         // Added in a later version of the interfaces.
         if let (Ok(s1), Ok(m1)) = (s.query("IADLXGPUMetricsSupport1"), m.query("IADLXGPUMetrics1")) {
             if s1.flag(25).unwrap_or(false) {

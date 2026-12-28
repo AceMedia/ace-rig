@@ -70,8 +70,12 @@ pub fn find<'a>(running: impl Iterator<Item = &'a str>, list: &[String]) -> Opti
 /// The listed game that runs, as of the last look at the processes.
 static RUNNING: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
-pub fn set_running(game: Option<String>) {
-    *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) = game;
+/// Whether that is a change from the last look.
+pub fn set_running(game: Option<String>) -> bool {
+    let mut now = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+    let changed = *now != game;
+    *now = game;
+    changed
 }
 
 pub fn running() -> Option<String> {
@@ -96,6 +100,16 @@ mod tests {
         assert_eq!(cfg, GameConfig { prompt: false, processes: vec!["vodka".into(), "larp".into()], low_gb: 6 });
         assert_eq!(parse_config("not json"), GameConfig::default());
         assert_eq!(parse_config("{}").low_gb, 8);
+    }
+
+    #[test]
+    fn says_when_the_running_game_changes() {
+        set_running(None);
+        assert!(set_running(Some("vodka".into())));
+        assert!(!set_running(Some("vodka".into())));
+        assert_eq!(running(), Some("vodka".into()));
+        assert!(set_running(None));
+        assert!(!set_running(None));
     }
 
     #[test]
