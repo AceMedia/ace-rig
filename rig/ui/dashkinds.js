@@ -11,6 +11,7 @@ const DASH_KINDS = {
   mode: { name: 'Gaming mode', w: 3, h: 2, min: [3, 1], options: [] },
   brightness: { name: 'Brightness', w: 3, h: 1, min: [2, 1], options: [] },
   host: { name: 'Computer', w: 3, h: 3, min: [2, 2], options: [['host', 'Computer', 'hosts', '']] },
+  media: { name: 'Now playing', w: 3, h: 2, min: [2, 1], options: [['show', 'Shows', [['all', 'Every player'], ['one', 'The one in front']], 'all']] },
   keys: { name: 'Mute and lock', w: 3, h: 1, min: [2, 1], options: [['mute', 'Mute', 'bool', true], ['lock', 'Lock', 'bool', true]] },
 };
 // What a tile is set to, or the kind's own default.
