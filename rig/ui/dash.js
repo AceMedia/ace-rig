@@ -5,6 +5,8 @@ let snap = null;
 let quick = null;     // what Windows last said, as in the tray menu
 let wait = false;     // a change is on its way
 let pages = [];
+let media = [];       // what plays, by every app that tells Windows
+let mediaAt = 0;      // when that was heard, to move the bars along between two tellings
 let remote = [];      // what the watched computers last said
 let at = 0;           // the page in view
 let drawn = '';       // what the tiles with keys were last drawn from
@@ -99,6 +101,20 @@ const TILES = {
       $('.remote-slot', box).replaceChildren(r ? remoteCard(r) : el('p', { class: 'why' }, want ? ` is not being watched. Turn it on on the Computers page in Ace Rig.` : 'No computer is being watched. Choose one on the Computers page in Ace Rig.'));
     },
   },
+  media: {
+    make: () => [el('span', { class: 'pixel label' }, 'Now playing'), el('div', { class: 'media-list' })],
+    fill(box, t) {
+      const list = $('.media-list', box), shown = dashOption(t, 'show') === 'one' ? media.slice(0, 1) : media;
+      // Built anew only when something but the place in a track has changed, so a key under a
+      // finger stays where it is.
+      const sig = JSON.stringify(shown.map((p) => ({ ...p, position_s: 0 })));
+      if (list.dataset.sig !== sig) {
+        list.dataset.sig = sig;
+        redrawKeeping(list, () => list.replaceChildren(...(shown.length ? shown.map(mediaCard) : [el('p', { class: 'why' }, 'Nothing is playing. A player shows here once it tells Windows what it plays.')])));
+      }
+      shown.forEach((p, i) => mediaBar(list.children[i], p));
+    },
+  },
   power: {
     keys: true,
     make() {
@@ -142,6 +158,35 @@ const TILES = {
     },
   },
 };
+
+// ---------- what plays ----------
+const mediaTime = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+async function mediaPress(p, what) {
+  try { media = await invoke('media_press', { id: p.id, what }); mediaAt = Date.now(); fillMedia(); } catch (e) { toast(e?.message ?? e, true); }
+}
+function mediaCard(p) {
+  const keys = [['back', 'Back', p.can_back], ['toggle', p.playing ? 'Pause' : 'Play', p.can_toggle], ['next', 'Next', p.can_next]].map(([what, text, can]) => {
+    const b = key(text, () => mediaPress(p, what), what === 'toggle' ? undefined : 'btn-ghost');
+    b.dataset.k = `media-${what}-${p.id}`; b.disabled = !can;
+    if (what === 'toggle') b.setAttribute('aria-pressed', String(p.playing));
+    return b;
+  });
+  const group = cassette(keys);
+  group.setAttribute('aria-label', `${p.app}: ${p.title || 'playing'}`);
+  return el('div', { class: 'media-card' + (p.playing ? ' playing' : '') },
+    el('div', { class: 'media-words' }, el('span', { class: 'media-app' }, p.app), el('strong', {}, p.title || (p.playing ? 'Playing' : 'Paused')), p.artist ? el('span', { class: 'media-by' }, p.album ? `${p.artist}, ${p.album}` : p.artist) : null),
+    el('div', { class: 'chooser' }, group),
+    p.length_s ? el('div', { class: 'media-bar' }, el('i'), el('span')) : null);
+}
+// A player says where it is now and then; in between, one that plays is moved along by the clock.
+function mediaBar(card, p) {
+  const bar = card && $('.media-bar', card);
+  if (!bar || !p.length_s) return;
+  const at = Math.min(p.length_s, (p.position_s || 0) + (p.playing ? (Date.now() - mediaAt) / 1000 : 0));
+  bar.firstChild.style.width = `${(100 * at) / p.length_s}%`;
+  bar.lastChild.textContent = `${mediaTime(at)} / ${mediaTime(p.length_s)}`;
+}
+function fillMedia() { for (const t of tilesNow()) if (t.kind === 'media' && boxOf(t)) TILES.media.fill(boxOf(t), t); }
 
 // ---------- the page in view ----------
 const tilesNow = () => pages[at]?.tiles.filter((t) => TILES[t.kind]) || [];
@@ -343,6 +388,9 @@ function menuAt(e) {
   if (t) tileMenu(t, e.clientX, e.clientY); else boardMenu(e.clientX, e.clientY);
 }
 stage.addEventListener('contextmenu', (e) => { e.preventDefault(); menuAt(e); });
+// The right button by itself as well, for where its click comes with no such event. The menu
+// only opens anew at the same place when both come.
+stage.addEventListener('pointerup', (e) => { if (e.button === 2 && e.pointerType === 'mouse') menuAt(e); });
 
 function turn(to) {
   if (to < 0 || to >= pages.length || to === at) return;
@@ -377,18 +425,45 @@ async function quickDo(cmd, args) {
 }
 
 // A swipe along the screen turns the page. One that starts on a key or a slider is theirs.
-// Held still for a moment instead, it opens the menu, as a right-click does.
-let swipe = null, hold = 0;
+// Held still for a moment instead, it opens the menu, as a right-click does, and so does a tap
+// with two fingers. None of this waits for Windows' own word that a menu is wanted, which does
+// not always come: the touches themselves are read.
+let swipe = null, hold = 0, held = null, pair = null;
+const fingers = new Set();
 stage.addEventListener('pointerdown', (e) => {
   clearTimeout(hold);
   if (menu && !e.target.closest('.dash-menu')) closeMenu();
+  if (e.pointerType === 'touch') {
+    fingers.add(e.pointerId);
+    // A second finger: no swipe and no hold, but perhaps a tap with two.
+    if (fingers.size === 2) { pair = { at: Date.now(), e: held || e }; swipe = null; held = null; return; }
+  }
   swipe = arranging || (game && gameView) || e.target.closest('button, input, select, label, .dash-menu') ? null : [e.clientX, e.clientY];
-  if (swipe) hold = setTimeout(() => { swipe = null; menuAt(e); }, 650);
+  held = swipe ? e : null;
+  if (swipe) hold = setTimeout(() => { swipe = null; held = null; menuAt(e); }, 450);
 });
-stage.addEventListener('pointermove', (e) => { if (swipe && Math.hypot(e.clientX - swipe[0], e.clientY - swipe[1]) > 12) clearTimeout(hold); });
-stage.addEventListener('pointercancel', () => { clearTimeout(hold); swipe = null; });
+stage.addEventListener('pointermove', (e) => { if (swipe && Math.hypot(e.clientX - swipe[0], e.clientY - swipe[1]) > 12) { clearTimeout(hold); held = null; } });
+stage.addEventListener('pointercancel', (e) => {
+  clearTimeout(hold);
+  fingers.delete(e.pointerId);
+  // The browser takes a finger held still for a long press of its own and stops telling of
+  // it. That is the hold.
+  const was = held;
+  swipe = null; held = null;
+  if (!fingers.size) pair = null;
+  else if (pair) return;
+  if (was && e.pointerType === 'touch') menuAt(was);
+});
 stage.addEventListener('pointerup', (e) => {
   clearTimeout(hold);
+  fingers.delete(e.pointerId);
+  held = null;
+  if (pair) {
+    const p = pair;
+    if (!fingers.size) { pair = null; if (Date.now() - p.at < 500) menuAt(p.e); }
+    swipe = null;
+    return;
+  }
   if (!swipe) return;
   const dx = e.clientX - swipe[0], dy = e.clientY - swipe[1];
   swipe = null;
@@ -411,6 +486,9 @@ stage.addEventListener('pointerup', (e) => {
   const hosts = () => { for (const t of tilesNow()) if (t.kind === 'host' && boxOf(t)) TILES.host.fill(boxOf(t), t); };
   invoke('remote_state').then((s) => { remote = s.readings; hosts(); }).catch(() => {});
   listen('remote', (e) => { remote = e.payload; hosts(); });
+  invoke('media_state').then((m) => { media = m; mediaAt = Date.now(); fillMedia(); }).catch(() => {});
+  listen('media', (e) => { media = e.payload; mediaAt = Date.now(); fillMedia(); });
+  setInterval(fillMedia, 1000);
   // The layout was changed on the Dashboard page.
   // While it is being arranged here, what comes back is this window's own saving.
   listen('dash', (e) => { if (arranging) return; const of = menuOf; pages = e.payload; build(); menuBack(of); });
