@@ -11,6 +11,7 @@ mod dock;
 mod dock_tray;
 mod eyedropper;
 mod game;
+mod dashweather;
 mod deck;
 mod media;
 mod sound;
@@ -1847,6 +1848,8 @@ pub fn run() {
             remote::remote_state,
             media::media_state,
             media::media_press,
+            dashweather::dash_weather,
+            dashweather::dash_towns,
             deck::deck_state,
             deck::deck_set,
             deck::deck_press,

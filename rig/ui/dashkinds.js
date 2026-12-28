@@ -14,9 +14,28 @@ const DASH_KINDS = {
   media: { name: 'Now playing', w: 3, h: 2, min: [2, 1], options: [['show', 'Shows', [['all', 'Every player'], ['one', 'The one in front']], 'all']] },
   volume: { name: 'Volume', w: 3, h: 1, min: [2, 1], options: [['mute', 'Mute key', 'bool', true]] },
   mixer: { name: 'Mixer', w: 3, h: 3, min: [2, 2], options: [['show', 'Shows', [['all', 'Every app'], ['active', 'Only what sounds now']], 'all'], ['main', 'Main volume', 'bool', false]] },
+  weather: { name: 'Weather', w: 3, h: 2, min: [2, 1], options: [['town', 'Town', 'towns', ''], ['unit', 'Degrees', [['c', 'Celsius'], ['f', 'Fahrenheit']], 'c'], ['wind', 'Wind in', [['ms', 'm/s'], ['mph', 'mph'], ['kmh', 'km/h']], 'ms'], ['days', 'Days ahead', 'bool', true]] },
+  calendar: { name: 'Calendar', w: 3, h: 3, min: [2, 2], options: [['first', 'Week starts', [['', 'As Windows has it'], ['1', 'Monday'], ['0', 'Sunday']], ''], ['weeks', 'Week numbers', 'bool', false]] },
   deck: { name: 'Shortcut keys', w: 3, h: 2, min: [1, 1], options: [] },
   keys: { name: 'Mute and lock', w: 3, h: 1, min: [2, 1], options: [['mute', 'Mute', 'bool', true], ['lock', 'Lock', 'bool', true]] },
 };
+// A month for the calendar tile: its name, the short names of the days from the first day of
+// the week, and whole weeks of days, each with whether it is in the month and whether it is
+// today. `first` is 0 for Sunday to 6 for Saturday. The week's number is the ISO one of its
+// Thursday.
+function dashMonth(now, first) {
+  const y = now.getFullYear(), m = now.getMonth(), start = new Date(y, m, 1);
+  start.setDate(1 - ((start.getDay() - first + 7) % 7));
+  const weeks = [];
+  for (const d = new Date(start); weeks.length < 6 && (weeks.length === 0 || d.getMonth() === m && d.getFullYear() === y || weeks.length * 7 < 28); ) {
+    const days = [];
+    for (let i = 0; i < 7; i++, d.setDate(d.getDate() + 1)) days.push({ n: d.getDate(), inMonth: d.getMonth() === m, today: d.toDateString() === now.toDateString(), at: new Date(d) });
+    const thu = new Date(days.find((x) => x.at.getDay() === 4).at), jan = new Date(thu.getFullYear(), 0, 1);
+    weeks.push({ number: Math.floor((thu - jan) / 6048e5) + 1, days });
+    if (d.getMonth() !== m) break;
+  }
+  return { name: now.toLocaleDateString([], { month: 'long', year: 'numeric' }), days: weeks[0].days.map((x) => x.at.toLocaleDateString([], { weekday: 'short' })), weeks };
+}
 // What a tile is set to, or the kind's own default.
 const dashOption = (t, key) => { const o = DASH_KINDS[t.kind]?.options.find((x) => x[0] === key); return t.options?.[key] ?? o?.[3]; };
 // A chart of WSL by itself. Graphics has no share of WSL's to show.
