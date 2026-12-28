@@ -1,7 +1,7 @@
 // The Dashboard page of the main window: turns the dashboard on, chooses its screen, and
 // arranges its pages of tiles (src-tauri/src/dash.rs). The dashboard itself is dash.html. A
 // change is saved at once and the dashboard redraws as it is made.
-const dashEdit = { st: null, at: 0, sel: null, timer: 0, hosts: [] };
+const dashEdit = { st: null, at: 0, sel: null, timer: 0, hosts: [], keys: [] };
 
 function dashSave() {
   clearTimeout(dashEdit.timer);
@@ -76,6 +76,43 @@ function dashOptions(t) {
     el('div', { class: 'field' }, el('div', {}, el('div', { class: 'help' }, `${t.w} by ${t.h} cells. Drag it on the plan to move it, and its corner to resize it. With the keyboard: the arrow keys move it, with Shift they resize it, and Delete removes it.`)), el('div', { class: 'actions end' }, cassette(remove))))];
 }
 
+// ----- keys of your own -----
+// Each opens something or presses a shortcut. Only this page can say what a key does.
+async function deckSave() {
+  try { dashEdit.keys = await invoke('deck_set', { keys: dashEdit.keys }); } catch (e) { toast(e, true); return false; }
+  return true;
+}
+function deckRows() {
+  const keys = dashEdit.keys;
+  const rows = keys.map((k, i) => {
+    const name = el('input', { type: 'text', 'data-ace': true, value: k.name, maxlength: 24, placeholder: 'Name', 'aria-label': `Name of key ${i + 1}`, 'data-k': `deck-name-${k.id}`, spellcheck: 'false' });
+    const does = el('select', { 'data-ace': true, 'aria-label': `What key ${i + 1} does`, 'data-k': `deck-does-${k.id}` }, el('option', { value: 'open' }, 'Opens'), el('option', { value: 'keys' }, 'Presses'));
+    does.value = k.does;
+    const what = el('input', { type: 'text', 'data-ace': true, value: k.what, maxlength: 400, placeholder: k.does === 'keys' ? 'Ctrl+Shift+Esc' : 'A program, file, folder or link', 'aria-label': k.does === 'keys' ? `Shortcut of key ${i + 1}` : `What key ${i + 1} opens`, 'data-k': `deck-what-${k.id}`, spellcheck: 'false' });
+    name.onchange = () => { k.name = name.value; deckSave(); };
+    what.onchange = async () => { const was = k.what; k.what = what.value; if (!(await deckSave())) k.what = was; };
+    does.onchange = async () => { const was = [k.does, k.what]; k.does = does.value; k.what = ''; if (!(await deckSave())) [k.does, k.what] = was; dashRedraw(); };
+    const tryIt = key('Try', () => invoke('deck_press', { id: k.id }).catch((e) => toast(e, true)), 'btn-ghost');
+    tryIt.dataset.k = `deck-try-${k.id}`; tryIt.disabled = !k.what;
+    const gone = key('Remove', async () => { const was = dashEdit.keys; dashEdit.keys = keys.filter((x) => x !== k); if (!(await deckSave())) dashEdit.keys = was; dashRedraw(); }, 'close');
+    gone.dataset.k = `deck-remove-${k.id}`;
+    return el('div', { class: 'deck-row' }, name, does, what, cassette(tryIt, gone));
+  });
+  const add = key('Add a key', async () => {
+    let n = 1;
+    while (keys.some((k) => k.id === 'k' + n)) n++;
+    const was = dashEdit.keys;
+    dashEdit.keys = [...keys, { id: 'k' + n, name: '', does: 'open', what: '' }];
+    if (!(await deckSave())) dashEdit.keys = was;
+    dashRedraw();
+  }, 'btn-ghost');
+  add.dataset.k = 'deck-add'; add.disabled = keys.length >= 48;
+  return [el('h2', { class: 'group' }, 'Shortcut keys'),
+    el('div', { class: 'card' },
+      el('div', { class: 'field stack' }, el('div', {}, el('div', { class: 'name' }, 'Keys of your own'), el('div', { class: 'help' }, 'A Shortcut keys tile shows these. A key opens a program, a file, a folder or a link, or presses a shortcut for the window that has the keyboard: Ctrl, Shift, Alt and Win, then one key, as in Ctrl+Shift+Esc, Win+E, Alt+F4, F13 or PlayPause.')), rows.length ? el('div', { class: 'deck-rows' }, rows) : null),
+      el('div', { class: 'actions' }, cassette(add)))];
+}
+
 function dashDraw() {
   const e = dashEdit, st = e.st;
   e.at = Math.max(0, Math.min(e.at, st.pages.length - 1));
@@ -131,8 +168,9 @@ function dashDraw() {
   const plan = el('div', { class: 'dash-plan', role: 'group', 'aria-label': `Plan of ${p.name}: ${p.columns} columns, ${p.rows} rows`,
     style: `aspect-ratio:${screen[0]} / ${screen[1]};--cols:${p.columns};--rows:${p.rows};grid-template-columns:repeat(${p.columns},minmax(0,1fr));grid-template-rows:repeat(${p.rows},minmax(0,1fr))` });
   plan.append(...p.tiles.filter((t) => DASH_KINDS[t.kind]).map((t) => dashPlanTile(t, plan)));
-  // Two rows of keys: the charts, and the rest.
-  const adders = [[DASH_ADDS.filter(([k]) => k === 'chart'), 'Add a chart'], [DASH_ADDS.filter(([k]) => k !== 'chart'), 'Add a tile']].map(([list, label]) => {
+  // Rows of keys: the charts, and the rest by fives, so that no row is wider than the card.
+  const others = DASH_ADDS.filter(([k]) => k !== 'chart');
+  const adders = [[DASH_ADDS.filter(([k]) => k === 'chart'), 'Add a chart'], ...Array.from({ length: Math.ceil(others.length / 5) }, (_, i) => [others.slice(5 * i, 5 * i + 5), 'Add a tile'])].map(([list, label]) => {
     const c = cassette(list.map(([kind, text, options]) => { const b = key(text, () => dashAdd(kind, options), 'btn-ghost'); b.dataset.k = `dash-add-${kind}-${options.metric || ''}`; return b; }));
     c.setAttribute('aria-label', label);
     return c;
@@ -157,6 +195,7 @@ function dashDraw() {
       el('p', { class: 'muted dash-plan-help' }, p.tiles.length ? 'Press a tile to choose it. Drag it to move it, and its lower right corner to resize it. On the dashboard itself, right-click, or hold a finger still for a moment, for a menu: on a tile for what it shows and its size, elsewhere for adding tiles and arranging.' : 'This page is empty. Add a tile below.'),
       el('div', { class: 'field stack' }, el('div', {}, el('div', { class: 'name' }, 'Add a tile'), el('div', { class: 'help' }, 'It goes where there is room, and can be moved from there.')), el('div', { class: 'actions dash-adders' }, adders))),
     ...(picked ? dashOptions(picked) : []),
+    ...deckRows(),
     el('p', { class: 'muted' }, 'On a touchscreen, Windows sends touches to the main screen until it knows which screen is the touchscreen: in Control Panel, open Tablet PC Settings and press Setup. The dashboard works by mouse all the same.')].filter(Boolean));
 }
 
@@ -178,5 +217,6 @@ async function dashPage() {
   try { dashEdit.st = await invoke('dash_state'); } catch (e) { toast(e, true); return; }
   dashEdit.sel = null;
   try { dashEdit.hosts = (await invoke('remote_state')).hosts; } catch { dashEdit.hosts = []; }
+  try { dashEdit.keys = await invoke('deck_state'); } catch { dashEdit.keys = []; }
   redrawKeeping(page, dashDraw);
 }

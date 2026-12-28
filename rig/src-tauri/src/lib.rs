@@ -11,6 +11,7 @@ mod dock;
 mod dock_tray;
 mod eyedropper;
 mod game;
+mod deck;
 mod media;
 mod sound;
 mod gpu;
@@ -141,6 +142,9 @@ pub struct Settings {
     /// The dashboard on a spare screen.
     #[serde(deserialize_with = "dash::lenient")]
     dashboard: dash::Dash,
+    /// Keys of the user's own for the dashboard.
+    #[serde(deserialize_with = "deck::lenient")]
+    deck: Vec<deck::Key>,
     /// Other computers, watched over SSH.
     remote: remote::Remote,
 }
@@ -175,6 +179,7 @@ impl Default for Settings {
             dock: dock::model::Dock::default(),
             debug_link: false,
             dashboard: dash::Dash::default(),
+            deck: Vec::new(),
             remote: remote::Remote::default(),
         }
     }
@@ -1842,6 +1847,9 @@ pub fn run() {
             remote::remote_state,
             media::media_state,
             media::media_press,
+            deck::deck_state,
+            deck::deck_set,
+            deck::deck_press,
             sound::sound_state,
             sound::sound_set,
             remote::remote_set,

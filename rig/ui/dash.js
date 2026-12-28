@@ -8,6 +8,7 @@ let pages = [];
 let media = [];       // what plays, by every app that tells Windows
 let mediaAt = 0;      // when that was heard, to move the bars along between two tellings
 let sound = null;     // the main volume and each app's, as Windows' mixer has them
+let deck = [];        // the keys of your own, set up on the Dashboard page
 let remote = [];      // what the watched computers last said
 let at = 0;           // the page in view
 let drawn = '';       // what the tiles with keys were last drawn from
@@ -114,6 +115,19 @@ const TILES = {
         redrawKeeping(list, () => list.replaceChildren(...(shown.length ? shown.map(mediaCard) : [el('p', { class: 'why' }, 'Nothing is playing. A player shows here once it tells Windows what it plays.')])));
       }
       shown.forEach((p, i) => mediaBar(list.children[i], p));
+    },
+  },
+  deck: {
+    make: () => [el('div', { class: 'deck-keys' })],
+    fill(box) {
+      const list = $('.deck-keys', box), sig = JSON.stringify(deck);
+      if (list.dataset.sig === sig) return;
+      list.dataset.sig = sig;
+      redrawKeeping(list, () => list.replaceChildren(...(deck.length ? deck.map((k) => {
+        const b = key(k.name || k.what || 'Key', () => invoke('deck_press', { id: k.id }).catch((e) => toast(e?.message ?? e, true)), 'btn-ghost');
+        b.dataset.k = 'deck-' + k.id; b.title = k.does === 'keys' ? `Presses ${k.what}` : `Opens ${k.what}`;
+        return cassette(b);
+      }) : [el('p', { class: 'why' }, 'No keys yet. Set them up on the Dashboard page in Ace Rig.')])));
     },
   },
   volume: {
@@ -547,6 +561,9 @@ stage.addEventListener('pointerup', (e) => {
   setInterval(fillMedia, 1000);
   invoke('sound_state').then((s) => { sound = s; fillSound(); }).catch(() => {});
   listen('sound', (e) => { sound = e.payload; fillSound(); });
+  const keysOfOurs = (k) => { deck = k; for (const t of tilesNow()) if (t.kind === 'deck' && boxOf(t)) TILES.deck.fill(boxOf(t), t); };
+  invoke('deck_state').then(keysOfOurs).catch(() => {});
+  listen('deck', (e) => keysOfOurs(e.payload));
   // The layout was changed on the Dashboard page.
   // While it is being arranged here, what comes back is this window's own saving.
   listen('dash', (e) => { if (arranging) return; const of = menuOf; pages = e.payload; build(); menuBack(of); });
