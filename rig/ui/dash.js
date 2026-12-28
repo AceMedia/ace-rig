@@ -425,18 +425,45 @@ async function quickDo(cmd, args) {
 }
 
 // A swipe along the screen turns the page. One that starts on a key or a slider is theirs.
-// Held still for a moment instead, it opens the menu, as a right-click does.
-let swipe = null, hold = 0;
+// Held still for a moment instead, it opens the menu, as a right-click does, and so does a tap
+// with two fingers. None of this waits for Windows' own word that a menu is wanted, which does
+// not always come: the touches themselves are read.
+let swipe = null, hold = 0, held = null, pair = null;
+const fingers = new Set();
 stage.addEventListener('pointerdown', (e) => {
   clearTimeout(hold);
   if (menu && !e.target.closest('.dash-menu')) closeMenu();
+  if (e.pointerType === 'touch') {
+    fingers.add(e.pointerId);
+    // A second finger: no swipe and no hold, but perhaps a tap with two.
+    if (fingers.size === 2) { pair = { at: Date.now(), e: held || e }; swipe = null; held = null; return; }
+  }
   swipe = arranging || (game && gameView) || e.target.closest('button, input, select, label, .dash-menu') ? null : [e.clientX, e.clientY];
-  if (swipe) hold = setTimeout(() => { swipe = null; menuAt(e); }, 650);
+  held = swipe ? e : null;
+  if (swipe) hold = setTimeout(() => { swipe = null; held = null; menuAt(e); }, 450);
 });
-stage.addEventListener('pointermove', (e) => { if (swipe && Math.hypot(e.clientX - swipe[0], e.clientY - swipe[1]) > 12) clearTimeout(hold); });
-stage.addEventListener('pointercancel', () => { clearTimeout(hold); swipe = null; });
+stage.addEventListener('pointermove', (e) => { if (swipe && Math.hypot(e.clientX - swipe[0], e.clientY - swipe[1]) > 12) { clearTimeout(hold); held = null; } });
+stage.addEventListener('pointercancel', (e) => {
+  clearTimeout(hold);
+  fingers.delete(e.pointerId);
+  // The browser takes a finger held still for a long press of its own and stops telling of
+  // it. That is the hold.
+  const was = held;
+  swipe = null; held = null;
+  if (!fingers.size) pair = null;
+  else if (pair) return;
+  if (was && e.pointerType === 'touch') menuAt(was);
+});
 stage.addEventListener('pointerup', (e) => {
   clearTimeout(hold);
+  fingers.delete(e.pointerId);
+  held = null;
+  if (pair) {
+    const p = pair;
+    if (!fingers.size) { pair = null; if (Date.now() - p.at < 500) menuAt(p.e); }
+    swipe = null;
+    return;
+  }
   if (!swipe) return;
   const dx = e.clientX - swipe[0], dy = e.clientY - swipe[1];
   swipe = null;
