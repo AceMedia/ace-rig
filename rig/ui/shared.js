@@ -188,10 +188,17 @@ const ago = (at) => { const s = Math.round((Date.now() - at) / 1000); return s <
 
 // The whole PC as one line, with WSL's share in the accent colour, as on the tray icons.
 // Where there is only the PC to show, it takes the accent.
-function drawChart(canvas, metric) {
+// `show` is which lines: both the PC's and WSL's (as when it is left out), 'pc' for the PC's
+// alone, or 'wsl' for WSL's alone, on a scale of its own where the PC's would dwarf it.
+function drawChart(canvas, metric, show) {
   const m = METRICS[metric], last = history[history.length - 1];
   if (!last) return;
-  const accent = cssVar('--accent'), both = !m.solo && hasWsl(last);
+  const accent = cssVar('--accent'), both = !m.solo && hasWsl(last) && show !== 'pc';
+  if (show === 'wsl' && both) {
+    const max = metric === 'cpu' ? 1 : Math.max(metric === 'net' ? 65536 : 1, ...history.map(m.wsl)) * 1.25;
+    plot(canvas, [{ values: history.map(m.wsl), colour: accent, fill: 0.28 }], max, (i) => 'WSL ' + m.fmt(m.wsl(history[i])) + ', ' + ago(history[i].at));
+    return;
+  }
   const lines = [{ values: history.map(m.host), colour: both ? cssVar('--muted') : accent, fill: both ? 0.16 : 0.28 }];
   if (both) lines.push({ values: history.map(m.wsl), colour: accent, fill: 0.34 });
   plot(canvas, lines, m.max(last), (i) => { const s = history[i], part = wslPart(m, s); return m.fmt(m.host(s)) + (part ? ', ' + part : '') + ', ' + ago(s.at); });
