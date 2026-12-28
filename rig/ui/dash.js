@@ -9,6 +9,8 @@ let media = [];       // what plays, by every app that tells Windows
 let mediaAt = 0;      // when that was heard, to move the bars along between two tellings
 let sound = null;     // the main volume and each app's, as Windows' mixer has them
 let deck = [];        // the keys of your own, set up on the Dashboard page
+let weather = null;   // the dock's weather, for the towns chosen on the Dock page
+let weatherAt = 0;    // when it was last asked for
 let remote = [];      // what the watched computers last said
 let at = 0;           // the page in view
 let drawn = '';       // what the tiles with keys were last drawn from
@@ -117,6 +119,37 @@ const TILES = {
       shown.forEach((p, i) => mediaBar(list.children[i], p));
     },
   },
+  weather: {
+    make: () => [el('div', { class: 'wx' })],
+    fill(box, t) {
+      // Asked for only while a weather tile is in view, and then once a minute: the asking is
+      // what lets the core fetch a town whose time has come.
+      if (Date.now() - weatherAt > 60000) loadWeather();
+      const w = weather, town = w?.towns.find((x) => x.id === dashOption(t, 'town')) || w?.towns[0];
+      const slot = $('.wx', box), sig = JSON.stringify([w?.agreed, town, t.options]);
+      if (slot.dataset.sig === sig) return;
+      slot.dataset.sig = sig;
+      slot.replaceChildren(...weatherParts(w, town, t).filter(Boolean));
+      const c = $('canvas', slot), sky = town?.sky;
+      if (c && sky) c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(sky.picture), sky.side, sky.side), 0, 0);
+    },
+  },
+  calendar: {
+    make: () => [el('div', { class: 'cal' })],
+    fill(box, t) {
+      const now = new Date(), slot = $('.cal', box), sig = JSON.stringify([now.toDateString(), t.options]);
+      if (slot.dataset.sig === sig) return;
+      slot.dataset.sig = sig;
+      const set = dashOption(t, 'first'), locale = new Intl.Locale(navigator.language);
+      const first = set !== '' ? Number(set) : ((locale.getWeekInfo?.() ?? locale.weekInfo)?.firstDay ?? 1) % 7;
+      const m = dashMonth(now, first), weeks = !!dashOption(t, 'weeks');
+      slot.classList.toggle('numbered', weeks);
+      slot.replaceChildren(el('span', { class: 'pixel label' }, m.name),
+        el('div', { class: 'cal-grid', role: 'grid', 'aria-label': m.name },
+          weeks ? el('span', { class: 'cal-head' }, 'Wk') : null, ...m.days.map((d) => el('span', { class: 'cal-head' }, d)),
+          ...m.weeks.flatMap((w) => [weeks ? el('span', { class: 'cal-week' }, String(w.number)) : null, ...w.days.map((d) => el('span', { class: 'cal-day' + (d.inMonth ? '' : ' out') + (d.today ? ' today' : ''), ...(d.today ? { 'aria-current': 'date' } : {}) }, String(d.n)))])));
+    },
+  },
   deck: {
     make: () => [el('div', { class: 'deck-keys' })],
     fill(box) {
@@ -218,6 +251,31 @@ function mediaBar(card, p) {
   bar.lastChild.textContent = `${mediaTime(at)} / ${mediaTime(p.length_s)}`;
 }
 function fillMedia() { for (const t of tilesNow()) if (t.kind === 'media' && boxOf(t)) TILES.media.fill(boxOf(t), t); }
+
+// ---------- the weather ----------
+async function loadWeather() {
+  weatherAt = Date.now();
+  try { weather = await invoke('dash_weather'); } catch { return; }
+  for (const t of tilesNow()) if (t.kind === 'weather' && boxOf(t)) TILES.weather.fill(boxOf(t), t);
+}
+// From tenths of a degree Celsius, and tenths of a metre a second.
+const degrees = (tenths, t) => { const n = Math.round(dashOption(t, 'unit') === 'f' ? tenths * 0.18 + 32 : tenths / 10); return `${n < 0 ? '\u2212' : ''}${Math.abs(n)}\u00b0`; };
+const windOf = (tenths, t) => { const u = dashOption(t, 'wind'); return u === 'mph' ? `${Math.round(tenths * 0.223694)} mph` : u === 'kmh' ? `${Math.round(tenths * 0.36)} km/h` : `${Math.round(tenths / 10)} m/s`; };
+function weatherParts(w, town, t) {
+  const why = (text) => [el('span', { class: 'pixel label' }, 'Weather'), el('p', { class: 'why' }, text)];
+  if (!w) return why('Asking...');
+  if (!w.agreed) return why('The weather is off. Agree to it and choose a town on the Dock page in Ace Rig.');
+  if (!town) return why('No town yet. Give a weather piece on the dock a town, on the Dock page in Ace Rig.');
+  const place = [town.name, town.region, town.country].filter(Boolean).join(', ');
+  if (town.temp == null) return [el('span', { class: 'pixel label' }, place), el('p', { class: 'why' }, town.trouble || 'There is no forecast yet.'), el('span', { class: 'wx-credit' }, w.credit)];
+  const more = [town.wind != null ? `Wind ${windOf(town.wind, t)}` : '', town.chance != null ? `rain ${town.chance}%` : ''].filter(Boolean).join(', ');
+  const days = dashOption(t, 'days') ? town.days.map((d) => el('div', { class: 'wx-day', title: d.words }, el('b', {}, d.name), el('span', {}, `${degrees(d.high, t)} / ${degrees(d.low, t)}`), el('small', {}, d.words))) : [];
+  return [el('span', { class: 'pixel label' }, place),
+    el('div', { class: 'wx-now' }, town.sky ? el('canvas', { width: town.sky.side, height: town.sky.side, 'aria-hidden': 'true' }) : null,
+      el('strong', {}, degrees(town.temp, t)), el('div', { class: 'wx-words' }, el('span', {}, town.sky?.words || ''), el('small', {}, more))),
+    days.length ? el('div', { class: 'wx-days' }, days) : null,
+    el('span', { class: 'wx-credit' }, [town.trouble, town.old ? `Asked for at ${town.old}` : '', w.credit].filter(Boolean).join('. '))];
+}
 
 // ---------- how loud ----------
 // A tile is built anew only when what it shows has changed, and never under a finger: what is
@@ -433,7 +491,7 @@ function tileMenu(t, x, y) {
   const rows = DASH_KINDS[t.kind].options.map(([name, label, type]) => {
     const now = dashOption(t, name);
     if (type === 'bool') return menuRow(label, [menuKey('On', () => set(name, true), !!now), menuKey('Off', () => set(name, false), !now)]);
-    const list = type === 'hosts' ? [['', 'First watched'], ...remote.map((r) => [r.host, r.host])] : type;
+    const list = type === 'hosts' ? [['', 'First watched'], ...remote.map((r) => [r.host, r.host])] : type === 'towns' ? [['', 'First on the dock'], ...(weather?.towns || []).map((x) => [x.id, x.name])] : type;
     return menuRow(label, list.map(([v, text]) => menuKey(text, () => set(name, v), String(now) === v)));
   });
   const size = (dw, dh) => () => { if (dashShift(p, t, 0, 0, dw, dh)) again(); else toast('There is no room for that here.', true); };
