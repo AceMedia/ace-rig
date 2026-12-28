@@ -110,3 +110,15 @@ body.dash .dash-menu .ace-cassette > .cassette-aperture > .btn { min-height: 40p
 .media-bar i { position: absolute; inset: 0 auto 0 0; background: var(--accent); }
 .media-bar span { position: absolute; right: 0; top: 8px; font-size: 12px; color: var(--muted); }
 @container (max-width: 380px) { .media-card { grid-template-columns: minmax(0, 1fr); } }
+/* Volume and the mixer: a slider for each, with a key that mutes at its end. In the mixer the
+   name sits over its slider, and an app that sounds now is marked. */
+.sound-list { display: grid; gap: 8px; align-content: start; min-height: 0; overflow-y: auto; touch-action: pan-y; }
+.kind-volume .sound-list { align-content: center; overflow: visible; }
+.sound-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 10px; }
+.sound-row .sound-name { grid-column: 1 / -1; font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sound-row.sounding .sound-name { color: var(--accent); }
+.sound-row.muted .screen-line { opacity: .5; }
+.sound-row .chooser { min-width: 92px; }
+.kind-mixer .sound-row .ace-range { min-block-size: 40px; }
+.kind-mixer .sound-row .btn { --key: 40px; }
+@container (max-height: 70px) { .dash-tile.kind-volume > .label { display: none; } }

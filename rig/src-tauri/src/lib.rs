@@ -12,6 +12,7 @@ mod dock_tray;
 mod eyedropper;
 mod game;
 mod media;
+mod sound;
 mod gpu;
 mod hook;
 mod icons;
@@ -1841,6 +1842,8 @@ pub fn run() {
             remote::remote_state,
             media::media_state,
             media::media_press,
+            sound::sound_state,
+            sound::sound_set,
             remote::remote_set,
             bar::taskbar_state,
             bar::taskbar_change,
@@ -1984,6 +1987,7 @@ pub fn run() {
             dash::start(&handle);
             remote::start(&handle);
             media::start(&handle);
+            sound::start(&handle);
             debug_link::start(&handle);
             watch_main_thread(handle.clone());
             std::thread::spawn(move || sampler(handle));

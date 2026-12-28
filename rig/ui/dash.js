@@ -7,6 +7,7 @@ let wait = false;     // a change is on its way
 let pages = [];
 let media = [];       // what plays, by every app that tells Windows
 let mediaAt = 0;      // when that was heard, to move the bars along between two tellings
+let sound = null;     // the main volume and each app's, as Windows' mixer has them
 let remote = [];      // what the watched computers last said
 let at = 0;           // the page in view
 let drawn = '';       // what the tiles with keys were last drawn from
@@ -115,6 +116,22 @@ const TILES = {
       shown.forEach((p, i) => mediaBar(list.children[i], p));
     },
   },
+  volume: {
+    make: () => [el('span', { class: 'pixel label' }, 'Volume'), el('div', { class: 'sound-list' })],
+    fill(box, t) {
+      soundFill(box, [sound?.main, dashOption(t, 'mute')], () => (sound?.main ? [soundRow(null, 'Volume', sound.main, dashOption(t, 'mute'))] : [el('p', { class: 'why' }, sound ? 'Nothing here plays sound.' : 'Asking Windows...')]));
+    },
+  },
+  mixer: {
+    make: () => [el('span', { class: 'pixel label' }, 'Mixer'), el('div', { class: 'sound-list' })],
+    fill(box, t) {
+      const apps = (sound?.apps || []).filter((a) => dashOption(t, 'show') === 'all' || a.active), main = dashOption(t, 'main') && sound?.main;
+      soundFill(box, [apps, main], () => {
+        const rows = [main ? soundRow(null, 'Everything', main, true, true) : null, ...apps.map((a) => soundRow(a.id, a.name, a, true, true))].filter(Boolean);
+        return rows.length ? rows : [el('p', { class: 'why' }, !sound ? 'Asking Windows...' : sound.main ? 'No app is making sound.' : 'Nothing here plays sound.')];
+      });
+    },
+  },
   power: {
     keys: true,
     make() {
@@ -187,6 +204,45 @@ function mediaBar(card, p) {
   bar.lastChild.textContent = `${mediaTime(at)} / ${mediaTime(p.length_s)}`;
 }
 function fillMedia() { for (const t of tilesNow()) if (t.kind === 'media' && boxOf(t)) TILES.media.fill(boxOf(t), t); }
+
+// ---------- how loud ----------
+// A tile is built anew only when what it shows has changed, and never under a finger: what is
+// being dragged is newer than what Windows last said.
+function soundFill(box, shows, rows) {
+  const list = $('.sound-list', box), sig = JSON.stringify(shows);
+  if (list.dataset.sig === sig) return;
+  if ($('input:active', list)) { addEventListener('pointerup', () => setTimeout(fillSound, 400), { once: true }); return; }
+  list.dataset.sig = sig;
+  redrawKeeping(list, () => list.replaceChildren(...rows()));
+}
+async function soundSet(id, change) {
+  try { sound = await invoke('sound_set', { id, ...change }); } catch (e) { toast(e?.message ?? e, true); invoke('sound_state').then((s) => { sound = s; fillSound(); }).catch(() => {}); return; }
+  fillSound();
+}
+// One volume: the slider, with a key that mutes beside it. `id` null is the main volume.
+function soundRow(id, name, level, withMute, named) {
+  const input = el('input', { type: 'range', 'data-ace': true, min: 0, max: 100, step: 1, 'aria-label': id ? `Volume of ${name}` : 'Volume', 'data-k': `sound-${id ?? 'main'}` });
+  input.value = level.percent;
+  const out = el('b');
+  const show = () => { out.textContent = input.value + '%'; input.setAttribute('aria-valuetext', input.value + ' percent'); };
+  let sent = String(level.percent), last = 0, timer = 0;
+  const send = () => {
+    clearTimeout(timer);
+    if (input.value === sent) return;
+    sent = input.value; last = Date.now();
+    soundSet(id, { percent: Number(sent) });
+  };
+  input.oninput = () => { show(); clearTimeout(timer); const hold = last + 80 - Date.now(); if (hold <= 0) send(); else timer = setTimeout(send, hold); };
+  input.onchange = send;
+  show();
+  const mute = withMute ? key(level.muted ? 'Muted' : 'Mute', () => soundSet(id, { muted: !level.muted }), level.muted ? undefined : 'btn-ghost') : null;
+  if (mute) { mute.dataset.k = `sound-mute-${id ?? 'main'}`; mute.setAttribute('aria-pressed', String(level.muted)); mute.setAttribute('aria-label', `Mute ${id ? name : 'all sound'}`); }
+  return el('div', { class: 'sound-row' + (level.muted ? ' muted' : '') + (level.active ? ' sounding' : '') },
+    named ? el('span', { class: 'sound-name' }, name) : null,
+    slider(el('label', { class: 'screen-line slim-row' }, el('span', {}, name), input, out)),
+    mute ? el('div', { class: 'chooser' }, cassette(mute)) : null);
+}
+function fillSound() { for (const t of tilesNow()) if ((t.kind === 'volume' || t.kind === 'mixer') && boxOf(t)) TILES[t.kind].fill(boxOf(t), t); }
 
 // ---------- the page in view ----------
 const tilesNow = () => pages[at]?.tiles.filter((t) => TILES[t.kind]) || [];
@@ -354,7 +410,7 @@ function openMenu(x, y, title, rows) {
 }
 // A key that shows a choice is a full key, so the chosen one lights up; one that acts is plain.
 const menuKey = (text, act, on, kind) => { const b = key(text, act, kind ?? (on == null ? 'btn-ghost' : undefined)); b.dataset.k = 'menu-' + text.toLowerCase().replace(/[^a-z0-9]+/g, '-'); if (on != null) b.setAttribute('aria-pressed', String(!!on)); return b; };
-const menuRow = (label, keys) => el('div', { class: 'dash-menu-row' + (keys.some((b) => b.hasAttribute('aria-pressed')) ? ' chooser' : '') }, label ? el('span', { class: 'pixel label' }, label) : null, cassette(keys));
+const menuRow = (label, all, keys = all.filter(Boolean)) => el('div', { class: 'dash-menu-row' + (keys.some((b) => b.hasAttribute('aria-pressed')) ? ' chooser' : '') }, label ? el('span', { class: 'pixel label' }, label) : null, cassette(keys));
 function tileMenu(t, x, y) {
   const p = pages[at];
   // The menu stays, drawn anew over what changed.
@@ -489,6 +545,8 @@ stage.addEventListener('pointerup', (e) => {
   invoke('media_state').then((m) => { media = m; mediaAt = Date.now(); fillMedia(); }).catch(() => {});
   listen('media', (e) => { media = e.payload; mediaAt = Date.now(); fillMedia(); });
   setInterval(fillMedia, 1000);
+  invoke('sound_state').then((s) => { sound = s; fillSound(); }).catch(() => {});
+  listen('sound', (e) => { sound = e.payload; fillSound(); });
   // The layout was changed on the Dashboard page.
   // While it is being arranged here, what comes back is this window's own saving.
   listen('dash', (e) => { if (arranging) return; const of = menuOf; pages = e.payload; build(); menuBack(of); });

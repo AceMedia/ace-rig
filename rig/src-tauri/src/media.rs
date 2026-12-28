@@ -37,6 +37,8 @@ pub fn name_from_id(id: &str) -> String {
         "firefox" => return "Firefox".into(),
         "spotify" => return "Spotify".into(),
         "vlc" => return "VLC".into(),
+        // What WSL's apps play through.
+        "msrdc" => return "WSL".into(),
         "" => return "An app".into(),
         _ => {}
     }
