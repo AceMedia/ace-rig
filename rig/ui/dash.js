@@ -133,7 +133,7 @@ const tilesNow = () => pages[at]?.tiles.filter((t) => KINDS[t.kind]) || [];
 const boxOf = (t) => $(`[data-tile="${CSS.escape(t.id)}"]`, stage);
 
 function build() {
-  menu = null;
+  menu = null; menuOf = null;
   at = Math.max(0, Math.min(at, pages.length - 1));
   const p = pages[at];
   if (!p) { stage.replaceChildren(); return; }
@@ -188,8 +188,14 @@ function arrangeBar(p) {
 // A right-click, or a finger held still, opens a menu where it was: on a tile, what the tile
 // shows, its size, and removing it; on the bare dashboard, adding a tile, the pages, and the
 // way to arranging and to the Dashboard page. Every choice is a key large enough for a finger.
-let menu = null;
-function closeMenu() { menu?.remove(); menu = null; }
+// `menuOf` is what the open menu is for, so it can come back when the dashboard is drawn anew.
+let menu = null, menuOf = null;
+function closeMenu() { menu?.remove(); menu = null; menuOf = null; }
+function menuBack(of) {
+  if (!of || arranging) return;
+  const t = of.id && tilesNow().find((x) => x.id === of.id);
+  if (t) tileMenu(t, of.x, of.y); else if (!of.id) boardMenu(of.x, of.y);
+}
 function openMenu(x, y, title, rows) {
   closeMenu();
   const shut = el('button', { type: 'button', class: 'gone', 'aria-label': 'Close the menu', 'data-k': 'menu-close', onclick: closeMenu }, '\u00d7');
@@ -219,6 +225,7 @@ function tileMenu(t, x, y) {
   openMenu(x, y, dashTileName(t), [...rows,
     menuRow('Size', [menuKey('Narrower', size(-1, 0)), menuKey('Wider', size(1, 0)), menuKey('Shorter', size(0, -1)), menuKey('Taller', size(0, 1))]),
     menuRow(null, [menuKey('Arrange', () => arrange(true)), menuKey('Remove', () => { p.tiles = p.tiles.filter((x) => x !== t); save(); build(); }, null, 'close')])]);
+  menuOf = { id: t.id, x, y };
 }
 function boardMenu(x, y) {
   const p = pages[at];
@@ -228,6 +235,7 @@ function boardMenu(x, y) {
     menuRow('Add', DASH_ADDS.filter(([k]) => k !== 'chart').map(add)),
     pages.length > 1 ? menuRow('Page', pages.map((pg, i) => menuKey(pg.name, () => turn(i), i === at))) : null,
     menuRow(null, [menuKey('Arrange', () => arrange(true)), menuKey('Dashboard page', () => { closeMenu(); invoke('show_main', { tab: 'dash' }).catch((e) => toast(e, true)); })])]);
+  menuOf = { x, y };
 }
 function menuAt(e) {
   if (arranging || e.target.closest('.dash-menu')) return;
@@ -303,7 +311,7 @@ stage.addEventListener('pointerup', (e) => {
   listen('remote', (e) => { remote = e.payload; hosts(); });
   // The layout was changed on the Dashboard page.
   // While it is being arranged here, what comes back is this window's own saving.
-  listen('dash', (e) => { if (arranging) return; pages = e.payload; build(); });
+  listen('dash', (e) => { if (arranging) return; const of = menuOf; pages = e.payload; build(); menuBack(of); });
   addEventListener('resize', fill);
   screensDraw.on = drawKeys;
   loadScreens();
