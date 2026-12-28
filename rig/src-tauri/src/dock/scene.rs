@@ -1,7 +1,7 @@
 //! What is on the dock at one moment, as a plain list of things to draw. `paint` draws it and
 //! tests read it, so what a strip shows can be checked without a screen.
 
-use super::ink::Ink;
+use super::ink::{self, Ink};
 use super::layout::{self, around, slid, Laid, RectF, Span};
 use super::model::Skin;
 use crate::colour::{Colour, Fill};
@@ -26,8 +26,52 @@ pub enum Face {
     Text(Vec<String>),
     /// One sign of Windows' own symbol font. It lies and grows as a picture does.
     Sign(char),
+    /// The Start key. It lies and grows as a picture does.
+    Start(Start),
     Space(u32),
     Divider,
+}
+
+/// What is behind the sign of the Start key.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Back {
+    None,
+    /// A tile in the four colours of Windows' flag.
+    Windows,
+    /// A tile in Windows' accent colour.
+    Accent,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Start {
+    pub back: Back,
+    /// How long the tile's colours take to go once round its corners, in milliseconds. 0 is still.
+    pub turn_ms: u32,
+    /// A light sign or a dark one. None: whichever stands out from what is behind it.
+    pub light: Option<bool>,
+    /// The corner radius of its piece, at 100%. 0 is a quarter of the tile.
+    pub radius: u32,
+}
+
+/// How much of a tile is left free on each side of the sign on it.
+const TILE_EDGE: f32 = 0.14;
+
+/// The colours of Windows' flag, from the top left round with the clock.
+pub const WINDOWS: [[u8; 3]; 4] = [[0xf2, 0x50, 0x22], [0x7f, 0xba, 0x00], [0xff, 0xb9, 0x00], [0x00, 0xa4, 0xef]];
+
+/// The colour in a corner of a tile after so many quarters of a turn: each goes on to the next
+/// corner, round with the clock.
+pub fn turned(corners: &[[u8; 3]; 4], corner: usize, quarters: usize) -> [u8; 3] {
+    corners[(corner + 4 - quarters % 4) % 4]
+}
+
+/// The sign of the Start key in the picture store, light or dark.
+pub fn start_picture(light: bool) -> &'static str {
+    if light {
+        "mark:start"
+    } else {
+        "mark:start:dark"
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -53,6 +97,9 @@ pub enum What {
     Text { lines: Vec<String>, size: f32, ink: [u8; 3], shade: bool },
     Sign { sign: char, ink: [u8; 3], shade: bool },
     Dot([u8; 3]),
+    /// A rounded tile with a colour in each corner, from the top left round with the clock. They
+    /// go round in `turn_ms`, or stand still at 0. No radius is a quarter of its size.
+    Tile { corners: [[u8; 3]; 4], turn_ms: u32, radius: Option<f32> },
 }
 
 /// A skin with its colours looked up and its sizes in real pixels.
@@ -124,7 +171,7 @@ pub fn plate(skin: &Skin, scale: f32, look_up: &dyn Fn(&str) -> Option<[u8; 3]>)
 /// along the strip.
 pub fn item(cell: &Cell, icon: f32, scale: f32, text: &dyn Fn(&[String]) -> f32) -> layout::Item {
     match &cell.face {
-        Face::Picture(_) | Face::Sign(_) => layout::Item { len: icon, icon: true, spills: true },
+        Face::Picture(_) | Face::Sign(_) | Face::Start(_) => layout::Item { len: icon, icon: true, spills: true },
         Face::Text(lines) => layout::Item { len: text(lines), icon: false, spills: false },
         Face::Space(px) => layout::Item { len: *px as f32 * scale, icon: false, spills: false },
         Face::Divider => layout::Item { len: (1.0 * scale).max(1.0), icon: false, spills: false },
@@ -154,6 +201,8 @@ pub struct Group<'a> {
     pub lifts: &'a [f32],
     /// The cell the keyboard is on.
     pub chosen: Option<usize>,
+    /// Windows' animations are on, so what moves by itself may.
+    pub moving: bool,
 }
 
 /// Where the background of a piece lies, along and across: round all of its cells.
@@ -205,6 +254,23 @@ impl Group<'_> {
                 Face::Text(lines) => {
                     across = s.plate();
                     add(id.clone(), place(span, across), solid, What::Text { lines: lines.clone(), size: self.text_size, ink: ink.colour, shade: ink.shade });
+                }
+                Face::Start(start) => {
+                    let corners = match start.back {
+                        Back::None => None,
+                        Back::Windows => Some(WINDOWS),
+                        Back::Accent => Some([self.accent; 4]),
+                    };
+                    if let Some(corners) = corners {
+                        let turn_ms = if self.moving && start.back == Back::Windows { start.turn_ms } else { 0 };
+                        let radius = (start.radius > 0).then(|| start.radius as f32 * self.scale);
+                        add(format!("{id}/tile"), place(span, icon), solid, What::Tile { corners, turn_ms, radius });
+                    }
+                    // On a tile by its colours, and else by what the group or the piece has behind it.
+                    let light = start.light.unwrap_or_else(|| corners.map_or(ink.colour[0] > 127, |c| ink::light_on(&c)));
+                    // Smaller on a tile, so that the tile is seen around it and between its squares.
+                    let in_by = if corners.is_some() { size * TILE_EDGE } else { 0.0 };
+                    add(id.clone(), place((span.0 + in_by, span.1 - in_by), (icon.0 + in_by, icon.1 - in_by)), solid, What::Picture(start_picture(light).into()));
                 }
                 Face::Space(_) => {}
                 Face::Divider => {
@@ -334,7 +400,7 @@ mod tests {
         let back = plate(skin, 1.0, &|_| None);
         let list: Vec<(&Cell, usize)> = cells.iter().map(|c| (c, 0)).collect();
         let mut out = Vec::new();
-        Group { id: "g", strip: &s, laid: &laid.groups[0], cells: &list, plate: back.as_ref(), pieces: &[], far, scale: 1.0, text_size: 12.0, ink: super::super::ink::PLAIN, inks: &[], accent: [1, 2, 3], lifts: &[], chosen: None }.nodes(24.0, &mut out);
+        Group { id: "g", strip: &s, laid: &laid.groups[0], cells: &list, plate: back.as_ref(), pieces: &[], far, scale: 1.0, text_size: 12.0, ink: super::super::ink::PLAIN, inks: &[], accent: [1, 2, 3], lifts: &[], chosen: None, moving: true }.nodes(24.0, &mut out);
         out
     }
 
@@ -411,7 +477,7 @@ mod tests {
         let laid = s.lay();
         let draw = |lift: f32| {
             let mut out = Vec::new();
-            Group { id: "g", strip: &s, laid: &laid.groups[0], cells: &[(&c, 0)], plate: None, pieces: &[], far: 1.0, scale: 1.0, text_size: 12.0, ink: super::super::ink::PLAIN, inks: &[], accent: [1, 2, 3], lifts: &[lift], chosen: Some(0) }.nodes(24.0, &mut out);
+            Group { id: "g", strip: &s, laid: &laid.groups[0], cells: &[(&c, 0)], plate: None, pieces: &[], far: 1.0, scale: 1.0, text_size: 12.0, ink: super::super::ink::PLAIN, inks: &[], accent: [1, 2, 3], lifts: &[lift], chosen: Some(0), moving: true }.nodes(24.0, &mut out);
             out
         };
         let (rest, up) = (draw(0.0), draw(10.0));
@@ -420,6 +486,93 @@ mod tests {
         assert_eq!(find(&up, "g/0-a/dot-0"), find(&rest, "g/0-a/dot-0"));
         let (ring, icon) = (find(&rest, "g/chosen"), find(&rest, "g/0-a"));
         assert!(ring.0 < icon.0 && ring.1 < icon.1 && ring.2 > icon.2 && ring.3 > icon.3);
+    }
+
+    /// The Start key alone, as it is drawn over `ink` with Windows' animations on or off.
+    fn start(st: Start, ink: Ink, moving: bool) -> Vec<Node> {
+        let c = Cell { face: Face::Start(st), ..cell("start", 0) };
+        let s = strip(Edge::Right, std::slice::from_ref(&c));
+        let laid = s.lay();
+        let mut out = Vec::new();
+        Group { id: "g", strip: &s, laid: &laid.groups[0], cells: &[(&c, 0)], plate: None, pieces: &[], far: 1.0, scale: 1.5, text_size: 12.0, ink, inks: &[], accent: [0, 0x40, 0x80], lifts: &[], chosen: None, moving }.nodes(24.0, &mut out);
+        out
+    }
+
+    #[test]
+    fn the_start_key_has_a_tile_behind_its_sign_when_asked() {
+        use super::super::ink::PLAIN;
+        let plain = Start { back: Back::None, turn_ms: 16_000, light: None, radius: 0 };
+        let dark_ink = Ink { colour: [0; 3], shade: false };
+        let sign = |all: &[Node]| match &all.last().unwrap().what {
+            What::Picture(p) => p.clone(),
+            other => panic!("{other:?}"),
+        };
+        // Without one it is the sign alone, in the tone of the text there.
+        let bare = start(plain, PLAIN, true);
+        assert_eq!((bare.len(), sign(&bare).as_str()), (1, "mark:start"));
+        assert_eq!(sign(&start(plain, dark_ink, true)), "mark:start:dark");
+        assert_eq!(sign(&start(Start { light: Some(true), ..plain }, dark_ink, true)), "mark:start");
+        // Windows' colours go round, under a dark sign, in the very place of the sign.
+        let flag = start(Start { back: Back::Windows, ..plain }, PLAIN, true);
+        assert_eq!((flag.len(), flag[0].id.as_str(), flag[1].id.as_str()), (2, "g/0-start/tile", "g/0-start"));
+        assert_eq!(flag[0].what, What::Tile { corners: WINDOWS, turn_ms: 16_000, radius: None });
+        assert_eq!(sign(&flag), "mark:start:dark");
+        // The sign is smaller than its tile, in the middle of it.
+        let (tile, mark) = (flag[0].rect, flag[1].rect);
+        assert!(mark.0 > tile.0 + 5.0 && mark.1 > tile.1 + 5.0 && (tile.0 + tile.2 - mark.0 - mark.2).abs() < 0.01 && (tile.1 + tile.3 - mark.1 - mark.3).abs() < 0.01);
+        assert_eq!(bare[0].rect, tile, "and without a tile as large as the tile would be");
+        assert_eq!(sign(&start(Start { back: Back::Windows, light: Some(true), ..plain }, PLAIN, true)), "mark:start");
+        // Still when asked, and when Windows' animations are off.
+        for (st, moving) in [(Start { back: Back::Windows, turn_ms: 0, ..plain }, true), (Start { back: Back::Windows, ..plain }, false)] {
+            assert!(matches!(start(st, PLAIN, moving)[0].what, What::Tile { turn_ms: 0, .. }));
+        }
+        // The accent colour is one colour, which has nothing to turn. Its piece's corners count.
+        let accent = start(Start { back: Back::Accent, radius: 8, ..plain }, PLAIN, true);
+        assert_eq!(accent[0].what, What::Tile { corners: [[0, 0x40, 0x80]; 4], turn_ms: 0, radius: Some(12.0) });
+        assert_eq!(sign(&accent), "mark:start");
+    }
+
+    #[test]
+    fn the_colours_of_a_tile_go_round_its_corners() {
+        for quarters in 0..9 {
+            let now: Vec<[u8; 3]> = (0..4).map(|corner| turned(&WINDOWS, corner, quarters)).collect();
+            // All four are there at every quarter, each one corner further than before.
+            assert!(WINDOWS.iter().all(|c| now.contains(c)));
+            assert_eq!(now[(quarters + 1) % 4], WINDOWS[1]);
+        }
+        assert_eq!(turned(&WINDOWS, 2, 4), WINDOWS[2]);
+    }
+
+    #[test]
+    fn an_icon_grows_away_from_the_edge_and_stays_where_it_is_across() {
+        for edge in [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom] {
+            let cells: Vec<Cell> = (0..6).map(|n| cell(&format!("app{n}"), 0)).collect();
+            let s = strip(edge, &cells);
+            let rest = s.lay().groups[0].clone();
+            let list: Vec<(&Cell, usize)> = cells.iter().map(|c| (c, 0)).collect();
+            let draw = |laid: &Laid| {
+                let mut out = Vec::new();
+                Group { id: "g", strip: &s, laid, cells: &list, plate: None, pieces: &[], far: 1.0, scale: 1.0, text_size: 12.0, ink: super::super::ink::PLAIN, inks: &[], accent: [1, 2, 3], lifts: &[], chosen: None, moving: true }.nodes(24.0, &mut out);
+                out
+            };
+            // The side towards the screen edge, and how far the icon goes from there.
+            let near = |r: RectF| match edge {
+                Edge::Left => (r.0, r.2 - r.0),
+                Edge::Right => (-r.2, r.2 - r.0),
+                Edge::Top => (r.1, r.3 - r.1),
+                Edge::Bottom => (-r.3, r.3 - r.1),
+            };
+            let still = draw(&rest);
+            let mut deepest: f32 = 0.0;
+            for at in [rest.items[0].unwrap().0, rest.items[2].unwrap().0 + 20.0, rest.items[5].unwrap().1 - 1.0] {
+                for (a, b) in still.iter().zip(draw(&s.grown(&rest, &[true; 6], at, 1.0))) {
+                    assert_eq!(near(a.rect).0, near(b.rect).0, "{edge:?}");
+                    assert!(near(b.rect).1 >= near(a.rect).1 - 0.01);
+                    deepest = deepest.max(near(b.rect).1);
+                }
+            }
+            assert!(deepest > 70.0);
+        }
     }
 
     #[test]

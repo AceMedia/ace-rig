@@ -5,6 +5,7 @@
 //! is there, and comes back at once when the dock is not, whatever the reason.
 
 pub mod apps;
+pub mod grow;
 pub mod ink;
 pub mod keys;
 pub mod lanes;

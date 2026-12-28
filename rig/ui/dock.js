@@ -47,6 +47,10 @@ DockLook.setBorder = (s, on, kept) => {
   s.border ||= kept.border || 1;
   if (DockLook.clear(s.border_colour)) s.border_colour = '#ffffff33';
 };
+// How the Start key is drawn in the preview: what is behind its sign, if anything.
+DockLook.start = (options) => 'start' + (['windows', 'accent'].includes(options?.back) ? ' ' + options.back : '');
+// A time for growing or getting small again.
+DockLook.ms = (v) => (v ? v + ' ms' : 'At once');
 // The first time, the way back is shown before the taskbar goes. Afterwards the switch just works.
 DockLook.asksFirst = (state, on) => on && !state.dock.kept;
 // What the box "Keep this dock?" does with a new state: open it, close it, or leave it as it is.
@@ -277,7 +281,7 @@ const dockPage = (() => {
     const square = (cls) => { const i = el('i', { class: cls }); i.style.width = i.style.height = size(s.icon); return i; };
     if (p.kind === 'apps') return Array.from({ length: 5 }, (_, n) => square('app a' + n));
     if (p.kind === 'tray') return Array.from({ length: 3 }, () => square('tray'));
-    if (p.kind === 'launcher') return [square('start')];
+    if (p.kind === 'launcher') return [square(DockLook.start(p.options))];
     if (p.kind === 'folder' || p.kind === 'bin') return p.kind === 'folder' && !p.options.path ? [] : [square('app ' + p.kind)];
     const marks = DockLook.marks(p.kind, p.options, onSide(s.edge));
     if (marks) return marks.map(([what, isText]) => {
@@ -366,7 +370,11 @@ const dockPage = (() => {
         toggle(k + '/date', 'Date', '', p.options.date !== false, (v) => set('date', v)),
         toggle(k + '/stacked', 'Date below the time', 'Always so down a side.', !!p.options.stacked, (v) => set('stacked', v))],
       tray: () => [toggle(k + '/hidden', 'Hidden icons too', 'Off: they are behind a button, as on Windows\' own taskbar.', !!p.options.hidden, (v) => set('hidden', v))],
-      spacer: () => [slider(k + '/size', 'Width', '', { get v() { return p.options.size ?? 12; }, set v(n) { p.options = { ...p.options, size: n }; } }, 'v', 1, 200)],
+      spacer: () => [slider(k + '/size', 'Size', 'A gap with nothing in it: it sets things apart as a divider does, without the line.', { get v() { return p.options.size ?? 12; }, set v(n) { p.options = { ...p.options, size: n }; } }, 'v', 1, 200)],
+      launcher: () => [
+        choice(k + '/back', 'Behind the sign', 'A tile as large as the icon. Windows\' colours go round its corners.', [['none', 'Nothing'], ['windows', 'Windows\' colours'], ['accent', 'Windows accent colour']], p.options.back || 'none', (v) => set('back', v)),
+        ...(p.options.back === 'windows' ? [choice(k + '/motion', 'The colours move', 'Still when animations are off in Windows, and nothing runs while the strip is out of view.', [['slow', 'Slowly'], ['lively', 'Lively'], ['still', 'Not at all']], p.options.motion || 'slow', (v) => set('motion', v))] : []),
+        choice(k + '/contrast', 'Sign', 'It has a thin line of the other tone around it, so it is seen on anything.', [['auto', 'Light or dark by what is behind it'], ['light', 'Light'], ['dark', 'Dark']], p.options.contrast || 'auto', (v) => set('contrast', v))],
     }[p.kind]?.() || [];
     return el('details', { class: 'dock-piece', open: opened.has(k), ontoggle: (e) => (e.target.open ? opened.add(k) : opened.delete(k)) },
       el('summary', {}, el('b', {}, name), kind?.ready ? null : el('span', { class: 'muted small' }, ' In a later version'), orderKeys(g.pieces, i, name, (next) => { g.pieces = next; opened.clear(); changed(true); })),
@@ -440,6 +448,8 @@ const dockPage = (() => {
       slider('icon', 'Icon size', 'At most 12 less than the strip, so the dots of open windows have room.', s, 'icon', 12, 128),
       slider('grow', 'Icon growth', 'How large an icon gets under the pointer.', s, 'grow', 100, 250, (v) => (v === 100 ? 'Off' : v + '%'), 5),
       s.grow > 100 ? slider('reach', 'Growth reaches', 'How many neighbours swell with it.', s, 'reach', 10, 60, (v) => (v / 10).toFixed(1) + ' icons', 5) : null,
+      s.grow > 100 ? slider('grow_in', 'Growing takes', 'Not when animations are off in Windows.', s, 'grow_in_ms', 0, 1000, DockLook.ms, 10) : null,
+      s.grow > 100 ? slider('grow_out', 'Getting small again takes', 'Longer than growing leaves a trail of larger icons behind the pointer.', s, 'grow_out_ms', 0, 1000, DockLook.ms, 10) : null,
       slider('margin', 'Gap to the screen edge', '', s, 'margin', 0, 80),
       slider('split', 'Gap between groups', '', s, 'split', 0, 400),
       slider('ends', 'Kept free at both ends', '', s, 'ends', 0, 400),

@@ -83,6 +83,13 @@ pub fn over(layers: &[Layer], area: RectF) -> Ink {
     Ink { colour, shade: white.max(black) < ENOUGH && layers.iter().any(|l| l.picture.is_some()) }
 }
 
+/// Whether a light sign stands out more than a dark one from every one of these colours: the
+/// worst of them decides.
+pub fn light_on(backs: &[[u8; 3]]) -> bool {
+    let worst = |ink: [u8; 3]| backs.iter().map(|b| contrast(ink, *b)).fold(f32::MAX, f32::min);
+    worst([255; 3]) >= worst([0; 3])
+}
+
 /// A soft patch the size of a drawing, solid under the text in its middle and gone at the sides.
 pub fn shade(width: u32, height: u32, text: (f32, f32), soft: f32, ink: [u8; 3]) -> Pixels {
     let light = if ink[0] > 127 { 0.0 } else { 255.0 };
@@ -154,6 +161,16 @@ mod tests {
         let at = (0.0, 0.0, 50.0, 50.0);
         let layers = [Layer { plate: &white, rect: at, picture: None }, Layer { plate: &black, rect: at, picture: Some(&clear) }];
         assert_eq!(over(&layers, at), Ink { colour: [255; 3], shade: false });
+    }
+
+    #[test]
+    fn a_sign_takes_the_tone_that_stands_out_from_all_that_is_behind_it() {
+        assert!(light_on(&[[0x10, 0x20, 0x60]]) && !light_on(&[[0xff, 0xe0, 0x80]]));
+        // One pale colour among dark ones is enough for a dark sign: white would be lost on it.
+        assert!(light_on(&[[0, 0, 0x80], [0x30, 0, 0]]) && !light_on(&[[0, 0, 0x80], [0xff, 0xf0, 0xa0]]));
+        // Windows' four colours: white is weak on the yellow and the green.
+        assert!(!light_on(&super::super::scene::WINDOWS));
+        assert!(light_on(&[]), "over nothing at all, as text");
     }
 
     #[test]

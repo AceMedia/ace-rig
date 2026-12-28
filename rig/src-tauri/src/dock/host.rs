@@ -9,6 +9,7 @@
 //! take a second.
 
 use super::apps::{self, Act, App, Press, Window};
+use super::grow::{Swell, Times};
 use super::ink::{self, Ink, Layer};
 use super::keys::{self, Key, Stop};
 use super::lanes;
@@ -23,7 +24,7 @@ use super::preview::{tile_at, Preview};
 use super::reader::{self, Board};
 use super::scene::{self, beside, item, plate, Cell, Face, Node, Plate, What};
 use super::shell::{self, wide, Shell};
-use super::show::{covered, full_screen, Around, Over, Part, Ramp};
+use super::show::{covered, full_screen, Around, Over, Part};
 use super::signs::{Jump, Ways};
 use super::{room, visit};
 use crate::dock_tray::{self, Outcome, SystemPanel, TrayAction, TraySource};
@@ -50,8 +51,6 @@ const EDGE: f32 = 2.0;
 const SLACK: f32 = 48.0;
 /// How often the pointer is looked at while nothing moves, as the hidden taskbar does.
 const IDLE_MS: u32 = 25;
-/// Growth comes and goes in this time.
-const GROW_MS: u32 = 120;
 /// The pointer rests on something this long before its name is shown,
 const LABEL_MS: u64 = 80;
 /// and this long on an app before its windows are.
@@ -393,9 +392,13 @@ fn worker(shared: &Arc<Shared>, orders: Orders, jobs: mpsc::Receiver<Job>, ask: 
             load(shared, key, shell::far(&path) || shell::far(&own), move || shell::picture(&id, &path, &own, side));
             beat();
         }
-        if sent.get(pieces::START_PICTURE).map(|k| k.1) != Some(side) {
-            sent.insert(pieces::START_PICTURE.into(), (String::new(), side));
-            pictures.push((pieces::START_PICTURE.into(), pieces::start_mark(side)));
+        // The Start sign in both its tones: which is shown depends on what is behind it.
+        for light in [true, false] {
+            let name = scene::start_picture(light);
+            if sent.get(name).map(|k| k.1) != Some(side) {
+                sent.insert(name.into(), (String::new(), side));
+                pictures.push((name.into(), pieces::start_mark(side, light)));
+            }
         }
         // Behind strips and groups. One that is no longer used is asked for anew if it comes back.
         let backs: Vec<&String> = dock.skins().map(|s| &s.picture).filter(|p| !p.is_empty()).collect();
@@ -881,9 +884,7 @@ struct Group {
     /// What its pieces want to know while they are in view.
     needs: u32,
     part: Part,
-    grow: Ramp,
-    /// Where the pointer last was along the strip, so growth goes away where it was.
-    at: f32,
+    grow: Swell,
     /// As it is drawn now.
     now: Laid,
     touch: Own,
@@ -1281,8 +1282,7 @@ impl Desk<'_> {
                         needs: g.pieces.iter().fold(0, |all, p| all | pieces::needs(p)),
                         previews: g.pieces.iter().find(|p| p.kind == "apps").is_none_or(|p| p.flag("previews", true)),
                         part,
-                        grow: Ramp::default(),
-                        at: 0.0,
+                        grow: Swell::default(),
                         now: Laid::default(),
                         touch,
                         touch_at: None,
@@ -1370,7 +1370,7 @@ impl Desk<'_> {
                 for (n, (c, _, piece)) in g.cells.iter().enumerate() {
                     let span = laid.items.get(n).copied().flatten();
                     inks.push(match (&c.face, span) {
-                        (Face::Text(_) | Face::Sign(_), Some(span)) => {
+                        (Face::Text(_) | Face::Sign(_) | Face::Start(_), Some(span)) => {
                             let mut all = base.clone();
                             if let Some(p) = g.pieces.get(*piece).and_then(|p| p.as_ref()) {
                                 let spans = g.cells.iter().zip(&laid.items).filter(|(c, _)| c.2 == *piece).filter_map(|(_, s)| *s);
@@ -1466,12 +1466,15 @@ impl Desk<'_> {
                 }
                 if let Some(h) = hit {
                     spot = Some(Spot { strip: sn, group: gn, hit: h });
-                    g.at = along;
                 }
-                let strength = g.grow.step(now, hit.is_some(), if self.animate { GROW_MS } else { 0 });
-                busy |= g.grow.moving();
+                // By where the icons rest and not by where they are drawn, or growth would move
+                // what it is measured from.
+                let over = if here && g.far > 0.0 { s.strip.over(rest, at) } else { None };
+                let times = if self.animate { Times { up: s.model.grow_in_ms, down: s.model.grow_out_ms } } else { Times { up: 0, down: 0 } };
                 let icons: Vec<bool> = s.strip.groups[gn].items.iter().map(|i| i.icon).collect();
-                g.now = s.strip.grown(rest, &icons, g.at, strength);
+                let (grown, moving) = g.grow.step(&s.strip, rest, &icons, over, now, times);
+                busy |= moving;
+                g.now = grown;
                 if g.far > 0.0 {
                     let cells: Vec<(&Cell, usize)> = g.cells.iter().map(|c| (&c.0, c.2)).collect();
                     let pieces = &s.model.groups[gn].pieces;
@@ -1482,7 +1485,7 @@ impl Desk<'_> {
                     let lifts: Vec<f32> = if self.jumps.is_empty() { Vec::new() } else { g.cells.iter().map(|c| jump(c).map_or(0.0, |h| h * scene::JUMP * s.strip.icon)).collect() };
                     busy |= !self.jumps.is_empty() && g.cells.iter().any(|c| jump(c).is_some());
                     let chosen = self.keys.as_ref().and_then(|k| k.at.as_ref()).filter(|at| at.0 == g.id).and_then(|at| g.cells.iter().position(|c| key_of(c) == at.1));
-                    scene::Group { id: &g.id, strip: &s.strip, laid: &g.now, cells: &cells, plate: g.plate.as_ref(), pieces: &g.pieces, far: g.far, scale: s.scale, text_size: s.text, ink: g.ink, inks: &g.inks, accent: self.accent, lifts: &lifts, chosen }.nodes(s.halo, &mut nodes);
+                    scene::Group { id: &g.id, strip: &s.strip, laid: &g.now, cells: &cells, plate: g.plate.as_ref(), pieces: &g.pieces, far: g.far, scale: s.scale, text_size: s.text, ink: g.ink, inks: &g.inks, accent: self.accent, lifts: &lifts, chosen, moving: self.animate }.nodes(s.halo, &mut nodes);
                     needs |= g.needs;
                 }
                 // The part that takes the pointer. Pushed against the edge it still counts.
@@ -1513,6 +1516,8 @@ impl Desk<'_> {
                     // Gone altogether, so that nothing of ours lies over a game.
                     s.paint.hide();
                     s.nodes.clear();
+                    // And nothing goes on moving for a strip nobody sees.
+                    s.canvas.rest()?;
                 }
                 continue;
             }
@@ -2106,6 +2111,10 @@ pub(super) mod tests {
             }
             if needs == pc::need::WEATHER {
                 k.weather = SKY.look(weather::now(), weather::offset(), &|| true);
+                return;
+            }
+            if needs == pc::need::BIN {
+                k.bin = Some(false);
                 return;
             }
             assert_eq!(needs, pc::need::SYSTEM, "only what the pieces show");
@@ -2871,6 +2880,78 @@ pub(super) mod tests {
         });
     }
 
+    /// The owner's strip down the right edge with no background: Start on Windows' colours, a
+    /// space, a few pinned apps, a divider and the bin. Run by hand. `START_FIRST` and
+    /// `START_LATER` name two pictures half a turn of the colours apart, `START_GROWN` one with
+    /// the pointer resting on an app, and `START_TRAIL` one just after it went on to another.
+    #[test]
+    #[ignore]
+    fn draws_the_start_key_on_windows_colours_with_a_space_beside_it() {
+        with_dock("dock-start", |all| {
+            let pin = |path: &str| Pin { id: path.to_lowercase(), name: path.rsplit('\\').next().unwrap().into(), path: path.into(), ..Pin::default() };
+            let mut dock = side(Show::Always, Show::Always);
+            dock.pins = [r"C:\Windows\explorer.exe", r"C:\Windows\notepad.exe", r"C:\Windows\System32\cmd.exe", r"C:\Windows\regedit.exe", r"C:\Windows\System32\taskmgr.exe"].into_iter().map(pin).collect();
+            let s = &mut dock.strips[0];
+            (s.thickness, s.margin, s.icon, s.grow, s.reach) = (44, 10, 32, 160, 25);
+            s.groups.truncate(1);
+            s.groups[0].skin = Skin::none();
+            let start = Piece::of("launcher").with("back", "windows").with("motion", "lively");
+            s.groups[0].pieces = vec![start, Piece::of("spacer").with("size", 14), Piece::of("apps"), Piece::of("divider"), Piece::of("bin")];
+            let run = Run::start(all, dock);
+            soon("it stands", || shown(PAINT_CLASS).len() == 1 && shown(TOUCH_CLASS).len() == 1);
+            std::thread::sleep(Duration::from_millis(2500));
+            let keep = |name: &str| {
+                let (w, r) = shown(PAINT_CLASS)[0];
+                let d = picture_of(w, r).unwrap();
+                keep_picture(name, r, &d);
+                (r, d)
+            };
+            let (r, first) = keep("START_FIRST");
+            // Lively is once round in five seconds, so by now each colour is in the corner opposite.
+            std::thread::sleep(Duration::from_millis(2500));
+            let (_, later) = keep("START_LATER");
+            let touch = shown(TOUCH_CLASS)[0].1;
+            // The tile is the first thing in the group: its corners, a few pixels in.
+            let side = 32;
+            let (left, top) = (touch.2 - 10 - 6 - side - r.0, touch.1 + 8 - r.1);
+            let at = |d: &[u8], x: i32, y: i32| {
+                let i = ((y * (r.2 - r.0) + x) * 4) as usize;
+                [d[i + 2], d[i + 1], d[i]]
+            };
+            for (name, x, y) in [("top left", left + 9, top + 3), ("top right", left + side - 10, top + 3), ("bottom right", left + side - 10, top + side - 4), ("bottom left", left + 9, top + side - 4)] {
+                println!("START {name}: {:?} and 2.5 s later {:?}", at(&first, x, y), at(&later, x, y));
+            }
+            let lit = first.chunks_exact(4).filter(|p| p[..3] != [0, 0, 0]).count();
+            assert!(lit > 1000 && !run.ended.load(Ordering::SeqCst));
+
+            // On the second app, long enough for it to have grown.
+            let rest = touch;
+            let app = |n: i32| ((rest.0 + rest.2) / 2, rest.1 + 8 + 38 + 20 + n * 38 + 16);
+            point_at(app(1));
+            soon("it grows", || shown(TOUCH_CLASS)[0].1 .3 - shown(TOUCH_CLASS)[0].1 .1 > rest.3 - rest.1 + 10);
+            std::thread::sleep(Duration::from_millis(800));
+            keep("START_GROWN");
+            point_at(app(4));
+            std::thread::sleep(Duration::from_millis(70));
+            keep("START_TRAIL");
+            // Slowly down over two apps, out of reach of the top: the far end of the row is the
+            // top of this window.
+            point_at(app(2));
+            std::thread::sleep(Duration::from_millis(1200));
+            let (mut low, mut high) = (i32::MAX, i32::MIN);
+            for y in app(2).1..app(4).1 {
+                point_at((app(1).0, y));
+                std::thread::sleep(Duration::from_millis(30));
+                let top = shown(TOUCH_CLASS)[0].1 .1;
+                (low, high) = (low.min(top), high.max(top));
+            }
+            println!("START the far end of the row lay between {low} and {high} while the pointer crossed two apps");
+            point_at(middle(run.screen));
+            soon("it is as small as before", || shown(TOUCH_CLASS)[0].1 == rest);
+            run.stop();
+        });
+    }
+
     #[test]
     fn a_picture_grain_and_the_cassette_are_drawn() {
         with_dock("dock-looks", |all| {
@@ -2945,7 +3026,7 @@ pub(super) mod tests {
                 register();
                 let w = window(PAINT_CLASS, "", WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT).unwrap();
                 let mut c = Canvas::new(&p, w as isize).unwrap();
-                p.set_picture("x", pieces::start_mark(70));
+                p.set_picture("x", pieces::start_mark(70, true));
                 let node = |id: &str, what| Node { id: id.into(), rect: (0.0, 0.0, 70.0, 70.0), opacity: 1.0, what };
                 c.show(&mut p, (0, 0), &[node("a", What::Picture("x".into()))]).unwrap();
                 say("one picture");

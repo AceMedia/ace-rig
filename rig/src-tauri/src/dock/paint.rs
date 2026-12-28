@@ -4,10 +4,13 @@
 //! sets places and sizes; pictures and text are drawn once, with Direct2D, and again only when
 //! they change. At rest nothing runs here at all. The blur behind glass is Windows' own host
 //! backdrop, cut to a rounded shape of any radius.
+//!
+//! One thing moves by itself: the colours of a tile that turns. The compositor does that, with
+//! no code of ours in any frame, and only while the tile is in view.
 
 use super::ink;
 use super::pixels::{cassette, grain, halo, Pixels};
-use super::scene::{Node, Plate, What};
+use super::scene::{turned, Node, Plate, What};
 use super::squircle::{self, Step};
 use crate::colour::{Colour, Fill};
 use std::collections::HashMap;
@@ -362,6 +365,46 @@ impl Painter {
         Ok(PlateView { root, body, shape, layers, back, noise, housing, soft, border, size: Vector2::default() })
     }
 
+    /// A rounded tile with a colour in each corner. Two blends lie on each other: one from the
+    /// top left to the bottom right, and one between the other two corners that is clear in its
+    /// middle. With `turn_ms` the compositor takes the colours round the corners, for ever.
+    fn tile(&self, corners: &[[u8; 3]; 4], turn_ms: u32) -> Result<TileView> {
+        let root = self.compositor.CreateContainerVisual()?;
+        let clip = self.compositor.CreateRoundedRectangleGeometry()?;
+        root.SetClip(&self.compositor.CreateGeometricClipWithGeometry(&clip)?)?;
+        // Where along its blend, which corner, and how solid.
+        let blends: [(&[(f32, usize, u8)], (f32, f32), (f32, f32)); 2] = [(&[(0.0, 0, 255), (1.0, 2, 255)], (0.0, 0.0), (1.0, 1.0)), (&[(0.0, 1, 255), (0.5, 1, 0), (0.5, 3, 0), (1.0, 3, 255)], (1.0, 0.0), (0.0, 1.0))];
+        let mut layers = Vec::new();
+        for (stops, from, to) in blends {
+            let brush = self.compositor.CreateLinearGradientBrush()?;
+            brush.SetMappingMode(CompositionMappingMode::Relative)?;
+            brush.SetStartPoint(Vector2 { X: from.0, Y: from.1 })?;
+            brush.SetEndPoint(Vector2 { X: to.0, Y: to.1 })?;
+            for (at, corner, alpha) in stops {
+                let after = |quarters: usize| {
+                    let [r, g, b] = turned(corners, *corner, quarters);
+                    Color { A: *alpha, R: r, G: g, B: b }
+                };
+                let stop = self.compositor.CreateColorGradientStopWithOffsetAndColor(*at, after(0))?;
+                if turn_ms > 0 {
+                    let round = self.compositor.CreateColorKeyFrameAnimation()?;
+                    let even = self.compositor.CreateLinearEasingFunction()?;
+                    for quarters in 0..=4 {
+                        round.InsertKeyFrameWithEasingFunction(quarters as f32 / 4.0, after(quarters), &even)?;
+                    }
+                    round.SetDuration(windows::Foundation::TimeSpan { Duration: turn_ms as i64 * 10_000 })?;
+                    round.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+                    stop.StartAnimation(&HSTRING::from("Color"), &round)?;
+                }
+                brush.ColorStops()?.Append(&stop)?;
+            }
+            let layer = self.sprite(&brush, Vector2::default())?;
+            root.Children()?.InsertAtTop(&layer)?;
+            layers.push(layer);
+        }
+        Ok(TileView { root, clip, layers })
+    }
+
     fn shape(&self, eased: bool) -> Result<Shape> {
         Ok(if eased { Shape::Eased(self.compositor.CreatePathGeometry()?) } else { Shape::Round(self.compositor.CreateRoundedRectangleGeometry()?) })
     }
@@ -512,9 +555,30 @@ impl PlateView {
     }
 }
 
+/// A tile with a colour in each corner.
+struct TileView {
+    root: ContainerVisual,
+    clip: CompositionRoundedRectangleGeometry,
+    layers: Vec<SpriteVisual>,
+}
+
+impl TileView {
+    fn fit(&self, size: Vector2, radius: Option<f32>) -> Result<()> {
+        self.root.SetSize(size)?;
+        for layer in &self.layers {
+            layer.SetSize(size)?;
+        }
+        self.clip.SetSize(size)?;
+        let short = size.X.min(size.Y);
+        let r = radius.unwrap_or(short / 4.0).min(short / 2.0);
+        self.clip.SetCornerRadius(Vector2 { X: r, Y: r })
+    }
+}
+
 enum View {
     Plate(Box<PlateView>),
     Sprite(SpriteVisual),
+    Tile(TileView),
 }
 
 struct Kept {
@@ -530,6 +594,7 @@ impl Kept {
         match &self.view {
             View::Plate(p) => p.root.cast(),
             View::Sprite(s) => s.cast(),
+            View::Tile(t) => t.root.cast(),
         }
     }
 }
@@ -587,6 +652,7 @@ impl Canvas {
             match (&mut k.view, &n.what) {
                 (View::Plate(p), What::Plate(plate)) => p.fit(painter, plate, size)?,
                 (View::Sprite(s), _) => s.SetSize(size)?,
+                (View::Tile(t), What::Tile { radius, .. }) => t.fit(size, *radius)?,
                 _ => {}
             }
         }
@@ -604,6 +670,18 @@ impl Canvas {
         Ok(())
     }
 
+    /// Lets go of what moves by itself, for a window that is put away. It is made anew, and
+    /// moves again, with the next picture that has it.
+    pub fn rest(&mut self) -> Result<()> {
+        let moves = |k: &Kept| matches!(k.what, What::Tile { turn_ms, .. } if turn_ms > 0);
+        if self.kept.values().any(moves) {
+            self.kept.retain(|_, k| !moves(k));
+            self.root.Children()?.RemoveAll()?;
+            self.order.clear();
+        }
+        Ok(())
+    }
+
     fn make(painter: &mut Painter, n: &Node, drawn: (u32, u32)) -> Result<View> {
         let none = Vector2::default();
         Ok(match &n.what {
@@ -612,6 +690,7 @@ impl Canvas {
                 let v = painter.sprite(&painter.compositor.CreateColorBrushWithColor(colour(Colour::rgb(*c)))?, none)?;
                 View::Sprite(v)
             }
+            What::Tile { corners, turn_ms, .. } => View::Tile(painter.tile(corners, *turn_ms)?),
             What::Picture(name) => {
                 // Not there yet: an empty place, filled when its picture comes.
                 let Some(p) = painter.pictures.get(name).cloned() else { return Ok(View::Sprite(painter.compositor.CreateSpriteVisual()?)) };

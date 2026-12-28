@@ -762,6 +762,8 @@ body.popup .toast { left: 12px; right: 12px; bottom: 12px; max-width: none; tran
 .dock-prev-group i.a4 { background: #9a7bd0; }
 .dock-prev-group i.tray { border-radius: 50%; background: #c9cad2; transform: scale(.6); }
 .dock-prev-group i.start { background: conic-gradient(#f0f2f4 0 25%, #c3cad4 0 50%, #f0f2f4 0 75%, #c3cad4 0); }
+.dock-prev-group i.start:is(.windows, .accent) { background: conic-gradient(#12121299 0 25%, #0000 0 50%, #12121299 0 75%, #0000 0) center / 62% 62% no-repeat, conic-gradient(from 45deg, #7fba00, #ffb900 25%, #00a4ef 50%, #f25022 75%, #7fba00); }
+.dock-prev-group i.start.accent { background-image: conic-gradient(#f0f2f4 0 25%, #c3cad4 0 50%, #f0f2f4 0 75%, #c3cad4 0), linear-gradient(var(--accent), var(--accent)); }
 .dock-prev-group i.folder { background: #e8c15a; border-radius: 12%; }
 .dock-prev-group i.bin { background: #aab4c2; border-radius: 12% 12% 28% 28%; }
 .dock-prev-group .sign { flex: none; display: grid; place-items: center; color: #f0f0f4; font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets"; line-height: 1; }

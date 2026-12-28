@@ -19,6 +19,7 @@ Saved in `settings.json` under `dock`; `rig/src-tauri/src/dock/model.rs` is the 
 | strips, groups in a strip, pieces in a group, pins | 12, 12, 40, 200 | the side split |
 | `thickness`, `margin`, `ends`, `split` | 20-200, 0-80, 0-400, 0-400 px | 64, 8, 8, 12 |
 | `icon`, `grow`, `reach` | 12 to the thickness less 12 (room for the dots of open windows), 100-250 %, 1-6 icons (saved times ten) | 44, 100, 2.5 |
+| `grow_in_ms`, `grow_out_ms` | 0-1000 ms each; 0 is at once | 90, 260 |
 | `show` | `hide`, `cover`, `always`; a group may differ from its strip | `hide` |
 | `reserve` | windows maximise beside it; only with `always` | off |
 | `radius`, `border`, `shadow`, `glow` | 0-200, 0-12, 0-60, 0-60 px | 0 |
@@ -30,6 +31,15 @@ Sizes are pixels at 100% scaling. Unreadable entries fall back on their own and 
 A squircle is the rounded rectangle of Apple's devices: the corner begins to turn about 1.53 times the radius from the corner of the rectangle, and is three curves long (`dock/squircle.rs`). On a side shorter than that twice over the radius is made smaller, so the two corners just meet. `paint.rs` cuts the background and runs the border along that outline as a path, made anew when the size changes; a round corner stays Windows' own rounded rectangle. Shadow and glow keep their round shape, which is not told apart under their softness. The preview on the page draws it with CSS (`corner-shape: squircle`), which is a little fuller in the corner than the dock's. The wait, stay and slide times are the taskbar's own saved ones.
 
 A background is drawn in this order: glass, colour or gradient, picture, grain, and then the border or the cassette's frame. With the cassette look the border and the corner radius do not count. A picture is any kind Windows has a preview for; it is taken at 2048 pixels at most, fills the shape and is cut to it. Text and signs are black or white, whichever has more contrast with what is under that very text, picture included, as it is cut and scaled there. What is behind the dock is not known, so black and white are both reckoned with. Where a picture leaves neither at 4.5 to 1, the text gets a soft shade behind it. Over a plain colour or gradient there is no shade: that is the user's own choice. `wallpaper` is the strongest hue in Windows' own wallpaper, looked for every 5 seconds while a look uses it; Ace Rig's live wallpaper is not seen by it.
+
+### Growth under the pointer
+
+An icon grows by the sum of a density around the pointer over its own resting place (`Strip::swell`), and each size goes towards that over time (`dock/grow.rs`): in `grow_in_ms` on the way up and `grow_out_ms` on the way down, so a trail of larger icons follows the pointer. After the whole of its time a size has gone 95% of its way, and within a quarter of a pixel it is there, so every move ends and nothing runs at rest. With animations off in Windows sizes change at once. Both times are on the Dock page beside the growth, while growth is on.
+
+- **Where the pointer is** is measured against the places the icons rest in (`Strip::over`), never against what is drawn, so growth cannot move the thing it is measured from. That place reaches as far from the screen edge as an icon can grow, so the pointer does not fall off between two grown icons. Clicks and names go by what is drawn.
+- **Where the row lies.** What is under the pointer stays about under it, reckoned over one icon and one gap around the pointer (`Strip::swollen`). Before, it was held at the very point, and as gaps do not grow the whole row went to and fro each time the pointer crossed one: 3 px at 160% with icons of 32 and gaps of 6. Now icons out of reach move by about half a pixel, and what the pointer is on is drawn within 2 px of it in a row of icons, and within 5 px at the ends of a row and beside something that does not grow.
+- A pointer that leaves and comes back elsewhere before all is small again takes the row on from where it is drawn.
+- Icons grow away from the screen edge. Their side towards the edge never moves.
 
 A shared layout never holds pins, commands, paths or towns, and whatever of these is in a file is dropped when it is opened. A folder piece opens its path only if it is a folder. A PNG of more than 64 million points is not unpacked. Pictures may only come from a local drive: a network path would make Windows sign in to someone else's computer.
 
@@ -75,7 +85,7 @@ Each strip has one window that is only drawn on and lets the pointer through. Ea
 - `lanes.rs`: threads for what may never answer, one of each for all of Ace Rig, so a dock that starts anew leaves none behind. Pictures from drives in this PC, pictures from other drives and the wallpaper, and the question what plays. A press on a player has a thread of its own, one at a time, and gives up after 3 seconds.
 - `running.rs`, the keeper: watches the dock and has the emergency shortcut. It takes no lock that is held for long and asks no window anything. While the dock is off it sleeps.
 
-Pure and tested without a screen: `model`, `layout`, `show`, `room`, `visit`, `apps`, `pieces`, `signs`, `ink`, `keys`, `scene`, `pixels`, `live`, and the arranging in `preview`. Windows itself is in `shell`, `paint`, `host`, `reader` and part of `pc`, `preview` and `weather`.
+Pure and tested without a screen: `model`, `layout`, `grow`, `show`, `room`, `visit`, `apps`, `pieces`, `signs`, `ink`, `keys`, `scene`, `pixels`, `live`, and the arranging in `preview`. Windows itself is in `shell`, `paint`, `host`, `reader` and part of `pc`, `preview` and `weather`.
 
 ## The pieces
 
@@ -94,9 +104,24 @@ They ask the parts of Ace Rig that already know: `pc::Real` calls `dock_tray`, `
 | Folder | the folder's own picture | a list of 40, newest first or by name; right opens it |
 | Recycle Bin | full or empty | open; the menu empties it, and Windows asks |
 | Search, overview, show desktop | sign | Win+S, Win+Tab, Win+D |
+| Space | nothing: a gap of `size` px, 1-400, 12 unless told | nothing |
 | Weather | drawing, temperature, high and low | a menu: choose the town, MET Norway's page |
 
 Search, overview and desktops work by Windows' own shortcuts, sent as keys: there is no public way. They are not sent while the user holds Ctrl, Alt, Shift or the Windows key. The list of desktops is read from Explorer's notes in the registry, which are not documented; without them the piece is one button for the overview.
+
+**The Start key** has three options, all words in its `options`:
+
+| Option | Words, the first unless told | |
+|---|---|---|
+| `back` | `none`, `windows`, `accent` | a tile behind the sign: Windows' four colours (#F25022, #7FBA00, #FFB900, #00A4EF, one in each corner) or the accent colour |
+| `motion` | `slow`, `still`, `lively` | the four colours go round the corners once in 16 or in 5 seconds. Only with `windows` |
+| `contrast` | `auto`, `light`, `dark` | the tone of the sign |
+
+The tile is as large as the icon and grows with it. Its corners have the radius of the piece's own look, or a quarter of its size at 0; the page shows that slider only while the piece has a background of its own. It is two blends on each other, one from the top left to the bottom right and one between the other two corners that is clear in its middle (`Painter::tile`). The compositor takes the colours round: each stop of a blend has a `ColorKeyFrameAnimation` that runs for ever, so no code of Ace Rig runs in any frame. It stands still when animations are off in Windows. When a strip goes out of view, or the group with the tile does, the tile is let go of and made anew when it comes back (`Canvas::rest`).
+
+With `auto` the sign is light or dark by what is behind it: on a tile whichever has the better contrast with the worst of the tile's colours (dark on Windows' four, as white is weak on the yellow), and without a tile as the text of that place is, by the backgrounds of the strip, the group and the piece. What is behind a dock with no background is not known, so there it is light. Either way each square has a thin line of the other tone around it that ends softly, so the sign is also seen where the guess was wrong. An older dock has no options and gets `none` and `auto`: the sign it had, with that line added.
+
+**A gap in place of a divider** is the Space piece (`spacer`): a divider takes one pixel and draws a line, a space takes its `size` and draws nothing. Neither grows, takes a click or has a name. A space is kept where it is put, also at the end of a group.
 
 **After an update a kept dock looks as before.** A dock saved by an older version loses the pieces that version did not draw, and its apps do not begin to jump or carry numbers. New things come when the user picks a layout again or adds them. `SAVED` in `model.rs` is the number behind it.
 
@@ -194,6 +219,8 @@ With a pointer the tests move themselves, as a private desktop has none:
 - A lost graphics device is replaced while nobody touches the dock. The loss is pretended.
 - A window that goes full screen where it stands has the screen within 0.6 seconds, with the worker held up.
 
+- The Start key on Windows' colours beside a space, apps, a divider and the bin, on a strip with no background: read back with PrintWindow twice, 2.5 seconds apart, and the corners of the tile had other colours the second time (`draws_the_start_key_on_windows_colours_with_a_space_beside_it`, run by hand).
+
 For these, and for the room and the notifications, the test was also run without the fix and failed.
 
 - The taskbar code tucks a stand-in taskbar away and gives it back with the windows' room, also from the note alone, as after a crash.
@@ -209,6 +236,8 @@ For these, and for the room and the notifications, the test was also run without
 6. That the preview pictures show the windows. Their place and their clicks are tested, not what is in them.
 7. Several screens, and screens with different scaling.
 8. The keyboard after the shortcut, Narrator, a file from Explorer, the shortcuts that pieces send, and a player.
+9. How growth feels under a real pointer. Its sizes, times and places are tested as numbers, and the tests move a pointer of their own on a private desktop; nobody has watched it on a real one.
+10. What the turning colours of the Start key cost Windows' compositor while a strip always shows, and that they stop for a strip that is covered rather than hidden.
 
 One failure is unexplained: `quitting_midway_leaves_a_taskbar_in_its_place` failed once, when three test programs ran side by side, because the part inside Explorer was refused as "another build". The file times say the library had not changed. Each test program now has its own copy, which rules out a swap but does not prove that was the cause.
 

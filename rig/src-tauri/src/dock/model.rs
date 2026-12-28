@@ -138,6 +138,10 @@ pub struct Strip {
     pub grow: u32,
     /// How far the growth reaches, in icons to each side, times ten.
     pub reach: u32,
+    /// How long an icon takes to grow, in milliseconds. 0 is at once.
+    pub grow_in_ms: u32,
+    /// And to get small again. Longer, so that a trail follows the pointer.
+    pub grow_out_ms: u32,
     pub icon: u32,
     #[serde(deserialize_with = "or_default")]
     pub skin: Skin,
@@ -162,6 +166,8 @@ impl Default for Strip {
             whole_edge: false,
             grow: 100,
             reach: 25,
+            grow_in_ms: 90,
+            grow_out_ms: 260,
             icon: 44,
             skin: Skin::none(),
             groups: Vec::new(),
@@ -483,6 +489,8 @@ fn clean_strips(strips: &mut Vec<Strip>) {
         s.split = s.split.min(400);
         s.grow = s.grow.clamp(100, 250);
         s.reach = s.reach.clamp(10, 60);
+        s.grow_in_ms = s.grow_in_ms.min(1000);
+        s.grow_out_ms = s.grow_out_ms.min(1000);
         // Room on both sides for the dots of open windows, clear of the border and of the icon.
         s.icon = s.icon.clamp(12, s.thickness.saturating_sub(BESIDE_ICON * 2).max(12));
         s.skin.clean();
@@ -773,6 +781,15 @@ mod tests {
         assert_eq!(k.glow_colour.now(&|w| (w == "wallpaper").then_some([1, 2, 3])), Fill::Plain(Colour([1, 2, 3, 255])));
         assert!(local_path(r"C:\a\b.png") && !local_path("//host/x") && !local_path("https://a/b") && !local_path(r"..\a.png"));
     }
+    #[test]
+    fn a_strip_saved_before_growth_had_times_gets_them() {
+        let old: Strip = serde_json::from_value(json!({ "id": "a", "grow": 160, "reach": 25 })).unwrap();
+        assert_eq!((old.grow_in_ms, old.grow_out_ms), (90, 260));
+        let mut all = vec![Strip { grow_in_ms: 0, grow_out_ms: 99_999, ..old }];
+        clean_strips(&mut all);
+        assert_eq!((all[0].grow_in_ms, all[0].grow_out_ms), (0, 1000), "at once is a choice, and nothing takes for ever");
+    }
+
     #[test]
     fn a_dock_from_before_an_update_looks_as_it_did() {
         let kinds = |d: &Dock| d.strips.iter().flat_map(|s| &s.groups).flat_map(|g| &g.pieces).map(|p| p.kind.clone()).collect::<Vec<_>>();
