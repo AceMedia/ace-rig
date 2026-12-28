@@ -274,6 +274,15 @@ mod tests {
         assert!(s.deck.is_empty());
     }
 
+    /// By hand: `cargo test --lib deck -- --ignored`. F13 is on no keyboard here and nothing
+    /// listens for it, so Windows takes the press and nothing happens.
+    #[test]
+    #[ignore]
+    fn windows_takes_a_key_that_nothing_listens_for() {
+        os::press(&shortcut("F13").unwrap()).unwrap();
+        os::press(&shortcut("Shift+F13").unwrap()).unwrap();
+    }
+
     #[test]
     fn only_the_main_window_sets_keys_and_a_press_names_no_command() {
         let text = include_str!("deck.rs");
