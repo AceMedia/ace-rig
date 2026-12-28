@@ -12,6 +12,8 @@ const DASH_KINDS = {
   brightness: { name: 'Brightness', w: 3, h: 1, min: [2, 1], options: [] },
   host: { name: 'Computer', w: 3, h: 3, min: [2, 2], options: [['host', 'Computer', 'hosts', '']] },
   media: { name: 'Now playing', w: 3, h: 2, min: [2, 1], options: [['show', 'Shows', [['all', 'Every player'], ['one', 'The one in front']], 'all']] },
+  volume: { name: 'Volume', w: 3, h: 1, min: [2, 1], options: [['mute', 'Mute key', 'bool', true]] },
+  mixer: { name: 'Mixer', w: 3, h: 3, min: [2, 2], options: [['show', 'Shows', [['all', 'Every app'], ['active', 'Only what sounds now']], 'all'], ['main', 'Main volume', 'bool', false]] },
   keys: { name: 'Mute and lock', w: 3, h: 1, min: [2, 1], options: [['mute', 'Mute', 'bool', true], ['lock', 'Lock', 'bool', true]] },
 };
 // What a tile is set to, or the kind's own default.
