@@ -96,6 +96,24 @@ pub async fn quick_mode(app: AppHandle, window: WebviewWindow, id: String) -> Re
     .await
 }
 
+/// The listed game that runs now, if any.
+#[tauri::command]
+pub fn game_now() -> Option<String> {
+    crate::game::running()
+}
+
+/// A mode chosen for the game that runs: it goes off again when the game closes, as one that a
+/// rule turned on does. Without a game it is a mode chosen by hand.
+#[tauri::command]
+pub async fn game_mode(app: AppHandle, window: WebviewWindow, id: String) -> Result<Quick, String> {
+    from_our_controls(window.label())?;
+    off_thread(move || {
+        modes::choose(&app, &id, &crate::game::running().unwrap_or_default())?;
+        Ok(state(&app))
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn quick_mode_edit(app: AppHandle, window: WebviewWindow, mode: modes::Mode) -> Result<Quick, String> {
     from_our_controls(window.label())?;

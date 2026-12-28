@@ -80,3 +80,16 @@ body.dash .dash-tile .ace-range::-webkit-slider-thumb { inline-size: var(--knob)
 .dash-menu-row > .label { color: var(--muted); min-width: 92px; }
 .dash-menu-row .ace-cassette { margin: 0; }
 body.dash .dash-menu .ace-cassette > .cassette-aperture > .btn { min-height: 40px; }
+/* ---------- the game's own view ---------- */
+.dash-game { height: 100%; box-sizing: border-box; padding: 16px 18px; display: grid; grid-template-columns: minmax(300px, 1fr) 2.2fr; gap: 22px; }
+.dash-game-side { min-width: 0; display: grid; align-content: start; justify-items: start; gap: 12px; }
+.dash-game-side .game-name { font-size: 44px; font-weight: 700; line-height: 1.05; overflow-wrap: anywhere; }
+.dash-game-side .game-reads { color: var(--muted); }
+.dash-game-side .why { margin: 0; }
+.dash-game-side .game-mode { display: grid; gap: 8px; justify-items: start; margin-top: 8px; }
+.dash-game-side .game-mode.asking > .label { color: var(--accent); }
+.dash-game-side .btn { min-height: 52px; }
+.dash-game-settings { min-height: 0; overflow-y: auto; touch-action: pan-y; display: grid; align-content: start; gap: 12px; padding-right: 6px; }
+.dash-game-settings .control-group .card { display: grid; grid-template-columns: 1fr 1fr; gap: 0 22px; }
+.dash-game-settings .field.control .help { display: none; }
+.dash-game-keep { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 10px 14px; border: 1px solid var(--accent); }

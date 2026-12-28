@@ -1600,7 +1600,10 @@ fn sampler(app: AppHandle) {
             let rules = effective_rules(&settings);
             let names: Vec<String> = rules.iter().map(|r| r.process.clone()).collect();
             let rule_now = game::find(sys.processes().values().filter_map(|p| p.name().to_str()), &names).and_then(|g| rules.iter().find(|r| r.process == g).cloned());
-            game::set_running(rule_now.as_ref().map(|r| r.process.clone()));
+            if game::set_running(rule_now.as_ref().map(|r| r.process.clone())) {
+                // The dashboard asks about a mode and shows the game's own view.
+                let _ = app.emit("game", game::running());
+            }
             game_watch(&app, &st, rule_now, &game_cfg, running, wsl_mem, settings.game_watch);
             // The VM is a protected process: its CPU time comes from performance counters.
             if running {
@@ -1813,6 +1816,8 @@ pub fn run() {
             quick::quick_power_mode,
             quick::quick_power_plan,
             quick::quick_mode,
+            quick::game_now,
+            quick::game_mode,
             quick::quick_mode_edit,
             quick::quick_pause,
             quick::quick_mute,

@@ -10,6 +10,10 @@ let at = 0;           // the page in view
 let drawn = '';       // what the tiles with keys were last drawn from
 let arranging = false; // the tiles are being moved about, here on the dashboard
 let saving = 0;
+let game = null;       // the listed game that runs now
+let gameView = false;  // its own view is up, in place of the pages
+let gameAsked = false; // the question about a mode has been answered
+let gpu = null, gpuWhy = '', gpuDrawn = '';
 const stage = $('#dash');
 
 // ---------- what each kind draws ----------
@@ -51,7 +55,7 @@ function slider(line) {
   place();
   return line;
 }
-const KINDS = {
+const TILES = {
   clock: {
     make: () => [el('div', { class: 'time' }), el('div', { class: 'date' })],
     fill(box, t) { const [time, date] = clockWords(t); box.classList.toggle('secs', !!dashOption(t, 'seconds')); $('.time', box).textContent = time; $('.date', box).textContent = date; },
@@ -140,17 +144,19 @@ const KINDS = {
 };
 
 // ---------- the page in view ----------
-const tilesNow = () => pages[at]?.tiles.filter((t) => KINDS[t.kind]) || [];
+const tilesNow = () => pages[at]?.tiles.filter((t) => TILES[t.kind]) || [];
 const boxOf = (t) => $(`[data-tile="${CSS.escape(t.id)}"]`, stage);
 
 function build() {
   menu = null; menuOf = null;
+  stage.classList.toggle('gaming', !!(game && gameView));
+  if (game && gameView) { stage.classList.remove('arranging'); redrawKeeping(stage, () => stage.replaceChildren(gameBox())); drawn = ''; gameFill(); return; }
   at = Math.max(0, Math.min(at, pages.length - 1));
   const p = pages[at];
   if (!p) { stage.replaceChildren(); return; }
   const grid = el('div', { class: 'dash-grid', style: `grid-template-columns:repeat(${p.columns},minmax(0,1fr));grid-template-rows:repeat(${p.rows},minmax(0,1fr))` },
-    tilesNow().map((t) => el('section', { class: `dash-tile kind-${t.kind}${t.kind === 'chart' ? ' card metric' : ''}${KINDS[t.kind].keys ? ' chooser' : ''}`, 'data-tile': t.id, 'aria-label': dashTileName(t), style: `grid-column:${t.x + 1} / span ${t.w};grid-row:${t.y + 1} / span ${t.h}` },
-      KINDS[t.kind].keys ? [] : KINDS[t.kind].make(t))));
+    tilesNow().map((t) => el('section', { class: `dash-tile kind-${t.kind}${t.kind === 'chart' ? ' card metric' : ''}${TILES[t.kind].keys ? ' chooser' : ''}`, 'data-tile': t.id, 'aria-label': dashTileName(t), style: `grid-column:${t.x + 1} / span ${t.w};grid-row:${t.y + 1} / span ${t.h}` },
+      TILES[t.kind].keys ? [] : TILES[t.kind].make(t))));
   stage.classList.toggle('arranging', arranging);
   if (arranging) {
     grid.style.setProperty('--cols', p.columns); grid.style.setProperty('--rows', p.rows);
@@ -194,6 +200,85 @@ function arrangeBar(p) {
   done.dataset.k = 'arrange-done';
   return el('div', { class: 'dash-arrange-bar' }, el('span', { class: 'pixel label' }, 'Add'), adds, cassette(done));
 }
+
+// ---------- the game's own view ----------
+// While a listed game runs, this takes the place of the pages: a question about a gaming mode,
+// then the mode's keys, with the graphics card's own game settings beside them. The Dashboard
+// key goes back to the pages, and their menu comes back here. A mode chosen here is the game's:
+// it goes off again when the game closes.
+const GAME_PICTURE = /\.(saturation|brightness|contrast)$/;
+function gameCard() {
+  const a = gpu?.adapters?.find((x) => x.controls.some((c) => c.group === 'Games'));
+  return a && { a, list: a.controls.filter((c) => c.group === 'Games' || GAME_PICTURE.test(c.id)) };
+}
+function pickGameMode(v) {
+  const m = quick.modes, next = m.modes.find((x) => x.id === v), asked = gameAsked;
+  gameAsked = true;
+  if (v === (m.active || '')) { if (!asked) gameDraw(true); return; }
+  if (next?.wsl === 'pause' && snap?.wsl_can_pause && snap?.wsl_running && !quick.paused?.on) { toast(`${next.name} pauses WSL. Turn it on from the tray menu, which asks first.`, true); gameDraw(true); return; }
+  quickDo('game_mode', { id: v });
+}
+async function gpuAnswer(cmd, args) {
+  try { gpu = await invoke(cmd, args); gpuWhy = ''; } catch (e) { toast(e?.message ?? e, true); }
+  gameDraw();
+}
+function gameBox() {
+  const m = quick?.modes, asking = !!m && !gameAsked && !m.active;
+  const modes = !m ? reading() : chooser('game-mode', asking ? `Turn on a gaming mode for ${game}?` : 'Gaming mode', [['', asking ? 'Not now' : 'Off'], ...m.modes.map((x) => [x.id, x.name])], asking ? null : m.active || '', pickGameMode, wait || m.busy);
+  const back = key('Dashboard', () => { gameView = false; build(); }, 'btn-ghost');
+  back.dataset.k = 'game-back';
+  const got = gameCard(), wait5 = gpu?.pending;
+  const keep = wait5 ? el('div', { class: 'dash-game-keep', role: 'status' }, el('span', {}, `${wait5.label} goes back in ${wait5.seconds_left} s unless you keep it.`),
+    cassette(key('Put back', () => gpuAnswer('gpu_undo'), 'btn-ghost'), key('Keep it', () => gpuAnswer('gpu_keep')))) : null;
+  const settings = got
+    ? controlList(got.list, { key: 'game/' + got.a.id, set: async (c, v) => { gpu = await invoke('gpu_set', { adapter: got.a.id, id: c.id, value: v }); }, run: async (c) => { gpu = await invoke('gpu_set', { adapter: got.a.id, id: c.id, value: null }); }, redraw: () => gameDraw(true) })
+    : [el('p', { class: 'why' }, gpuWhy || (gpu ? 'This graphics card offers no game settings that Ace Rig can change. For now they come from AMD cards only.' : 'Asking the graphics card...'))];
+  return el('div', { class: 'dash-game' },
+    el('div', { class: 'dash-game-side' },
+      el('span', { class: 'pixel label' }, 'Game running'), el('div', { class: 'game-name' }, game),
+      el('div', { class: 'game-reads', 'data-reads': '' }),
+      el('p', { class: 'why' }, 'The frame rate cannot be read yet.'),
+      el('div', { class: 'chooser game-mode' + (asking ? ' asking' : '') }, modes),
+      cassette(back)),
+    el('div', { class: 'dash-game-settings' }, keep, settings));
+}
+function gameFill() {
+  const s = snap, box = $('[data-reads]', stage);
+  if (!s || !box) return;
+  const card = cardSays(s);
+  box.textContent = `Processor ${fmtPct(s.host_cpu)}` + (s.gpu_seen ? `, graphics ${fmtPct(s.gpu_load)}` + (card ? ` (${card})` : '') : '');
+}
+// Drawn anew when what it shows has changed, and never under a finger.
+function gameDraw(now) {
+  if (!(game && gameView)) return;
+  const sig = JSON.stringify([gpu, gpuWhy, quick?.modes, wait, gameAsked, game]);
+  if (!now && sig === gpuDrawn) return;
+  if (inUse(stage)) { setTimeout(() => gameDraw(now), 700); return; }
+  gpuDrawn = sig;
+  const top = $('.dash-game-settings', stage)?.scrollTop || 0;
+  redrawKeeping(stage, () => stage.replaceChildren(gameBox()));
+  const list = $('.dash-game-settings', stage);
+  if (list) list.scrollTop = top;
+  gameFill();
+}
+async function loadGpu() {
+  try { gpu = await invoke('gpu_state'); gpuWhy = ''; } catch (e) { gpuWhy = isMissing(e) ? 'This build cannot read the graphics card.' : String(e?.message ?? e); }
+  gameDraw();
+}
+function setGame(name) {
+  name = name || null;
+  if (name === game) return;
+  game = name; gameAsked = false;
+  // Not in the middle of arranging: the view is in the dashboard's menu when that is done.
+  gameView = !!name && !arranging;
+  if (arranging) return;
+  closeMenu();
+  build();
+  if (name) loadGpu();
+}
+// The settings are asked for again now and then, and each second while one waits to be kept.
+let gameTick = 0;
+setInterval(() => { if (game && gameView && (gpu?.pending || ++gameTick % 5 === 0)) loadGpu(); }, 1000);
 
 // ---------- menus ----------
 // A right-click, or a finger held still, opens a menu where it was: on a tile, what the tile
@@ -245,11 +330,11 @@ function boardMenu(x, y) {
     menuRow('Add a chart', DASH_ADDS.filter(([k]) => k === 'chart').map(add)),
     menuRow('Add', DASH_ADDS.filter(([k]) => k !== 'chart').map(add)),
     pages.length > 1 ? menuRow('Page', pages.map((pg, i) => menuKey(pg.name, () => turn(i), i === at))) : null,
-    menuRow(null, [menuKey('Arrange', () => arrange(true)), menuKey('Dashboard page', () => { closeMenu(); invoke('show_main', { tab: 'dash' }).catch((e) => toast(e, true)); })])]);
+    menuRow(null, [game ? menuKey('Game view', () => { gameView = true; build(); loadGpu(); }) : null, menuKey('Arrange', () => arrange(true)), menuKey('Dashboard page', () => { closeMenu(); invoke('show_main', { tab: 'dash' }).catch((e) => toast(e, true)); })])]);
   menuOf = { x, y };
 }
 function menuAt(e) {
-  if (arranging || e.target.closest('.dash-menu')) return;
+  if (arranging || (game && gameView) || e.target.closest('.dash-menu')) return;
   const id = e.target.closest('.dash-tile')?.dataset.tile, t = tilesNow().find((x) => x.id === id);
   if (t) tileMenu(t, e.clientX, e.clientY); else boardMenu(e.clientX, e.clientY);
 }
@@ -261,15 +346,17 @@ function turn(to) {
   build();
 }
 function fill() {
-  for (const t of tilesNow()) { const box = boxOf(t); if (box) KINDS[t.kind].fill?.(box, t); }
+  if (game && gameView) { gameFill(); return; }
+  for (const t of tilesNow()) { const box = boxOf(t); if (box) TILES[t.kind].fill?.(box, t); }
 }
 function drawKeys() {
+  if (game && gameView) { gameDraw(); return; }
   // What is being dragged is newer than what the screen last said.
   if ($('input:active', stage)) { addEventListener('pointerup', () => setTimeout(drawKeys, 700), { once: true }); return; }
   const sig = JSON.stringify([quick && { ...quick, paused: !!quick.paused?.on }, wait, screens, at]);
   if (sig === drawn) return;
   drawn = sig;
-  for (const t of tilesNow().filter((x) => KINDS[x.kind].keys)) { const box = boxOf(t); if (box) redrawKeeping(box, () => box.replaceChildren(...KINDS[t.kind].make(t).filter(Boolean))); }
+  for (const t of tilesNow().filter((x) => TILES[x.kind].keys)) { const box = boxOf(t); if (box) redrawKeeping(box, () => box.replaceChildren(...TILES[t.kind].make(t).filter(Boolean))); }
 }
 
 async function loadQuick() {
@@ -291,7 +378,7 @@ let swipe = null, hold = 0;
 stage.addEventListener('pointerdown', (e) => {
   clearTimeout(hold);
   if (menu && !e.target.closest('.dash-menu')) closeMenu();
-  swipe = arranging || e.target.closest('button, input, select, label, .dash-menu') ? null : [e.clientX, e.clientY];
+  swipe = arranging || (game && gameView) || e.target.closest('button, input, select, label, .dash-menu') ? null : [e.clientX, e.clientY];
   if (swipe) hold = setTimeout(() => { swipe = null; menuAt(e); }, 650);
 });
 stage.addEventListener('pointermove', (e) => { if (swipe && Math.hypot(e.clientX - swipe[0], e.clientY - swipe[1]) > 12) clearTimeout(hold); });
@@ -315,9 +402,9 @@ stage.addEventListener('pointerup', (e) => {
   if (snap.cores) pushSnap(snap);
   pages = await invoke('dash_pages');
   build();
-  setInterval(() => { for (const t of tilesNow()) if (t.kind === 'clock') KINDS.clock.fill(boxOf(t), t); }, 1000);
+  setInterval(() => { for (const t of tilesNow()) if (t.kind === 'clock' && boxOf(t)) TILES.clock.fill(boxOf(t), t); }, 1000);
   listen('snapshot', (e) => { snap = e.payload; pushSnap(snap); fill(); });
-  const hosts = () => { for (const t of tilesNow()) if (t.kind === 'host') KINDS.host.fill(boxOf(t), t); };
+  const hosts = () => { for (const t of tilesNow()) if (t.kind === 'host' && boxOf(t)) TILES.host.fill(boxOf(t), t); };
   invoke('remote_state').then((s) => { remote = s.readings; hosts(); }).catch(() => {});
   listen('remote', (e) => { remote = e.payload; hosts(); });
   // The layout was changed on the Dashboard page.
@@ -329,5 +416,8 @@ stage.addEventListener('pointerup', (e) => {
   loadQuick();
   // A mode was turned on or off somewhere else. The power mode has no such word, so it is asked.
   listen('modes', loadQuick);
+  // A listed game started or closed.
+  listen('game', (e) => setGame(e.payload));
+  invoke('game_now').then(setGame).catch(() => {});
   setInterval(loadQuick, 15000);
 })();
