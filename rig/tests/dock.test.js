@@ -113,6 +113,22 @@ test('the preview shows the pieces that are on, and text only where there is roo
   assert.deepEqual(Look.marks('text', { text: ' ' }, false), []);
 });
 
+test('the Start key shows what is behind its sign, and a time of nothing is at once', () => {
+  assert.equal(Look.start({}), 'start');
+  assert.equal(Look.start(undefined), 'start');
+  assert.equal(Look.start({ back: 'none' }), 'start');
+  assert.equal(Look.start({ back: 'windows', motion: 'lively' }), 'start windows');
+  assert.equal(Look.start({ back: 'accent' }), 'start accent');
+  assert.equal(Look.start({ back: 'x" onload="' }), 'start');
+  assert.deepEqual([Look.ms(0), Look.ms(90), Look.ms(1000)], ['At once', '90 ms', '1000 ms']);
+});
+
+test('the editor offers the times of growth, the Start key\'s look and the size of a space', () => {
+  for (const k of ["slider('grow_in'", "slider('grow_out'", "k + '/back'", "k + '/motion'", "k + '/contrast'", "spacer: () => [slider(k + '/size'"]) assert.ok(text.includes(k), k);
+  // The same words as the core reads.
+  for (const word of ["['none', ", "['windows', ", "['accent', ", "['slow', ", "['lively', ", "['still', ", "['auto', ", "['light', ", "['dark', "]) assert.ok(text.includes(word), word);
+});
+
 test('the shortcut to the dock says what is true of it', () => {
   const said = (on, reveal, reveal_taken) => Look.reveals({ dock: { on, reveal }, reveal_taken });
   assert.match(said(true, '', false), /^None is set/);
