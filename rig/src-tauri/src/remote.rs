@@ -305,6 +305,14 @@ pub fn remote_set(app: AppHandle, window: WebviewWindow, hosts: Vec<String>) -> 
 /// Keeps one connection to each chosen host, and tells the pages what they say.
 pub fn start(app: &AppHandle) {
     let app = app.clone();
+    // `--watch ace` watches that host for this run without saving it, for testing. It has to be
+    // one the ssh config names, like any other.
+    if let Some(host) = std::env::args().skip_while(|a| a != "--watch").nth(1) {
+        let hosts = wanted(&[host], &known());
+        if !hosts.is_empty() {
+            app.state::<AppState>().settings.lock().unwrap().remote.hosts = hosts;
+        }
+    }
     std::thread::spawn(move || {
         // Host to: its follower, and when it was last started.
         let mut running: HashMap<String, (std::thread::JoinHandle<()>, Instant)> = HashMap::new();

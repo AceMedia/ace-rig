@@ -71,3 +71,12 @@ body.dash .dash-tile .ace-range::-webkit-slider-thumb { inline-size: var(--knob)
 .kind-host .remote-meter { font-size: clamp(12.5px, 6.5cqh, 16px); }
 .kind-host .remote-meter .bar { height: clamp(8px, 5cqh, 16px); }
 @container (max-height: 150px) { .kind-host .remote-meter.net, .kind-host .remote-head .muted { display: none; } }
+/* The menu a right-click or a held finger opens: rows of keys, where the pointer was. */
+.dash-menu { position: fixed; left: 0; top: 0; z-index: 5; max-width: min(760px, calc(100vw - 12px)); max-height: calc(100vh - 12px); overflow: auto; display: grid; gap: 10px; padding: 10px 12px 12px; background: var(--bg-2); border: 1px solid var(--accent); box-shadow: 0 10px 30px rgb(0 0 0 / 45%); user-select: none; }
+.dash-menu-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 40px; }
+.dash-menu-head .label { color: var(--ink); }
+.dash-menu .gone { all: unset; width: 40px; height: 40px; display: grid; place-items: center; font-size: 24px; line-height: 1; color: var(--ink); cursor: pointer; }
+.dash-menu-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.dash-menu-row > .label { color: var(--muted); min-width: 92px; }
+.dash-menu-row .ace-cassette { margin: 0; }
+body.dash .dash-menu .ace-cassette > .cassette-aperture > .btn { min-height: 40px; }

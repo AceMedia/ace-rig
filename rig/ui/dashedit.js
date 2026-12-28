@@ -154,7 +154,7 @@ function dashDraw() {
     el('h2', { class: 'group' }, 'Tiles on ' + p.name),
     el('div', { class: 'card' },
       plan,
-      el('p', { class: 'muted dash-plan-help' }, p.tiles.length ? 'Press a tile to choose it. Drag it to move it, and its lower right corner to resize it. On the dashboard itself, hold a finger on it for a moment to arrange it there.' : 'This page is empty. Add a tile below.'),
+      el('p', { class: 'muted dash-plan-help' }, p.tiles.length ? 'Press a tile to choose it. Drag it to move it, and its lower right corner to resize it. On the dashboard itself, right-click, or hold a finger still for a moment, for a menu: on a tile for what it shows and its size, elsewhere for adding tiles and arranging.' : 'This page is empty. Add a tile below.'),
       el('div', { class: 'field stack' }, el('div', {}, el('div', { class: 'name' }, 'Add a tile'), el('div', { class: 'help' }, 'It goes where there is room, and can be moved from there.')), el('div', { class: 'actions dash-adders' }, adders))),
     ...(picked ? dashOptions(picked) : []),
     el('p', { class: 'muted' }, 'On a touchscreen, Windows sends touches to the main screen until it knows which screen is the touchscreen: in Control Panel, open Tablet PC Settings and press Setup. The dashboard works by mouse all the same.')].filter(Boolean));
