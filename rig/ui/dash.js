@@ -410,7 +410,7 @@ function openMenu(x, y, title, rows) {
 }
 // A key that shows a choice is a full key, so the chosen one lights up; one that acts is plain.
 const menuKey = (text, act, on, kind) => { const b = key(text, act, kind ?? (on == null ? 'btn-ghost' : undefined)); b.dataset.k = 'menu-' + text.toLowerCase().replace(/[^a-z0-9]+/g, '-'); if (on != null) b.setAttribute('aria-pressed', String(!!on)); return b; };
-const menuRow = (label, keys) => el('div', { class: 'dash-menu-row' + (keys.some((b) => b.hasAttribute('aria-pressed')) ? ' chooser' : '') }, label ? el('span', { class: 'pixel label' }, label) : null, cassette(keys));
+const menuRow = (label, all, keys = all.filter(Boolean)) => el('div', { class: 'dash-menu-row' + (keys.some((b) => b.hasAttribute('aria-pressed')) ? ' chooser' : '') }, label ? el('span', { class: 'pixel label' }, label) : null, cassette(keys));
 function tileMenu(t, x, y) {
   const p = pages[at];
   // The menu stays, drawn anew over what changed.
