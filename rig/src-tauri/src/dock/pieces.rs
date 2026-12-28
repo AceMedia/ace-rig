@@ -5,7 +5,7 @@
 use super::apps::App;
 use super::model::{local_path, Piece};
 use super::pc::{need, Chord, Do, Known};
-use super::scene::{Cell, Face, Marks};
+use super::scene::{Back, Cell, Face, Marks, Start};
 use super::towns::Town;
 use super::weather::{self, Report};
 use crate::dock_tray::{Battery, Network, SystemPanel, Volume};
@@ -88,7 +88,6 @@ mod sign {
     pub const MUSIC: char = '\u{ec4f}';
 }
 
-pub const START_PICTURE: &str = "mark:start";
 const BINS: [&str; 2] = ["bin:empty", "bin:full"];
 
 /// Windows draws the bin as it is at that moment, so there is a picture for each.
@@ -402,6 +401,12 @@ pub fn ours(program: &str, tooltip: &str, me: &str) -> Ours {
     }
 }
 
+/// What is behind the sign of the Start key, how fast Windows' colours go round there, and the
+/// tone of the sign. The first of each unless told otherwise.
+pub const BACKS: [&str; 3] = ["none", "windows", "accent"];
+pub const MOTIONS: [&str; 3] = ["slow", "still", "lively"];
+pub const CONTRASTS: [&str; 3] = ["auto", "light", "dark"];
+
 /// The name of an app: beside its icon under the pointer, always beside it, or not at all.
 pub const LABELS: [&str; 3] = ["hover", "beside", "none"];
 
@@ -479,7 +484,24 @@ pub fn put(p: &Piece, f: &Facts, side: bool) -> Vec<(Cell, Target)> {
             let lines = if side || p.flag("stacked", false) { lines } else { vec![lines.join("  ")] };
             vec![(cell("clock", Face::Text(lines), &name), Target::Clock)]
         }
-        "launcher" => vec![(cell("start", Face::Picture(START_PICTURE.into()), "Start"), Target::Start)],
+        "launcher" => {
+            let back = match p.word("back", &BACKS) {
+                "windows" => Back::Windows,
+                "accent" => Back::Accent,
+                _ => Back::None,
+            };
+            let turn_ms = match p.word("motion", &MOTIONS) {
+                "still" => 0,
+                "lively" => 5000,
+                _ => 16_000,
+            };
+            let light = match p.word("contrast", &CONTRASTS) {
+                "light" => Some(true),
+                "dark" => Some(false),
+                _ => None,
+            };
+            vec![(cell("start", Face::Start(Start { back, turn_ms, light, radius: p.skin.radius }), "Start"), Target::Start)]
+        }
         "search" => vec![(cell("search", Face::Sign(sign::SEARCH), "Search"), Target::Chord(Chord::Search))],
         "overview" => vec![(cell("overview", Face::Sign(sign::OVERVIEW), "All windows and desktops"), Target::Chord(Chord::Overview))],
         "peek" => vec![(cell("peek", Face::Sign(sign::DESKTOP), "Show the desktop"), Target::Chord(Chord::ShowDesktop))],
@@ -614,17 +636,29 @@ pub fn group(pieces: &[Piece], f: &Facts, side: bool) -> Vec<(Cell, Target, usiz
 }
 
 /// The sign on the Start button, four squares, so that no picture of Windows' own is used.
-pub fn start_mark(side: u32) -> super::pixels::Pixels {
+/// Light or dark, with a thin line of the other tone around each square that ends softly: so it
+/// is seen on anything, also on a tile of several colours.
+pub fn start_mark(side: u32, light: bool) -> super::pixels::Pixels {
     let mut data = vec![0u8; (side * side * 4) as usize];
-    let (edge, gap) = (side / 6, (side / 16).max(1));
-    let mid = side / 2;
-    for y in edge..side - edge {
-        for x in edge..side - edge {
-            let near = |v: u32| (v as i32 - mid as i32).unsigned_abs() < gap;
-            if !near(x) && !near(y) {
-                let at = ((y * side + x) * 4) as usize;
-                data[at..at + 4].copy_from_slice(&[0xf4, 0xf2, 0xf0, 0xff]);
-            }
+    let (edge, gap) = ((side / 6) as i32, (side / 16).max(1) as i32);
+    let (mid, line) = ((side / 2) as i32, (side / 40).max(1) as i32);
+    let (ink, other): (u8, f32) = if light { (0xf3, 16.0) } else { (0x12, 245.0) };
+    // How far a place is outside the squares along one way. 0 is in one.
+    let out = |v: i32| if v < mid { (edge - v).max(v - (mid - gap)).max(0) } else { (mid + gap - v).max(v - (side as i32 - edge - 1)).max(0) };
+    for y in 0..side as i32 {
+        for x in 0..side as i32 {
+            let away = out(x).max(out(y));
+            // Solid, then the line, then half as much once more.
+            let (tone, alpha) = match away {
+                0 => (ink as f32, 1.0),
+                a if a <= line => (other, 0.6),
+                a if a <= line * 2 => (other, 0.25),
+                _ => continue,
+            };
+            let at = ((y as u32 * side + x as u32) * 4) as usize;
+            // With its alpha multiplied in, as every picture here.
+            let v = (tone * alpha).round() as u8;
+            data[at..at + 4].copy_from_slice(&[v, v, v, (255.0 * alpha).round() as u8]);
         }
     }
     super::pixels::Pixels { width: side, height: side, data }
@@ -839,9 +873,49 @@ mod tests {
 
     #[test]
     fn the_start_sign_is_four_squares() {
-        let m = start_mark(48);
+        let m = start_mark(48, true);
         let solid = |x: u32, y: u32| m.data[((y * 48 + x) * 4 + 3) as usize] == 255;
         assert!(solid(12, 12) && solid(36, 12) && solid(12, 36) && solid(36, 36));
         assert!(!solid(24, 24) && !solid(24, 12) && !solid(0, 0));
+    }
+
+    #[test]
+    fn the_start_sign_has_a_line_of_the_other_tone_around_it() {
+        for (light, ink) in [(true, [255u8; 3]), (false, [0; 3])] {
+            let m = start_mark(48, light);
+            let at = |x: u32, y: u32| m.data[((y * 48 + x) * 4) as usize..][..4].to_vec();
+            // Over the worst there is for it, the same tone as itself, the line still tells them apart.
+            let over = |c: Vec<u8>| [(c[0] as u32 + ink[0] as u32 * (255 - c[3] as u32) / 255) as u8; 3];
+            let (square, line) = (over(at(12, 12)), over(at(7, 12)));
+            assert!(crate::colour::contrast(square, line) > 3.0, "{light}: {square:?} beside {line:?}");
+            // All round each square, the middle too, and gone a little further out.
+            assert!(at(12, 7)[3] > 100 && at(22, 12)[3] > 100 && at(40, 30)[3] > 100);
+            assert_eq!((at(4, 12)[3], at(0, 0)[3]), (0, 0));
+            assert!(m.data.chunks_exact(4).all(|c| c[0] <= c[3] && c[0] == c[1] && c[1] == c[2]), "multiplied, and no colour");
+        }
+    }
+
+    #[test]
+    fn the_start_key_is_as_it_was_until_it_is_told_otherwise() {
+        let face = |options| put(&piece("launcher", options), &Facts::default(), true)[0].0.face.clone();
+        assert_eq!(face(json!({})), Face::Start(Start { back: Back::None, turn_ms: 16_000, light: None, radius: 0 }));
+        assert_eq!(face(json!({ "back": "windows", "motion": "lively", "contrast": "light" })), Face::Start(Start { back: Back::Windows, turn_ms: 5000, light: Some(true), radius: 0 }));
+        assert_eq!(face(json!({ "back": "accent", "motion": "still", "contrast": "dark" })), Face::Start(Start { back: Back::Accent, turn_ms: 0, light: Some(false), radius: 0 }));
+        // What is not one of the words is as if nothing had been said.
+        assert_eq!(face(json!({ "back": "rainbow", "motion": 3, "contrast": "" })), face(json!({})));
+        let mut p = piece("launcher", json!({ "back": "windows" }));
+        p.skin.radius = 9;
+        assert!(matches!(put(&p, &Facts::default(), false)[0].0.face, Face::Start(Start { radius: 9, .. })));
+    }
+
+    #[test]
+    fn a_space_is_a_gap_of_its_size_with_nothing_drawn_or_pressed() {
+        let space = |options| put(&piece("spacer", options), &Facts::default(), true);
+        assert_eq!(space(json!({})), vec![(Cell { key: "space".into(), face: Face::Space(12), name: String::new(), marks: Marks::default() }, Target::None)]);
+        assert_eq!(space(json!({ "size": 30 }))[0].0.face, Face::Space(30));
+        assert_eq!((space(json!({ "size": 0 }))[0].0.face.clone(), space(json!({ "size": 9999 }))[0].0.face.clone()), (Face::Space(1), Face::Space(400)));
+        // Between Start and the apps it stays, also where a divider would be left out.
+        let kinds = |all: &[&str]| group(&all.iter().map(|k| Piece::of(k)).collect::<Vec<_>>(), &facts(), true).iter().map(|c| c.0.key.clone()).collect::<Vec<_>>();
+        assert_eq!(kinds(&["launcher", "spacer", "apps", "divider", "bin"]), ["start", "space", "Mail", "web", "chat", "line", "bin"]);
     }
 }

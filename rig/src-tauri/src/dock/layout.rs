@@ -237,36 +237,50 @@ impl Strip {
         zones
     }
 
-    /// The group as it is with the pointer at `at` along the edge. `strength` runs from 0 to 1 as
-    /// the pointer arrives, so nothing jumps.
-    ///
-    /// Growth is a density around the pointer, and every edge of an icon moves by the sum of the
-    /// density between it and the pointer. So icons never overlap, the gaps stay as they are, and
-    /// what is under the pointer stays under it.
-    pub fn grown(&self, g: &Laid, icons: &[bool], at: f32, strength: f32) -> Laid {
-        let more = (self.grow - 1.0) * strength.clamp(0.0, 1.0);
-        if more <= 0.0 || self.reach <= 0.0 || g.is_empty() {
-            return g.clone();
-        }
+    /// Where the pointer is along the edge, if it is on the resting place of a group or on what
+    /// may grow out of it. Growth is measured from here and never from what is drawn, so it
+    /// cannot move the thing it is measured from.
+    pub fn over(&self, rest: &Laid, at: (i32, i32)) -> Option<f32> {
+        let (along, across) = self.point(at);
+        (!rest.is_empty() && across >= 0.0 && across < self.depth() && along >= rest.span.0 && along < rest.span.1).then_some(along)
+    }
+
+    /// How much longer each item wants to be with the pointer at `at` along the edge, the
+    /// overflow button last. Growth is a density around the pointer, and an icon grows by the
+    /// sum of it over its own resting place.
+    pub fn swell(&self, g: &Laid, icons: &[bool], at: f32) -> Vec<f32> {
+        let more = self.grow - 1.0;
+        let on = more > 0.0 && self.reach > 0.0 && !g.is_empty();
         let sum = |x: f32| {
             let t = (x - at).clamp(-self.reach, self.reach);
             more / 2.0 * (t + self.reach / std::f32::consts::PI * (std::f32::consts::PI * t / self.reach).sin())
         };
-        // Everything in one row, the overflow button last.
-        let row: Vec<(Option<Span>, bool)> = g.items.iter().zip(icons.iter().copied().chain(std::iter::repeat(false))).map(|(s, i)| (*s, i)).chain([(g.more, true)]).collect();
-        let before: f32 = row.iter().filter_map(|(s, i)| s.filter(|_| *i)).filter(|s| s.0 < at).map(|s| sum(s.1.min(at)) - sum(s.0)).sum();
-        let mut moved = -before;
-        let mut spans: Vec<Option<Span>> = Vec::with_capacity(row.len());
-        for (s, icon) in row {
+        let icons = icons.iter().copied().chain(std::iter::repeat(false));
+        g.items.iter().zip(icons).map(|(s, i)| (*s, i)).chain([(g.more, true)]).map(|(s, icon)| s.filter(|_| on && icon).map_or(0.0, |s| sum(s.1) - sum(s.0))).collect()
+    }
+
+    /// The group with each item longer by its part of `more`, as `swell` counts them. Icons
+    /// never overlap and the gaps stay as they are.
+    ///
+    /// The row is put so that what is under the pointer stays about under it. That is reckoned
+    /// over one icon and one gap around the pointer and not at the very point: gaps do not grow,
+    /// so held at the point itself the whole row went to and fro each time the pointer crossed
+    /// one. `slip` moves it along, for a pointer that comes back somewhere else.
+    pub fn swollen(&self, g: &Laid, more: &[f32], at: f32, slip: f32) -> Laid {
+        if g.is_empty() || (slip == 0.0 && more.iter().all(|m| *m == 0.0)) {
+            return g.clone();
+        }
+        let mut moved = slip - self.before(g, more, at);
+        let mut span = (g.span.0 + moved, 0.0);
+        let mut spans: Vec<Option<Span>> = Vec::with_capacity(g.items.len() + 1);
+        for (s, m) in row(g, more) {
             spans.push(s.map(|s| {
                 let from = s.0 + moved;
-                if icon {
-                    moved += sum(s.1) - sum(s.0);
-                }
+                moved += m;
                 (from, s.1 + moved)
             }));
         }
-        let mut span = (g.span.0 - before, g.span.1 + moved);
+        span.1 = g.span.1 + moved;
         // Near the end of the edge there is no room to grow that way, so the row moves over.
         let (low, high) = (self.ends.min(g.span.0), (self.length() - self.ends).max(g.span.1));
         let over = if span.0 < low {
@@ -280,6 +294,32 @@ impl Strip {
         span = shift(span);
         let more = spans.pop().flatten().map(shift);
         Laid { span, items: spans.into_iter().map(|s| s.map(shift)).collect(), more }
+    }
+
+    /// How much of the growth lies before the pointer, evened out over one icon and one gap.
+    fn before(&self, g: &Laid, more: &[f32], at: f32) -> f32 {
+        let there: Vec<(Span, f32)> = row(g, more).filter_map(|(s, m)| s.map(|s| (s, m))).collect();
+        let gap = there.windows(2).map(|w| w[1].0 .0 - w[0].0 .1).next().unwrap_or(0.0);
+        let pitch = there.iter().find(|r| r.1 != 0.0).map_or(self.icon, |r| r.0 .1 - r.0 .0) + gap.max(0.0);
+        // The part of an item before a point, summed over all points up to `x`.
+        let summed = |s: Span, x: f32| {
+            let len = (s.1 - s.0).max(f32::EPSILON);
+            let t = (x - s.0).clamp(0.0, len);
+            t * t / (2.0 * len) + (x - s.1).max(0.0)
+        };
+        there.iter().map(|(s, m)| m * (summed(*s, at + pitch / 2.0) - summed(*s, at - pitch / 2.0)) / pitch).sum()
+    }
+
+    /// The `slip` that leaves a row where it is shown when the pointer comes back at `at`.
+    pub fn slipped(&self, rest: &Laid, shown: &Laid, more: &[f32], at: f32) -> f32 {
+        shown.span.0 - (rest.span.0 - self.before(rest, more, at))
+    }
+
+    /// The group as it is once every icon has grown, with the pointer at `at` along the edge.
+    #[cfg(test)]
+    pub fn grown(&self, g: &Laid, icons: &[bool], at: f32, strength: f32) -> Laid {
+        let more: Vec<f32> = self.swell(g, icons, at).iter().map(|m| m * strength.clamp(0.0, 1.0)).collect();
+        self.swollen(g, &more, at, 0.0)
     }
 
     /// What is at a point of the screen. The gap to the screen edge counts, so that pushing the
@@ -316,6 +356,11 @@ fn length(i: &Item, squeeze: f32) -> f32 {
     } else {
         i.len
     }
+}
+
+/// Every item of a group with its part of `more`, the overflow button last.
+fn row<'a>(g: &'a Laid, more: &'a [f32]) -> impl Iterator<Item = (Option<Span>, f32)> + 'a {
+    g.items.iter().copied().chain([g.more]).zip(more.iter().copied().chain(std::iter::repeat(0.0)))
 }
 
 /// Which items stay when `out` of them have to go: the last ones that can.
@@ -525,8 +570,13 @@ mod tests {
         let mut x = rest.span.0 + 0.25;
         while x < rest.span.1 {
             let (_, big) = grown(&s, x, 1.0);
-            let on = |g: &Laid| g.items.iter().position(|i| i.is_some_and(|i| x >= i.0 && x < i.1));
-            assert_eq!(on(&rest), on(&big), "at {x}");
+            // What the pointer is on at rest is drawn within a few pixels of it: most beside
+            // the text, which does not grow.
+            if let Some(n) = rest.items.iter().position(|i| i.is_some_and(|i| x >= i.0 && x < i.1)) {
+                let (was, now) = (rest.items[n].unwrap(), big.items[n].unwrap());
+                let drawn = now.0 + (x - was.0) / (was.1 - was.0) * (now.1 - now.0);
+                assert!((drawn - x).abs() < 4.5, "at {x}: {drawn}");
+            }
             assert!(near(big.items[3].map(|i| i.1 - i.0).unwrap(), 90.0));
             if let Some(last) = last {
                 for (a, b) in last.items.iter().zip(&big.items) {
@@ -539,6 +589,72 @@ mod tests {
         // Nothing grows without strength, or with growth turned off.
         assert_eq!(grown(&s, rest.span.0 + 50.0, 0.0).1, rest);
         assert_eq!(grown(&Strip { grow: 1.0, ..s }, rest.span.0 + 50.0, 1.0).1, rest);
+    }
+
+    /// The owner's strip: icons of 32 with 6 between, growing to 160% over two and a half.
+    fn narrow() -> Strip {
+        let items = vec![Item { len: 32.0, icon: true, spills: true }; 12];
+        Strip { thickness: 44.0, margin: 10.0, icon: 32.0, reach: 80.0, ..strip(Edge::Right, vec![Group { place: Place::Center, gap: 6.0, pad: 8.0, items }]) }
+    }
+
+    #[test]
+    fn icons_far_from_the_pointer_stand_still_while_it_crosses_others() {
+        let s = narrow();
+        let rest = s.lay().groups[0].clone();
+        let (from, to) = (rest.items[3].unwrap().0, rest.items[8].unwrap().1);
+        let (mut low, mut high) = (f32::MAX, f32::MIN);
+        let mut x = from;
+        while x < to {
+            let big = grown(&s, x, 1.0).1;
+            // The first and the last are out of reach all the way.
+            let (first, last) = (big.items[0].unwrap(), big.items[11].unwrap());
+            assert!(near(first.1 - first.0, 32.0) && near(last.1 - last.0, 32.0));
+            (low, high) = (low.min(first.0), high.max(first.0));
+            assert!(near(last.1 - first.0, big.span.1 - big.span.0 - 16.0));
+            x += 0.5;
+        }
+        // Held at the very point under the pointer they went 3 pixels to and fro at each gap.
+        assert!(high - low < 0.75, "{low} to {high}");
+    }
+
+    #[test]
+    fn where_growth_is_measured_from_does_not_move_with_it() {
+        for edge in EDGES {
+            let s = Strip { edge, ..narrow() };
+            let rest = s.lay().groups[0].clone();
+            let at = |along: f32, across: f32| {
+                let r = s.rect((along, along + 1.0), (across, across + 1.0));
+                (r.0.floor() as i32, r.1.floor() as i32)
+            };
+            let top = rest.items[0].unwrap();
+            let big = grown(&s, top.0 + 30.0, 1.0).1;
+            // The row is drawn further out than it rests, and that part does not count.
+            assert!(big.span.0 < rest.span.0 - 5.0);
+            let beside = at(rest.span.0 - 3.0, 30.0);
+            assert!(s.hit(&big, beside).is_some() && s.over(&rest, beside).is_none(), "{edge:?}");
+            // On an icon, between two, and on the part of a grown one that stands out of the strip.
+            for (along, across) in [(top.0 + 30.0, 30.0), (top.1 + 3.0, 30.0), (top.1 + 3.0, 60.0)] {
+                assert!(near(s.over(&rest, at(along, across)).unwrap(), along + 0.5), "{edge:?} {along} {across}");
+            }
+            assert_eq!(s.over(&rest, at(top.0 + 30.0, s.depth() + 2.0)), None);
+            // One for each item and one for the overflow button, and most where the pointer is.
+            let more = s.swell(&rest, &[true; 12], top.0 + 16.0);
+            assert!(more.len() == 13 && more[0] > 18.0 && more[1] < more[0] && more[6] == 0.0 && more[12] == 0.0);
+        }
+    }
+
+    #[test]
+    fn a_pointer_that_comes_back_elsewhere_moves_nothing_at_first() {
+        let s = narrow();
+        let rest = s.lay().groups[0].clone();
+        let (a, b) = (rest.items[2].unwrap().0 + 10.0, rest.items[9].unwrap().0 + 10.0);
+        let more: Vec<f32> = s.swell(&rest, &[true; 12], a).iter().map(|m| m * 0.7).collect();
+        let shown = s.swollen(&rest, &more, a, 0.0);
+        assert!((s.swollen(&rest, &more, b, 0.0).span.0 - shown.span.0).abs() > 5.0);
+        let kept = s.swollen(&rest, &more, b, s.slipped(&rest, &shown, &more, b));
+        assert!(kept.items.iter().zip(&shown.items).all(|(a, b)| near(a.unwrap().0, b.unwrap().0) && near(a.unwrap().1, b.unwrap().1)));
+        // With nothing grown it is at rest wherever the pointer was.
+        assert_eq!(s.swollen(&rest, &[0.0; 13], b, 0.0), rest);
     }
 
     #[test]
