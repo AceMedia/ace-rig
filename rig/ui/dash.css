@@ -93,3 +93,5 @@ body.dash .dash-menu .ace-cassette > .cassette-aperture > .btn { min-height: 40p
 .dash-game-settings .control-group .card { display: grid; grid-template-columns: 1fr 1fr; gap: 0 22px; }
 .dash-game-settings .field.control .help { display: none; }
 .dash-game-keep { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 10px 14px; border: 1px solid var(--accent); }
+.dash-game-side .game-fps b { font-size: 56px; line-height: 1; margin-right: 8px; }
+.dash-game-side .game-fps.none { color: var(--muted); max-width: 34ch; }

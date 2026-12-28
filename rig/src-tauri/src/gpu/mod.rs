@@ -61,6 +61,8 @@ pub struct Metrics {
     pub vram_total_mb: Option<f64>,
     pub fan_rpm: Option<f64>,
     pub voltage_mv: Option<f64>,
+    /// Frames a second of the game in front, where the card counts them.
+    pub fps: Option<f64>,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]

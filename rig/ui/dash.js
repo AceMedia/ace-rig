@@ -237,7 +237,7 @@ function gameBox() {
     el('div', { class: 'dash-game-side' },
       el('span', { class: 'pixel label' }, 'Game running'), el('div', { class: 'game-name' }, game),
       el('div', { class: 'game-reads', 'data-reads': '' }),
-      el('p', { class: 'why' }, 'The frame rate cannot be read yet.'),
+      el('div', { class: 'game-fps', 'data-fps': '' }),
       el('div', { class: 'chooser game-mode' + (asking ? ' asking' : '') }, modes),
       cassette(back)),
     el('div', { class: 'dash-game-settings' }, keep, settings));
@@ -245,6 +245,10 @@ function gameBox() {
 function gameFill() {
   const s = snap, box = $('[data-reads]', stage);
   if (!s || !box) return;
+  // The card counts frames only for a game in exclusive full screen, and only AMD's tell.
+  const fps = $('[data-fps]', stage);
+  fps.classList.toggle('none', s.gpu_fps == null);
+  fps.replaceChildren(...(s.gpu_fps == null ? ['No frame rate. The graphics card gives one only for a game in exclusive full screen.'] : [el('b', {}, String(Math.round(s.gpu_fps))), ' frames a second']));
   const card = cardSays(s);
   box.textContent = `Processor ${fmtPct(s.host_cpu)}` + (s.gpu_seen ? `, graphics ${fmtPct(s.gpu_load)}` + (card ? ` (${card})` : '') : '');
 }
