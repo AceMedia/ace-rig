@@ -387,6 +387,51 @@ pub async fn dock_weather(app: AppHandle, window: tauri::WebviewWindow, on: bool
     .await
 }
 
+fn from_dash(window: &tauri::WebviewWindow) -> Result<(), String> {
+    if window.label() == crate::dash::LABEL {
+        Ok(())
+    } else {
+        Err("Only the dashboard's weather tile can do that.".into())
+    }
+}
+
+/// Towns to choose from, for a weather tile on the dashboard. Looked up in Ace Rig itself.
+#[tauri::command]
+pub async fn dash_find_town(window: tauri::WebviewWindow, text: String) -> Result<Vec<towns::Town>, String> {
+    use towns::Towns;
+    from_dash(&window)?;
+    tauri::async_runtime::spawn_blocking(move || towns::Listed.find(&text, 8)).await.map_err(|e| e.to_string())
+}
+
+/// All a weather tile on the dashboard may change, and nothing wider: the agreement to the
+/// weather being asked for, a town of the dashboard's own added, and one taken away by its
+/// place ("lat,lon"). A town added is the agreement too, as on the Dock page, where the page
+/// has said what is sent and to whom before the town can be chosen.
+#[tauri::command]
+pub async fn dash_weather_set(app: AppHandle, window: tauri::WebviewWindow, add: Option<towns::Town>, remove: Option<String>) -> Result<(), String> {
+    from_dash(&window)?;
+    change(app, move |d| {
+        if let Some(t) = add {
+            if !t.fits() {
+                return Err("That is not a town Ace Rig knows.".into());
+            }
+            if !d.dash_towns.iter().any(|o| (o.lat, o.lon) == (t.lat, t.lon)) {
+                if d.dash_towns.len() >= model::DASH_TOWNS {
+                    return Err(format!("The dashboard keeps {} towns at most. Take one away first.", model::DASH_TOWNS));
+                }
+                d.dash_towns.push(t);
+            }
+            d.weather = true;
+        }
+        if let Some(place) = remove {
+            d.dash_towns.retain(|t| format!("{},{}", t.lat, t.lon) != place);
+        }
+        Ok(())
+    })
+    .await
+    .map(|_| ())
+}
+
 /// Opens the page of those whose data is shown.
 #[tauri::command]
 pub async fn dock_link(window: tauri::WebviewWindow, name: String) -> Result<(), String> {

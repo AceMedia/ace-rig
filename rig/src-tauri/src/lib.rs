@@ -1987,6 +1987,8 @@ pub fn run() {
             dock::dock_reveal,
             dock::dock_find_town,
             dock::dock_weather,
+            dock::dash_find_town,
+            dock::dash_weather_set,
             dock::dock_link,
             dock::dock_pin_icon,
             dock::dock_strips,

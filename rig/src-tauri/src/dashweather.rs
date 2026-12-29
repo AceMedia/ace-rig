@@ -1,6 +1,7 @@
 //! The weather for the dashboard. It is the dock's weather (dock/weather.rs), shown again: the
-//! same towns, chosen on the Dock page for its weather pieces, and nothing asked before the user
-//! agreed there. Nothing here chooses a town or sends anything of its own.
+//! same towns, chosen on the Dock page for its weather pieces, and towns of the dashboard's own,
+//! chosen in a weather tile (dock/mod.rs has the two commands for that). Nothing is asked before
+//! the user agreed, and nothing here sends anything of its own.
 
 use crate::dock::model::Dock;
 use crate::dock::towns::Town;
@@ -31,6 +32,8 @@ pub struct Day {
 pub struct TownNow {
     /// Its place, which a tile is set to.
     pub id: String,
+    /// It is a town of the dashboard's own, which a weather tile can take away again.
+    pub own: bool,
     pub name: String,
     pub region: String,
     pub country: String,
@@ -76,6 +79,12 @@ pub fn towns(d: &Dock) -> Vec<Town> {
             all.push(t);
         }
     }
+    // Then the dashboard's own, chosen in a weather tile.
+    for t in &d.dash_towns {
+        if !all.iter().any(|o| (o.lat, o.lon) == (t.lat, t.lon)) {
+            all.push(t.clone());
+        }
+    }
     all
 }
 
@@ -91,6 +100,7 @@ pub fn shown(d: &Dock, reports: &[Report], clock: &dyn Fn(i64) -> String) -> Wea
             let now = r.and_then(|r| r.now.as_ref());
             let today = now.map(|n| n.at.div_euclid(24 * 3600));
             TownNow {
+                own: d.dash_towns.iter().any(|o| (o.lat, o.lon) == (t.lat, t.lon)),
                 id: format!("{},{}", t.lat, t.lon),
                 name: t.name,
                 region: t.region,

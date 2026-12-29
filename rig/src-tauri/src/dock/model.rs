@@ -65,7 +65,13 @@ pub struct Dock {
     pub reveal: String,
     /// The user has read what the weather sends and to whom, and agreed. Nothing is asked before.
     pub weather: bool,
+    /// Towns chosen on the dashboard, for its weather tiles, besides those of the dock's pieces.
+    #[serde(deserialize_with = "each")]
+    pub dash_towns: Vec<super::towns::Town>,
 }
+
+/// How many towns the dashboard keeps of its own.
+pub const DASH_TOWNS: usize = 8;
 
 /// Every one with Ctrl, Alt and Shift, and the key's number in Windows. Few programs use these.
 pub const ESCAPES: [(&str, u32); 4] = [("Ctrl+Alt+Shift+D", 0x44), ("Ctrl+Alt+Shift+K", 0x4b), ("Ctrl+Alt+Shift+Home", 0x24), ("Ctrl+Alt+Shift+F9", 0x78)];
@@ -76,7 +82,7 @@ pub fn escape_key(name: &str) -> u32 {
 
 impl Default for Dock {
     fn default() -> Self {
-        Dock { on: false, version: SAVED, layout: "split".into(), strips: preset("split").unwrap_or_default(), pins: Vec::new(), taskbar_with_start: false, kept: false, escape: ESCAPES[0].0.into(), reveal: REVEALS[1].0.into(), weather: false }
+        Dock { on: false, version: SAVED, layout: "split".into(), strips: preset("split").unwrap_or_default(), pins: Vec::new(), taskbar_with_start: false, kept: false, escape: ESCAPES[0].0.into(), reveal: REVEALS[1].0.into(), weather: false, dash_towns: Vec::new() }
     }
 }
 
@@ -519,6 +525,7 @@ impl Dock {
     /// The towns whose weather is to be shown, if the user agreed to that.
     pub fn towns(&self) -> Vec<(i32, i32)> {
         let mut all: Vec<_> = self.strips.iter().filter(|_| self.weather).flat_map(|s| &s.groups).flat_map(|g| &g.pieces).filter_map(super::towns::Town::of).map(|t| (t.lat, t.lon)).collect();
+        all.extend(self.dash_towns.iter().filter(|_| self.weather).map(|t| (t.lat, t.lon)));
         all.sort();
         all.dedup();
         all
@@ -556,6 +563,10 @@ impl Dock {
             self.reveal.clear();
         }
         self.version = SAVED;
+        // The dashboard's towns: each a town, once, and only so many.
+        let mut seen: Vec<(i32, i32)> = Vec::new();
+        self.dash_towns.retain(|t| t.fits() && !seen.contains(&(t.lat, t.lon)) && { seen.push((t.lat, t.lon)); true });
+        self.dash_towns.truncate(DASH_TOWNS);
         if self.layout != "own" && preset(&self.layout).is_none() {
             self.layout = "own".into();
         }
@@ -854,6 +865,13 @@ mod tests {
         d.strips[0].groups[0].pieces.extend([town(5991), town(5991), town(99_999), Piece::of("weather")]);
         assert_eq!(d.towns(), [(5991, 1075)]);
         assert!(Dock { weather: false, ..d.clone() }.towns().is_empty(), "nothing is asked before the user agreed");
+        // A town of the dashboard's own is asked for as well, once, and only after agreeing.
+        let sheffield = super::super::towns::Town { name: "Sheffield".into(), country: "GB".into(), region: "England".into(), lat: 5338, lon: -147 };
+        let bad = super::super::towns::Town { name: String::new(), ..sheffield.clone() };
+        let with = Dock { dash_towns: vec![sheffield.clone(), sheffield.clone(), bad], ..d.clone() }.clean();
+        assert_eq!(with.dash_towns, [sheffield]);
+        assert_eq!(with.towns(), [(5338, -147), (5991, 1075)]);
+        assert_eq!(Dock { weather: false, ..with.clone() }.towns(), []);
         let text = d.export().unwrap();
         assert!(!text.contains("Oslo") && !text.contains("5991") && text.contains("\"unit\""));
         let mut other = Dock { weather: true, ..Dock::default() };

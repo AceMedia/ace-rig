@@ -401,8 +401,7 @@ const windOf = (tenths, t) => { const u = dashOption(t, 'wind'); return u === 'm
 function weatherParts(w, town, t) {
   const why = (text) => [el('span', { class: 'pixel label' }, 'Weather'), el('p', { class: 'why' }, text)];
   if (!w) return why('Asking...');
-  if (!w.agreed) return why('The weather is off. Agree to it and choose a town on the Dock page in Ace Rig.');
-  if (!town) return why('No town yet. Give a weather piece on the dock a town, on the Dock page in Ace Rig.');
+  if (!w.agreed || !town) return why('No town yet. Hold a finger here, or right-click, and choose Find a town.');
   const place = [town.name, town.region, town.country].filter(Boolean).join(', ');
   if (town.temp == null) return [el('span', { class: 'pixel label' }, place), el('p', { class: 'why' }, town.trouble || 'There is no forecast yet.'), el('span', { class: 'wx-credit' }, w.credit)];
   const more = [town.wind != null ? `Wind ${windOf(town.wind, t)}` : '', town.chance != null ? `rain ${town.chance}%` : ''].filter(Boolean).join(', ');
@@ -839,6 +838,39 @@ function closeMenu() {
   menu?.remove(); menu = null; menuOf = null;
   if (writing) { writing = false; invoke('dash_keyboard', { on: false }).catch(() => {}); }
 }
+// A town for a weather tile, searched for here with the PC's keyboard. What is sent and to whom
+// is said before a town can be chosen, and choosing one agrees to it, as on the Dock page.
+async function townFind(t, x, y) {
+  const input = el('input', { type: 'search', class: 'note-name', maxlength: '60', placeholder: 'Name of a town', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Search for a town' });
+  const found = el('div', { class: 'town-found' });
+  const pick = (town) => invoke('dash_weather_set', { add: town }).then(() => {
+    closeMenu();
+    t.options = { ...t.options, town: `${town.lat},${town.lon}` };
+    save(); build(); loadWeather();
+  }).catch((e) => toast(e?.message ?? e, true));
+  let turn = 0, timer = 0;
+  input.addEventListener('input', () => {
+    clearTimeout(timer);
+    const mine = ++turn, text = input.value.trim();
+    timer = setTimeout(async () => {
+      let list = [];
+      try { if (text.length > 1) list = await invoke('dash_find_town', { text }); } catch (e) { toast(e?.message ?? e, true); }
+      if (mine !== turn) return;
+      found.replaceChildren(...(list.length ? list.map((town) => { const b = key([town.name, town.region, town.country].filter(Boolean).join(', '), () => pick(town), 'btn-ghost'); b.dataset.k = `town-${town.lat},${town.lon}`; return b; })
+        : text.length > 1 ? [el('p', { class: 'why' }, 'No town of that name.')] : []));
+    }, 250);
+  });
+  const box = el('div', { class: 'note-write' },
+    el('p', { class: 'why' }, 'The forecast comes from MET Norway, the Norwegian weather service. While a weather tile is in view, Ace Rig asks it for a new one about once an hour.'),
+    el('p', { class: 'why' }, 'Each time it is sent the position of the town, rounded to about a kilometre, and the name and version of Ace Rig. Like any website it also sees the internet address of this PC. MET Norway keeps a log of both. Choosing a town agrees to this.'),
+    input, found);
+  openMenu(x, y, 'Find a town', [box, menuRow(null, [menuKey('Cancel', closeMenu)])]);
+  menuOf = null; writing = true;
+  box.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(); });
+  const take = async () => { try { await invoke('dash_keyboard', { on: true }); } catch { /* typing then does nothing */ } input.focus(); };
+  input.addEventListener('pointerdown', () => { if (!document.hasFocus()) take(); });
+  await take();
+}
 // A note written here: its name and its words, with the PC's keyboard. `t` is the tile, which
 // takes a new note as the one it shows.
 async function noteWrite(t, n, x, y) {
@@ -899,7 +931,7 @@ function tileMenu(t, x, y) {
   const shown = t.kind === 'note' && notes ? notes.find((n) => n.id === dashOption(t, 'note')) || notes[0] : null;
   const page = (tab) => () => { closeMenu(); invoke('show_main', { tab }).catch((e) => toast(e?.message ?? e, true)); };
   const own = t.kind === 'note' ? menuRow('Write', [shown ? menuKey('This note', () => noteWrite(t, shown, x, y)) : null, menuKey('A new note', () => noteWrite(t, null, x, y))])
-    : t.kind === 'weather' ? menuRow('Towns', [menuKey('Add a town', page('dock'))])
+    : t.kind === 'weather' ? menuRow('Towns', [menuKey('Find a town', () => townFind(t, x, y)), ...(weather?.towns || []).filter((w) => w.own).map((w) => menuKey('Forget ' + w.name, () => invoke('dash_weather_set', { remove: w.id }).then(() => { if (dashOption(t, 'town') === w.id) { t.options = { ...t.options, town: '' }; save(); } return loadWeather(); }).then(() => { build(); tileMenu(t, x, y); }).catch((e) => toast(e?.message ?? e, true))))])
       : t.kind === 'deck' || t.kind === 'assist' ? menuRow('Set up', [menuKey(t.kind === 'deck' ? 'Edit the keys' : 'Edit the prompts', page('dash'))]) : null;
   openMenu(x, y, dashTileName(t), [own, ...rows,
     menuRow('Size', [menuKey('Narrower', size(-1, 0)), menuKey('Wider', size(1, 0)), menuKey('Shorter', size(0, -1)), menuKey('Taller', size(0, 1))]),
