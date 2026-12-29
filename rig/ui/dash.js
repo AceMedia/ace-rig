@@ -91,7 +91,8 @@ function slider(line) {
   let drag = null;
   const tell = (what) => input.dispatchEvent(new Event(what, { bubbles: true }));
   const move = (e) => {
-    const room = pad.getBoundingClientRect(), knob = parseFloat(getComputedStyle(line).fontSize) * 3.6, run = Math.max(1, room.width - knob);
+    // The knob runs along the slider itself, which lies a little inside its well.
+    const room = input.getBoundingClientRect(), knob = parseFloat(getComputedStyle(line).fontSize) * 3.6, run = Math.max(1, room.width - knob);
     if (drag.touch && !drag.going) { if (Math.abs(e.clientX - drag.x) < 6) return; drag.going = true; drag.x = e.clientX; }
     const to = drag.touch ? drag.from + (e.clientX - drag.x) / run * 100 : (e.clientX - room.left - knob / 2) / run * 100;
     const v = String(Math.round(Math.min(100, Math.max(0, to))));
