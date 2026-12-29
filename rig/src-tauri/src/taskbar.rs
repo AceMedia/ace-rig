@@ -1779,14 +1779,33 @@ mod os {
             app_proc(w, msg, wp, lp)
         }
 
-        /// Every finished move of a stand-in, in the order they finished: when, which, where to
-        /// and whether it shows. The window notes it itself, so nothing is read halfway.
-        static MOVES: Mutex<Vec<(Instant, isize, Rect, bool)>> = Mutex::new(Vec::new());
+        /// Every finished move of a stand-in: when, which, where to and whether it shows. The
+        /// window notes it itself, so nothing is read halfway. Last, where the one it is paired
+        /// with was at that moment, and whether that showed.
+        static MOVES: Mutex<Vec<(Instant, isize, Rect, bool, Option<(Rect, bool)>)>> = Mutex::new(Vec::new());
+        /// A taskbar and a notification that must not lie over each other.
+        static PAIRS: Mutex<Vec<(isize, isize)>> = Mutex::new(Vec::new());
+
+        /// Where another thread's window is and whether it shows, both of the same moment.
+        fn as_it_is(w: HWND) -> Option<(Rect, bool)> {
+            loop {
+                let (once, again) = ((rect_of(w)?, visible(w)), (rect_of(w)?, visible(w)));
+                if once == again {
+                    return Some(once);
+                }
+            }
+        }
 
         unsafe extern "system" fn app_proc(w: HWND, msg: u32, wp: usize, lp: isize) -> isize {
             if msg == WM_WINDOWPOSCHANGED {
+                // The order of the notes is not the order of the moves: a window has moved before
+                // its thread gets to note it, and on a busy PC the other one's note can come in
+                // between. So the other is looked at from here, where this one cannot move.
+                let me = w as isize;
+                let other = PAIRS.lock().unwrap().iter().find_map(|p| if p.0 == me { Some(p.1) } else if p.1 == me { Some(p.0) } else { None });
+                let other = other.and_then(|o| as_it_is(o as HWND));
                 let mut all = MOVES.lock().unwrap();
-                all.push((Instant::now(), w as isize, rect_of(w).unwrap(), visible(w)));
+                all.push((Instant::now(), me, rect_of(w).unwrap(), visible(w), other));
             }
             if msg == WM_DESTROY {
                 PostQuitMessage(0);
@@ -3031,14 +3050,13 @@ mod os {
 
         /// How often a notification and a bar lay over each other after a finished move, for how
         /// long in all, and how deep at most.
-        fn overlaps_in_order(bar: HWND, note: HWND) -> (usize, Duration, i32) {
+        fn overlaps(bar: HWND, note: HWND) -> (usize, Duration, i32) {
             let all = MOVES.lock().unwrap();
             let ours: Vec<_> = all.iter().filter(|m| m.1 == bar as isize || m.1 == note as isize).collect();
-            let (mut b, mut n) = (None, None);
             let (mut times, mut long, mut worst) = (0, Duration::ZERO, 0);
             for (i, m) in ours.iter().enumerate() {
-                *(if m.1 == bar as isize { &mut b } else { &mut n }) = m.3.then_some(m.2);
-                let (Some(b), Some(n)) = (b, n) else { continue };
+                // Both as they were when this move was done, and both in view.
+                let (Some(b), Some(n)) = (m.3.then_some(m.2), m.4.and_then(|o| o.1.then_some(o.0))) else { continue };
                 let deep = (n.2.min(b.2) - n.0.max(b.0)).min(n.3.min(b.3) - n.1.max(b.1));
                 if deep > 0 {
                     times += 1;
@@ -3085,42 +3103,48 @@ mod os {
                     desk.pointer.set(mid);
                     let bar = all.bar(BAR, docked);
                     let note = all.window(APP, WS_POPUP, own, SW_HIDE, true);
+                    PAIRS.lock().unwrap().push((bar as isize, note as isize));
                     let o = HideOptions { reveal_ms: 0, linger_ms: 0, slide_ms };
                     let (mut w, begun) = (Watcher::default(), Instant::now());
-                    let mut run = |ms: u64| {
-                        let until = Instant::now() + Duration::from_millis(ms);
-                        while Instant::now() < until {
+                    // For so long, and then until it has `come`. The bar, the follower and the
+                    // notification each have a thread of their own, and a busy PC lets them wait.
+                    let mut run = |ms: u64, come: &dyn Fn() -> bool| {
+                        let start = Instant::now();
+                        while start.elapsed() < Duration::from_millis(ms) || !come() {
+                            assert!(start.elapsed() < Duration::from_secs(5), "never happened: {what}");
                             w.step(&desk, 1000 + begun.elapsed().as_millis() as u64, false, 0, o);
                             std::thread::sleep(Duration::from_millis(5));
                         }
                     };
-                    run(400);
+                    run(400, &|| !visible(bar));
                     assert!(!visible(bar), "{what}");
                     let sight = followers::Shadow { popups: vec![note as isize], bars: Box::new(|| super::bars_now(&ReadOnly)), game: Arc::default(), full: None };
                     followers::with_follower(all, sight, Choice::default(), |_| {
                         unsafe { ShowWindow(note, SW_SHOWNA) };
-                        run(150);
+                        run(150, &|| rect_of(note) != Some(own));
                         let resting = rect_of(note).unwrap();
                         assert_ne!(resting, own);
+                        let moved = |r: Rect| (r.0 - resting.0).abs() + (r.1 - resting.1).abs();
                         for _ in 0..4 {
                             desk.pointer.set(touch);
-                            run(350);
+                            run(350, &|| (rect_of(bar), visible(bar)) == (Some(docked), true) && rect_of(note).is_some_and(|r| overlap(r, docked) == 0 && moved(r) == thick));
                             assert_eq!((rect_of(bar), visible(bar)), (Some(docked), true), "{what}");
                             let beside = rect_of(note).unwrap();
                             assert_eq!(overlap(beside, docked), 0, "{what}");
-                            assert_eq!((beside.0 - resting.0).abs() + (beside.1 - resting.1).abs(), thick, "{what}");
+                            assert_eq!(moved(beside), thick, "{what}");
                             if keyboard {
                                 unsafe { SendMessageW(bar, WM_APP + 1, 0, 0) };
                                 desk.front.set(bar);
                             }
                             desk.pointer.set(mid);
-                            run(350);
+                            run(350, &|| !visible(bar) && rect_of(note) == Some(resting));
                             desk.front.set(null_mut());
                             assert!(!visible(bar), "{what}");
                             assert_eq!(rect_of(note), Some(resting), "{what}: back where it was");
                         }
                     });
-                    let (times, long, worst) = overlaps_in_order(bar, note);
+                    let (times, long, worst) = overlaps(bar, note);
+                    PAIRS.lock().unwrap().retain(|p| *p != (bar as isize, note as isize));
                     println!("{what}: over the bar after {times} moves, {long:?} in all, at most {worst} px");
                     if times > 0 {
                         wrong.push(what);
