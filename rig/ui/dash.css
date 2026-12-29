@@ -12,7 +12,10 @@ body.dash .pixel.label { font-size: 11px; flex: none; }
 /* Keys and a slider sit in the middle of the room they have. */
 .dash-tile > :is(.ace-cassette, .screen-line) { margin-block: auto; flex: none; }
 .dash-tile.kind-clock { justify-content: center; gap: 0; padding-block: 4px; }
-.kind-host .remote-slot { display: grid; align-content: center; }
+/* A tile with keys under its name, and room to spare, keeps them at the top with what they do
+   below, as the lists do. */
+@container (min-height: 97px) { .dash-tile:is(.kind-power, .kind-mode) > .ace-cassette { margin-block: 0; } .dash-tile:is(.kind-power, .kind-mode) > .why { margin-top: 4px; } }
+.kind-host .remote-slot { display: grid; }
 @container (max-height: 96px) { .dash-tile > .pixel.label { font-size: 10px; } }
 .dash-tile.card + .dash-tile.card { margin-top: 4px; }
 
@@ -84,10 +87,12 @@ body.dash .dash-tile .ace-range::-webkit-slider-thumb { inline-size: var(--knob)
 .kind-host .remote-head .muted { font-size: 14px; }
 .kind-host .remote-meter { grid-template-columns: 46px minmax(40px, 1fr) auto; }
 .kind-host .remote-meter.net { grid-template-columns: 46px minmax(0, 1fr); }
-.kind-host .remote-host { gap: clamp(5px, 4cqh, 14px); }
+/* Its name along the top, and the rows share the room below, each bar as deep as the room lets it be. */
+.kind-host .remote-host { height: 100%; box-sizing: border-box; grid-template-rows: auto; grid-auto-rows: minmax(0, 1fr); align-content: stretch; gap: clamp(2px, 2cqh, 8px); }
+.kind-host .remote-host .why { align-self: start; font-size: 14px; }
 .kind-host .remote-head strong { font-size: clamp(15px, 9cqh, 22px); }
 .kind-host .remote-meter { font-size: clamp(14px, 6.5cqh, 17px); }
-.kind-host .remote-meter .bar { height: clamp(8px, 5cqh, 16px); }
+.kind-host .remote-meter .bar { height: clamp(8px, 9cqh, 26px); }
 @container (max-height: 150px) { .kind-host .remote-meter.net, .kind-host .remote-head .muted { display: none; } }
 /* The menu a right-click or a held finger opens: rows of keys, where the pointer was. */
 .dash-menu { position: fixed; left: 0; top: 0; z-index: 5; max-width: min(760px, calc(100vw - 12px)); max-height: calc(100vh - 12px); overflow: auto; touch-action: pan-y; overscroll-behavior: contain; display: grid; gap: 12px; padding: 10px 12px 12px; background: var(--bg-2); border: 1px solid var(--accent); box-shadow: 0 10px 30px rgb(0 0 0 / 45%); user-select: none; }
