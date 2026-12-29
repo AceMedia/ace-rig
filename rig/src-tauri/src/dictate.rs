@@ -33,6 +33,17 @@ pub enum Corner {
     BottomRight,
 }
 
+/// How the button is drawn: on a disc in the accent colour, or as a bare microphone that sits
+/// among an app's own icons, light for a dark app and dark for a light one.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Look {
+    #[default]
+    Disc,
+    Light,
+    Dark,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct App {
@@ -43,12 +54,13 @@ pub struct App {
     /// How far in from the corner, across and up or down, in pixels at 100% scaling.
     pub x: u32,
     pub y: u32,
+    pub look: Look,
 }
 
 impl Default for App {
     fn default() -> Self {
         // Clear of the box most chat apps have along the bottom.
-        App { process: String::new(), on: true, corner: Corner::default(), x: 16, y: 80 }
+        App { process: String::new(), on: true, corner: Corner::default(), x: 16, y: 80, look: Look::default() }
     }
 }
 
@@ -278,9 +290,9 @@ mod tests {
             #[serde(deserialize_with = "lenient")]
             dictate: Dictate,
         }
-        let s: S = serde_json::from_str(r#"{ "dictate": { "on": true, "apps": [{ "process": "Discord.exe", "corner": "top_right", "x": 4 }, 7, { "process": "a", "corner": "middle" }, { "process": "Slack" }] } }"#).unwrap();
+        let s: S = serde_json::from_str(r#"{ "dictate": { "on": true, "apps": [{ "process": "Discord.exe", "corner": "top_right", "x": 4, "look": "light" }, 7, { "process": "a", "corner": "middle" }, { "process": "b", "look": "neon" }, { "process": "Slack" }] } }"#).unwrap();
         assert!(s.dictate.on);
-        assert_eq!(s.dictate.apps, vec![App { corner: Corner::TopRight, x: 4, ..app("Discord.exe") }, app("Slack")]);
+        assert_eq!(s.dictate.apps, vec![App { corner: Corner::TopRight, x: 4, look: Look::Light, ..app("Discord.exe") }, app("Slack")]);
         for text in [r#"{ "dictate": "yes" }"#, r#"{ "dictate": { "on": "yes", "apps": 3 } }"#, "{}"] {
             let s: S = serde_json::from_str(text).unwrap();
             assert_eq!(s.dictate, Dictate::default(), "{text}");
@@ -288,7 +300,7 @@ mod tests {
         // And the whole of the settings takes it as it is written.
         let mut all = crate::Settings::default();
         assert_eq!(all.dictate, Dictate::default(), "off in new settings");
-        all.dictate = with(vec![App { corner: Corner::BottomLeft, x: 1, y: 2, ..app("Discord.exe") }]);
+        all.dictate = with(vec![App { corner: Corner::BottomLeft, x: 1, y: 2, look: Look::Light, ..app("Discord.exe") }]);
         let back: crate::Settings = serde_json::from_str(&serde_json::to_string(&all).unwrap()).unwrap();
         assert_eq!(back.dictate, all.dictate);
     }
