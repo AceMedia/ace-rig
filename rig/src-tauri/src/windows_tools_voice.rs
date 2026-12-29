@@ -7,7 +7,7 @@
 //! the shortcut lands where the user was typing.
 
 use super::*;
-use crate::dictate::{self, Above, Dictate, Why};
+use crate::dictate::{self, Above, Dictate, Look, Why};
 
 thread_local! {
     /// The window the button is shown for, for the hook to know its events by.
@@ -23,10 +23,18 @@ unsafe extern "system" fn stirred(_: HWINEVENTHOOK, event: u32, w: HWND, object:
     }
 }
 
-/// A microphone on a disc in the accent colour, darker while it is held down.
-fn mic(size: i32, rgb: [u8; 3], down: bool) -> Vec<u32> {
+/// A microphone: white on a disc in the accent colour, or bare in an app's own grey so that it
+/// sits among that app's icons. Lighter with the pointer over it, darker while held down.
+fn mic(size: i32, look: Look, rgb: [u8; 3], over: bool, down: bool) -> Vec<u32> {
     let s = size as f32;
-    let back = if down { blend(rgb, [0, 0, 0], 0.35) } else { rgb };
+    let shade = |c: [u8; 3]| if down { blend(c, [0, 0, 0], 0.35) } else if over { blend(c, [255, 255, 255], 0.18) } else { c };
+    // The bare one is the size of the icons it sits among, not of the disc.
+    let grow = if look == Look::Disc { 1.0 } else { 1.25 };
+    let ink = match look {
+        Look::Disc => [255, 255, 255],
+        Look::Light => if down { [130, 134, 140] } else if over { [240, 241, 243] } else { [181, 186, 193] },
+        Look::Dark => if down { [120, 122, 130] } else if over { [30, 31, 34] } else { [78, 80, 88] },
+    };
     let mut px = Vec::with_capacity((size * size) as usize);
     for y in 0..size {
         for x in 0..size {
@@ -35,23 +43,24 @@ fn mic(size: i32, rgb: [u8; 3], down: bool) -> Vec<u32> {
             let far = x.hypot(y);
             let (disc, rim) = (soft(far - 11.5), soft(10.6 - far));
             // The picture sits a little above the middle, as its foot is lighter than its head.
-            let y = y + 0.5;
+            let (x, y) = (x * grow, y * grow + 0.5);
+            let soft = |d: f32| (0.5 - d / grow * s / 24.0).clamp(0.0, 1.0);
             let head = soft(x.hypot(y - y.clamp(-5.0, 0.0)) - 2.6);
-            let cradle = soft(((far_from(x, y) - 4.7).abs() - 0.7).max(-y));
+            let cradle = soft(((x.hypot(y) - 4.7).abs() - 0.7).max(-y));
             let stem = soft((x.abs() - 0.7).max((y - 6.2).abs() - 1.5));
             let foot = soft((x.abs() - 3.0).max((y - 7.6).abs() - 0.7));
-            let white = head.max(cradle).max(stem).max(foot);
-            // A darker edge, so it is seen on a background of its own colour.
-            px.push(pixel(blend(blend(back, [0, 0, 0], rim * 0.3), [255, 255, 255], white), disc));
+            let drawn = head.max(cradle).max(stem).max(foot);
+            px.push(match look {
+                // A darker edge, so it is seen on a background of its own colour.
+                Look::Disc => pixel(blend(blend(shade(rgb), [0, 0, 0], rim * 0.3), ink, drawn), disc),
+                // All but nothing behind the picture: enough for the whole square to take a click.
+                _ if drawn < 0.01 => 0x0100_0000,
+                _ => pixel(ink, drawn),
+            });
         }
     }
     px
 }
-
-fn far_from(x: f32, y: f32) -> f32 {
-    x.hypot(y)
-}
-
 /// The windows that lie above `w`, other than the button itself and those that clicks and
 /// looks pass through.
 fn above(w: Win, me: Win) -> Vec<Above> {
@@ -68,8 +77,11 @@ struct Button {
     /// Why it is hidden, if it is.
     why: Option<Why>,
     down: bool,
-    /// What it was last drawn as: its size, its colour and whether held down.
-    drawn: Option<(i32, [u8; 3], bool)>,
+    /// The pointer is over it.
+    over: bool,
+    look: Look,
+    /// What it was last drawn as: its size, look and colour, with the pointer over it, held down.
+    drawn: Option<(i32, Look, [u8; 3], bool, bool)>,
     /// The followed thread and its hook.
     hook: Option<(u32, HWINEVENTHOOK)>,
     /// Presses the shortcut. Tests put a stand-in here, so that none of them starts voice
@@ -79,18 +91,18 @@ struct Button {
 
 impl Button {
     fn new(config: Dictate) -> Result<Button, String> {
-        Ok(Button { overlay: Overlay::pressable()?, config, target: 0, why: None, down: false, drawn: None, hook: None, press: crate::deck::press })
+        Ok(Button { overlay: Overlay::pressable()?, config, target: 0, why: None, down: false, over: false, look: Look::Disc, drawn: None, hook: None, press: crate::deck::press })
     }
 
     /// Where the button goes for `w` being the window in front, or why it is hidden.
-    fn find(&self, w: Win) -> Result<Rect, Why> {
+    fn find(&self, w: Win) -> Result<(Rect, Look), Why> {
         if !is_app(w) || !shown(w) {
             return Err(Why::NoWindow);
         }
         let program = sound::app(w).ok_or(Why::NotChosen)?;
         let app = self.config.chosen(&program).ok_or(Why::NotChosen)?;
         let (Some(f), Some((screen, _))) = (frame(w), monitor(monitor_of(w) as HMONITOR)) else { return Err(Why::NoWindow) };
-        dictate::place(app, f, screen, scale(w), is_game(w) || screen_taken(), &above(w, self.overlay.0))
+        dictate::place(app, f, screen, scale(w), is_game(w) || screen_taken(), &above(w, self.overlay.0)).map(|r| (r, app.look))
     }
 
     /// Puts the button where it belongs, for `front` being the window in front.
@@ -100,12 +112,13 @@ impl Button {
         self.target = if at.is_ok() { front } else { 0 };
         self.why = at.err();
         match at {
-            Ok(r) => {
+            Ok((r, look)) => {
+                self.look = look;
                 self.paint(r.2 - r.0);
                 self.overlay.show(TOPMOST, r);
             }
             Err(_) => {
-                self.down = false;
+                (self.down, self.over) = (false, false);
                 self.overlay.hide();
             }
         }
@@ -113,9 +126,9 @@ impl Button {
     }
 
     fn paint(&mut self, size: i32) {
-        let now = (size, accent(), self.down);
+        let now = (size, self.look, accent(), self.over, self.down);
         if self.drawn != Some(now) {
-            self.overlay.paint((size, size), &mic(size, now.1, now.2));
+            self.overlay.paint((size, size), &mic(size, now.1, now.2, now.3, now.4));
             self.drawn = Some(now);
         }
     }
@@ -133,9 +146,14 @@ impl Button {
         self.hook = thread.map(|t| (t, unsafe { SetWinEventHook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_UNCLOAKED, std::ptr::null_mut(), Some(stirred), 0, t, WINEVENT_OUTOFCONTEXT) }));
     }
 
-    /// The button was pressed (1), let go of on it (2) or let go of elsewhere (0).
+    /// The button was pressed (1), let go of on it (2) or let go of elsewhere (0), or the
+    /// pointer came over it (3) or left it (4).
     fn pressed(&mut self, what: usize, front: Win) {
-        self.down = what == 1;
+        match what {
+            3 => self.over = true,
+            4 => self.over = false,
+            _ => self.down = what == 1,
+        }
         if let Some((size, ..)) = self.drawn.filter(|_| self.target != 0) {
             self.paint(size);
         }
@@ -267,12 +285,21 @@ mod tests {
 
     #[test]
     fn the_picture_is_a_white_microphone_on_a_disc() {
-        let m = mic(24, [0, 120, 212], false);
+        let blue = [0, 120, 212];
+        let m = mic(24, Look::Disc, blue, false, false);
         assert_eq!((m.len(), m[0]), (576, 0), "nothing in the corners");
         assert_eq!(m[24 * 9 + 12], 0xffff_ffff, "the head of the microphone");
         assert_eq!(m[24 * 12 + 2] >> 24, 0xff, "the disc is solid");
-        assert_ne!(m[24 * 12 + 2], mic(24, [0, 120, 212], true)[24 * 12 + 2], "darker while held down");
-        assert_eq!(mic(54, [1, 2, 3], false).len(), 54 * 54);
+        assert_ne!(m[24 * 12 + 2], mic(24, Look::Disc, blue, false, true)[24 * 12 + 2], "darker while held down");
+        assert_ne!(m[24 * 12 + 2], mic(24, Look::Disc, blue, true, false)[24 * 12 + 2], "lighter under the pointer");
+        assert_eq!(mic(54, Look::Disc, [1, 2, 3], false, false).len(), 54 * 54);
+        // The bare one has no disc, only its picture in the app's grey, and still takes a click
+        // anywhere in its square.
+        let bare = mic(36, Look::Light, blue, false, false);
+        assert_eq!((bare[0], bare[36 * 18 + 2]), (0x0100_0000, 0x0100_0000));
+        assert_eq!(bare[36 * 15 + 18], 0xffb5_bac1, "the head, in the grey of a dark app's icons");
+        assert_eq!(mic(36, Look::Light, blue, true, false)[36 * 15 + 18], 0xfff0_f1f3);
+        assert_eq!(mic(36, Look::Dark, blue, false, false)[36 * 15 + 18], 0xff4e_5058);
     }
 
     #[test]
@@ -303,11 +330,17 @@ mod tests {
 
             // Held down it is drawn darker. Let go of on it, it presses the shortcut once, and
             // only while its app is still the one in front.
+            b.pressed(3, own.w);
+            assert_eq!(b.drawn.map(|d| (d.3, d.4)), Some((true, false)), "lighter under the pointer");
             b.pressed(1, own.w);
-            assert_eq!(b.drawn.map(|d| d.2), Some(true));
+            assert_eq!(b.drawn.map(|d| (d.1, d.4)), Some((Look::Disc, true)));
             b.pressed(2, own.w);
             b.pressed(0, own.w);
-            assert_eq!((b.drawn.map(|d| d.2), PRESSES.load(Ordering::SeqCst)), (Some(false), 1));
+            b.pressed(4, own.w);
+            assert_eq!((b.drawn.map(|d| (d.3, d.4)), PRESSES.load(Ordering::SeqCst)), (Some((false, false)), 1));
+            b.config.apps[0].look = Look::Light;
+            b.sync(own.w);
+            assert_eq!(b.drawn.map(|d| d.1), Some(Look::Light), "the look is the app's own");
             b.pressed(1, own.w);
             b.pressed(0, own.w);
             b.pressed(2, 0);
@@ -486,7 +519,7 @@ mod tests {
             assert!(shown(button));
             let was = PRESSES.load(Ordering::SeqCst);
             click(((at.0 + at.2) / 2, (at.1 + at.3) / 2), button);
-            let heard: Vec<usize> = (0..3).filter_map(|_| told.recv_timeout(Duration::from_secs(2)).ok()).collect();
+            let heard: Vec<usize> = (0..12).map_while(|_| told.recv_timeout(Duration::from_millis(700)).ok()).collect();
             let after = (front(), keyboard_of(thread), PRESSES.load(Ordering::SeqCst) - was);
             // Typed now, a letter must land in the box.
             let typed = if after.0 == app { crate::deck::press("A") } else { Err("not typed".into()) };
@@ -495,7 +528,7 @@ mod tests {
             let n = unsafe { GetWindowTextW(edit as HWND, text.as_mut_ptr(), 8) }.max(0) as usize;
             unsafe { PostThreadMessageW(button_thread, WM_QUIT, 0, 0) };
             println!("heard {heard:?}, in front {:?}, keyboard {:?}, presses {}, typed {typed:?} {:?}", after.0 == app, after.1 == (edit, edit), after.2, String::from_utf16_lossy(&text[..n]));
-            assert_eq!(heard, [1, 2, 0], "down, let go on the button, and the pointer given back");
+            assert_eq!(heard.iter().filter(|h| **h < 3).collect::<Vec<_>>(), [&1, &2, &0], "down, let go on the button, and the pointer given back");
             assert_eq!(after, (app, (edit, edit), 1), "the app keeps the front, the keyboard and the caret, and the shortcut is pressed once");
             assert_eq!((typed, String::from_utf16_lossy(&text[..n]).to_lowercase()), (Ok(()), "a".to_string()), "what is typed next lands in the app");
         });
