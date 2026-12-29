@@ -15,6 +15,7 @@ mod dashweather;
 mod deck;
 mod dictate;
 mod notes;
+mod assist;
 mod media;
 mod sound;
 mod gpu;
@@ -155,6 +156,9 @@ pub struct Settings {
     /// Notes for the dashboard.
     #[serde(deserialize_with = "notes::lenient")]
     notes: Vec<notes::Note>,
+    /// Claude and ChatGPT on the dashboard: what opens them, and prompts of the user's own.
+    #[serde(deserialize_with = "assist::lenient")]
+    assist: assist::Assist,
     /// Other computers, watched over SSH.
     remote: remote::Remote,
 }
@@ -192,6 +196,7 @@ impl Default for Settings {
             deck: Vec::new(),
             dictate: dictate::Dictate::default(),
             notes: Vec::new(),
+            assist: assist::Assist::default(),
             remote: remote::Remote::default(),
         }
     }
@@ -1946,6 +1951,10 @@ pub fn run() {
             notes::notes_state,
             notes::notes_set,
             notes::notes_tick,
+            assist::assist_state,
+            assist::assist_set,
+            assist::assist_open,
+            assist::assist_ask,
             dash::dash_timer_done,
             sound::sound_state,
             sound::sound_set,

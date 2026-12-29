@@ -808,6 +808,9 @@ body.popup .toast { left: 12px; right: 12px; bottom: 12px; max-width: none; tran
 .dash-grid-size { display: flex; align-items: center; gap: 8px; }
 /* Keys of your own: a name, what it does, and to what. */
 .note-rows { display: grid; gap: 14px; }
+.assist-row { display: grid; grid-template-columns: minmax(0, 1fr) 9em auto; gap: 8px; align-items: center; }
+.assist-row > :last-child { grid-column: 1 / -1; }
+.assist-row textarea { min-height: 4.5em; resize: vertical; }
 .note-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; }
 .note-row > :last-child { grid-column: 1 / -1; }
 .note-row textarea { min-height: 7em; resize: vertical; }

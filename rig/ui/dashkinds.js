@@ -20,6 +20,7 @@ const DASH_KINDS = {
   deck: { name: 'Shortcut keys', w: 3, h: 2, min: [1, 1], options: [] },
   timer: { name: 'Timer', w: 3, h: 2, min: [2, 1], options: [['counts', 'Counts', [['down', 'Down'], ['up', 'Up']], 'down'], ['minutes', 'Minutes', ['1', '3', '5', '10', '15', '20', '25', '30', '45', '60'].map((m) => [m, m]), '5'], ['tell', 'Notification at the end', 'bool', true]] },
   note: { name: 'Note', w: 3, h: 3, min: [2, 1], options: [['note', 'Note', 'notes', ''], ['ticks', 'Tick lines off', 'bool', true]] },
+  assist: { name: 'Assistant', w: 3, h: 2, min: [2, 1], options: [['app', 'Assistant', [['claude', 'Claude'], ['gpt', 'ChatGPT']], 'claude']] },
   keys: { name: 'Mute and lock', w: 3, h: 1, min: [2, 1], options: [['mute', 'Mute', 'bool', true], ['lock', 'Lock', 'bool', true]] },
 };
 // A month for the calendar tile: its name, the short names of the days from the first day of
@@ -54,7 +55,7 @@ const dashNoteLines = (text) => text.split('\n').map((line, i) => ({ i, done: li
 const dashOption = (t, key) => { const o = DASH_KINDS[t.kind]?.options.find((x) => x[0] === key); return t.options?.[key] ?? o?.[3]; };
 // A chart of WSL by itself. Graphics has no share of WSL's to show.
 const dashWslOnly = (t) => t.kind === 'chart' && dashOption(t, 'wsl') === 'only' && dashOption(t, 'metric') !== 'gpu';
-const dashTileName = (t) => (dashWslOnly(t) ? 'WSL ' + DASH_METRICS.find(([v]) => v === dashOption(t, 'metric'))?.[1].toLowerCase() : '') || (t.kind === 'host' && dashOption(t, 'host')) || (t.kind === 'chart' ? DASH_METRICS.find(([v]) => v === dashOption(t, 'metric'))?.[1] : DASH_KINDS[t.kind]?.name) || t.kind;
+const dashTileName = (t) => (dashWslOnly(t) ? 'WSL ' + DASH_METRICS.find(([v]) => v === dashOption(t, 'metric'))?.[1].toLowerCase() : '') || (t.kind === 'host' && dashOption(t, 'host')) || (t.kind === 'assist' && (dashOption(t, 'app') === 'gpt' ? 'ChatGPT' : 'Claude')) || (t.kind === 'chart' ? DASH_METRICS.find(([v]) => v === dashOption(t, 'metric'))?.[1] : DASH_KINDS[t.kind]?.name) || t.kind;
 const dashOverlap = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 // Whether a tile would lie inside the page and on no other tile.
 const dashFits = (page, t) => t.x >= 0 && t.y >= 0 && t.x + t.w <= page.columns && t.y + t.h <= page.rows && !page.tiles.some((o) => o.id !== t.id && dashOverlap(o, t));
@@ -103,4 +104,4 @@ function dashNewTile(page, kind, options = {}) {
   return t;
 }
 // What to add, in the order it is offered: [kind, name, options].
-const DASH_ADDS = [...DASH_METRICS.map(([m, text]) => ['chart', text, { metric: m }]), ...Object.entries(DASH_KINDS).filter(([k]) => k !== 'chart').map(([k, v]) => [k, v.name, {}])];
+const DASH_ADDS = [...DASH_METRICS.map(([m, text]) => ['chart', text, { metric: m }]), ...Object.entries(DASH_KINDS).filter(([k]) => k !== 'chart').flatMap(([k, v]) => (k === 'assist' ? [[k, 'Claude', { app: 'claude' }], [k, 'ChatGPT', { app: 'gpt' }]] : [[k, v.name, {}]]))];

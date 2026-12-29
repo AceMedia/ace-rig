@@ -32,6 +32,8 @@ test('both tiles are offered, with the choices the dashboard reads', () => {
   const t = { kind: 'timer', options: {} };
   assert.deepStrictEqual([d.dashOption(t, 'counts'), d.dashOption(t, 'minutes'), d.dashOption(t, 'tell')], ['down', '5', true]);
   assert.deepStrictEqual([d.dashOption({ kind: 'note', options: {} }, 'note'), d.dashOption({ kind: 'note', options: { ticks: false } }, 'ticks')], ['', false]);
+  // One kind for both assistants, offered once for each.
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(d.DASH_ADDS.filter(([k]) => k === 'assist'))), [['assist', 'Claude', { app: 'claude' }], ['assist', 'ChatGPT', { app: 'gpt' }]]);
   // The core keeps only the kinds it knows.
   const kinds = fs.readFileSync(path.join(__dirname, '..', 'src-tauri', 'src', 'dash.rs'), 'utf8').match(/pub const KINDS: \[&str; \d+\] = \[(.*?)\];/)[1];
   for (const k of Object.keys(d.DASH_KINDS)) assert.ok(kinds.includes(`"${k}"`), k);

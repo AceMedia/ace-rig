@@ -193,6 +193,12 @@ body.dash .kind-mixer .sound-row .ace-cassette > .cassette-aperture > .btn { --k
 .note-line.tick.done > i { background: var(--accent); border-color: var(--accent); }
 .note-line.done { color: var(--muted); text-decoration: line-through; }
 @container (max-height: 96px) { .dash-tile.kind-note > .label { display: none; } }
+/* Claude and ChatGPT: the name with whether the app is open beside it, over its keys. */
+.assist-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex: none; }
+.assist-head .label { color: var(--muted); }
+.assist-head .part { font-size: 14px; color: var(--muted); white-space: nowrap; }
+.kind-assist.open .assist-head .part { color: var(--accent-text, var(--accent)); }
+@container (max-height: 96px) { .dash-tile.kind-assist > .assist-head { display: none; } }
 /* ---------- for a finger ---------- */
 /* The pad over a slider, which reads the pointer (dash.js). In a list that scrolls, a drag up
    or down on it still scrolls the list. */

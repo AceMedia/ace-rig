@@ -11,6 +11,8 @@ let sound = null;     // the main volume and each app's, as Windows' mixer has t
 let deck = [];        // the keys of your own, set up on the Dashboard page
 let weather = null;   // the dock's weather, for the towns chosen on the Dock page
 let weatherAt = 0;    // when it was last asked for
+let assist = null;    // Claude and ChatGPT: whether each is open, and the prompts for them
+let assistAt = 0;      // when that was last asked for
 let notes = null;     // the notes written on the Dashboard page
 let counting = {};    // each timer tile's count, kept between two runs
 let remote = [];      // what the watched computers last said
@@ -243,6 +245,28 @@ const TILES = {
       list.scrollTop = top;
     },
   },
+  assist: {
+    make: (t) => [el('div', { class: 'assist-head' }, el('span', { class: 'pixel label' }, dashTileName(t)), el('span', { class: 'part' })), el('div', { class: 'deck-keys' })],
+    fill(box, t) {
+      // Whether the app is open is asked for only while such a tile is in view.
+      if (Date.now() - assistAt > 5000) loadAssist();
+      const which = dashOption(t, 'app'), a = assist?.apps.find((x) => x.id === which), list = $('.deck-keys', box);
+      if (!a) return;
+      const mine = assist.prompts.filter((p) => p.to === which), sig = JSON.stringify([a.open, mine]);
+      $('.part', box).textContent = a.open ? 'Open' : 'Not open';
+      box.classList.toggle('open', a.open);
+      if (list.dataset.sig === sig) return;
+      list.dataset.sig = sig;
+      const press = (cmd, args) => () => invoke(cmd, args).then(() => setTimeout(loadAssist, 1500)).catch((e) => toast(e?.message ?? e, true));
+      const app = key(a.open ? 'Show' : 'Open', press('assist_open', { which }), 'btn-ghost');
+      app.dataset.k = 'assist-open-' + which; app.title = a.open ? `Brings ${a.name} to the front` : `Opens ${a.name}`;
+      redrawKeeping(list, () => list.replaceChildren(cassette(app), ...mine.map((p) => {
+        const b = key(p.name || p.text.trim().split(/\s+/).slice(0, 3).join(' ') || 'Prompt', press('assist_ask', { id: p.id }), 'btn-ghost');
+        b.dataset.k = 'assist-ask-' + p.id; b.title = p.text;
+        return cassette(b);
+      })));
+    },
+  },
   volume: {
     make: () => [el('span', { class: 'pixel label' }, 'Volume'), el('div', { class: 'sound-list' })],
     fill(box, t) {
@@ -421,6 +445,14 @@ function timersTick() {
   if (changed) timersKeep();
   timersDraw();
 }
+
+// ---------- Claude and ChatGPT ----------
+async function loadAssist() {
+  assistAt = Date.now();
+  try { assist = await invoke('assist_state'); } catch { return; }
+  fillAssist();
+}
+function fillAssist() { for (const t of tilesNow()) if (t.kind === 'assist' && boxOf(t)) TILES.assist.fill(boxOf(t), t); }
 
 // ---------- notes ----------
 // A touch that stayed where it began and did not last: not a swipe, a scroll or a hold.
@@ -794,6 +826,8 @@ stage.addEventListener('pointerup', (e) => {
   invoke('notes_state').then((n) => { notes = n; fillNotes(); }).catch(() => { notes = []; fillNotes(); });
   listen('notes', (e) => { notes = e.payload; fillNotes(); });
   setInterval(timersTick, 250);
+  listen('assist', (e) => { assist = e.payload; assistAt = Date.now(); fillAssist(); });
+  setInterval(fillAssist, 5000);
   // The layout was changed on the Dashboard page.
   // While it is being arranged here, what comes back is this window's own saving.
   listen('dash', (e) => { if (arranging) return; const of = menuOf; pages = e.payload; build(); menuBack(of); });

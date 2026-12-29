@@ -183,6 +183,11 @@ pub fn press(text: &str) -> Result<(), String> {
     os::press(&shortcut(text)?)
 }
 
+/// Opens a program, a file, a folder or a link, as Windows would from its Run box.
+pub(crate) fn open(what: &str) -> Result<(), String> {
+    os::open(what)
+}
+
 fn saved(app: &AppHandle) -> Vec<Key> {
     app.state::<AppState>().settings.lock().unwrap().deck.clone()
 }
