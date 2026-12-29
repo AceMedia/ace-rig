@@ -68,7 +68,7 @@ pub struct Tile {
 
 /// What a tile can be. A kind that is not here is dropped when a layout is read, so a layout
 /// from a newer version loses those tiles and nothing else.
-pub const KINDS: [&str; 13] = ["clock", "chart", "power", "mode", "brightness", "keys", "host", "media", "volume", "mixer", "deck", "weather", "calendar"];
+pub const KINDS: [&str; 15] = ["clock", "chart", "power", "mode", "brightness", "keys", "host", "media", "volume", "mixer", "deck", "weather", "calendar", "timer", "note"];
 const METRICS: [&str; 5] = ["cpu", "mem", "gpu", "disk", "net"];
 const MOST_PAGES: usize = 8;
 const MOST_TILES: usize = 40;
@@ -393,6 +393,14 @@ mod os {
 #[cfg(not(windows))]
 mod os {
     pub fn place(_w: &tauri::WebviewWindow, _r: super::Rect, _first: bool) {}
+}
+
+/// A timer on the dashboard ran out, and Windows says so from Ace Rig's tray icon, with whatever
+/// sound Windows gives a notification. The words are ours: the page only says that one ran out.
+#[tauri::command(async)]
+pub fn dash_timer_done(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
+    crate::quick::from_our_controls(window.label())?;
+    crate::notify::say(&app, "Timer", "A timer on the dashboard has run out.")
 }
 
 #[cfg(test)]

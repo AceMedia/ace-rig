@@ -807,6 +807,10 @@ body.popup .toast { left: 12px; right: 12px; bottom: 12px; max-width: none; tran
 .dash-plan-help { margin: 8px 0 4px; font-size: 12.5px; }
 .dash-grid-size { display: flex; align-items: center; gap: 8px; }
 /* Keys of your own: a name, what it does, and to what. */
+.note-rows { display: grid; gap: 14px; }
+.note-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+.note-row > :last-child { grid-column: 1 / -1; }
+.note-row textarea { min-height: 7em; resize: vertical; }
 .deck-rows { display: grid; gap: 8px; }
 .deck-row { display: grid; grid-template-columns: minmax(0, 1fr) 8.5em minmax(0, 2fr) auto; gap: 8px; align-items: center; }
 @media (max-width: 760px) { .deck-row { grid-template-columns: minmax(0, 1fr) 8.5em; } }

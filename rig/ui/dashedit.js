@@ -1,7 +1,7 @@
 // The Dashboard page of the main window: turns the dashboard on, chooses its screen, and
 // arranges its pages of tiles (src-tauri/src/dash.rs). The dashboard itself is dash.html. A
 // change is saved at once and the dashboard redraws as it is made.
-const dashEdit = { st: null, at: 0, sel: null, timer: 0, hosts: [], keys: [], towns: [] };
+const dashEdit = { st: null, at: 0, sel: null, timer: 0, hosts: [], keys: [], towns: [], notes: [] };
 
 function dashSave() {
   clearTimeout(dashEdit.timer);
@@ -63,7 +63,7 @@ function dashOptions(t) {
       input.onchange = () => set(key, input.checked);
       input = el('label', {}, input);
     } else {
-      const list = type === 'hosts' ? [['', 'The first one watched'], ...dashEdit.hosts.map((h) => [h, h])] : type === 'towns' ? [['', 'The first on the dock'], ...dashEdit.towns] : type;
+      const list = type === 'hosts' ? [['', 'The first one watched'], ...dashEdit.hosts.map((h) => [h, h])] : type === 'towns' ? [['', 'The first on the dock'], ...dashEdit.towns] : type === 'notes' ? [['', 'The first note'], ...dashEdit.notes.map((n, i) => [n.id, n.name || `Note ${i + 1}`])] : type;
       input = el('select', { 'data-ace': true, 'aria-label': label, 'data-k': `dash-opt-${key}` }, list.map(([v, text]) => el('option', { value: v }, text)));
       input.value = String(dashOption(t, key));
       input.onchange = () => set(key, input.value);
@@ -113,8 +113,47 @@ function deckRows() {
       el('div', { class: 'actions' }, cassette(add)))];
 }
 
-function dashDraw() {
-  const e = dashEdit, st = e.st;
+// ----- notes -----
+// Written here, where there is a keyboard. The dashboard shows them and ticks their lines off.
+async function notesSave() {
+  try { dashEdit.notes = await invoke('notes_set', { notes: dashEdit.notes }); } catch (e) { toast(e, true); return false; }
+  return true;
+}
+function noteRows() {
+  const notes = dashEdit.notes;
+  const rows = notes.map((n, i) => {
+    const name = el('input', { type: 'text', 'data-ace': true, value: n.name, maxlength: 24, placeholder: 'Name', 'aria-label': `Name of note ${i + 1}`, 'data-k': `note-name-${n.id}`, spellcheck: 'false' });
+    const text = el('textarea', { 'data-ace': true, rows: '5', maxlength: 2000, placeholder: 'One thing to a line', 'aria-label': `Lines of ${n.name || 'note ' + (i + 1)}`, 'data-k': `note-text-${n.id}` });
+    text.value = n.text;
+    // The list may have come anew from the dashboard since this row was drawn.
+    const mine = () => dashEdit.notes.find((x) => x.id === n.id) || n;
+    name.onchange = async () => { const m = mine(), was = m.name; m.name = name.value; if (!(await notesSave())) m.name = was; dashRedraw(); };
+    text.onchange = async () => { const m = mine(), was = m.text; m.text = text.value; if (!(await notesSave())) m.text = was; };
+    const gone = key('Remove', async () => {
+      if (n.text.trim() && !(await confirmBox(`Remove ${n.name || 'this note'}?`, 'What is written in it goes with it.', 'Remove', true))) return;
+      const was = dashEdit.notes; dashEdit.notes = was.filter((x) => x.id !== n.id);
+      if (!(await notesSave())) dashEdit.notes = was;
+      dashRedraw();
+    }, 'close');
+    gone.dataset.k = `note-remove-${n.id}`;
+    return el('div', { class: 'note-row' }, name, cassette(gone), text);
+  });
+  const add = key('Add a note', async () => {
+    let k = 1;
+    while (notes.some((n) => n.id === 'n' + k)) k++;
+    const was = dashEdit.notes;
+    dashEdit.notes = [...was, { id: 'n' + k, name: '', text: '' }];
+    if (!(await notesSave())) dashEdit.notes = was;
+    dashRedraw();
+  }, 'btn-ghost');
+  add.dataset.k = 'note-add'; add.disabled = notes.length >= 12;
+  return [el('h2', { class: 'group' }, 'Notes'),
+    el('div', { class: 'card' },
+      el('div', { class: 'field stack' }, el('div', {}, el('div', { class: 'name' }, 'Notes of your own'), el('div', { class: 'help' }, 'A Note tile shows one of these, a line for each thing. The dashboard has no keyboard, so a note is written here; on the dashboard a tap ticks a line off, and another tap brings it back. A ticked line starts with [x] here.')), rows.length ? el('div', { class: 'note-rows' }, rows) : null),
+      el('div', { class: 'actions' }, cassette(add)))];
+}
+
+function dashDraw() {  const e = dashEdit, st = e.st;
   e.at = Math.max(0, Math.min(e.at, st.pages.length - 1));
   const p = dashNow(), picked = dashPicked();
   // ----- on, and where -----
@@ -196,6 +235,7 @@ function dashDraw() {
       el('div', { class: 'field stack' }, el('div', {}, el('div', { class: 'name' }, 'Add a tile'), el('div', { class: 'help' }, 'It goes where there is room, and can be moved from there.')), el('div', { class: 'actions dash-adders' }, adders))),
     ...(picked ? dashOptions(picked) : []),
     ...deckRows(),
+    ...noteRows(),
     el('p', { class: 'muted' }, 'On a touchscreen, Windows sends touches to the main screen until it knows which screen is the touchscreen: in Control Panel, open Tablet PC Settings and press Setup. The dashboard works by mouse all the same.')].filter(Boolean));
 }
 
@@ -209,6 +249,11 @@ function dashListen() {
     dashEdit.st.pages = e.payload;
     dashRedraw();
   });
+  // A line was ticked on the dashboard. What is being typed here is left alone.
+  listen('notes', (e) => {
+    dashEdit.notes = e.payload;
+    if (tab === 'dash' && dashEdit.st && !document.activeElement?.matches?.('.note-row textarea, .note-row input')) dashRedraw();
+  });
 }
 
 async function dashPage() {
@@ -219,5 +264,6 @@ async function dashPage() {
   try { dashEdit.hosts = (await invoke('remote_state')).hosts; } catch { dashEdit.hosts = []; }
   try { dashEdit.keys = await invoke('deck_state'); } catch { dashEdit.keys = []; }
   try { dashEdit.towns = await invoke('dash_towns'); } catch { dashEdit.towns = []; }
+  try { dashEdit.notes = await invoke('notes_state'); } catch { dashEdit.notes = []; }
   redrawKeeping(page, dashDraw);
 }
