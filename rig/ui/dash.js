@@ -13,6 +13,18 @@ let weather = null;   // the dock's weather, for the towns chosen on the Dock pa
 let weatherAt = 0;    // when it was last asked for
 let assist = null;    // Claude and ChatGPT: whether each is open, and the prompts for them
 let assistAt = 0;      // when that was last asked for
+// How it looks: the style, and colours of the user's own where they chose any (dash.css).
+let look = { style: 'dither', accent: '', ground: '', line: '' };
+const LOOKS = [['dither', 'Dithered'], ['plain', 'Plain']];
+const COLOURS = [['', 'Theme'], ['#ff4fd8', 'Pink'], ['#f39510', 'Amber'], ['#4ade80', 'Green'], ['#38d6e8', 'Cyan'], ['#6c8cff', 'Blue'], ['#ff5d5d', 'Red'], ['#e8e8e8', 'White']];
+function applyLook() {
+  document.body.dataset.look = look.style;
+  const root = document.documentElement.style, set = (name, v) => (v ? root.setProperty(name, v) : root.removeProperty(name));
+  set('--accent', look.accent); set('--accent-text', look.accent); set('--dash-ground', look.ground); set('--dash-line', look.line);
+  // Charts draw in the colour themselves.
+  if (pages.length) fill();
+}
+const setLook = (change) => invoke('dash_look_set', { look: { ...look, ...change } }).then((l) => { look = l; applyLook(); }).catch((e) => toast(e?.message ?? e, true));
 const terms = {};       // each Terminal tile's screen, by the tile's own key
 let typing = null;     // the key of the terminal that has the keyboard
 let notes = null;     // the notes written on the Dashboard page
@@ -896,6 +908,8 @@ function boardMenu(x, y) {
     menuRow('Add a chart', DASH_ADDS.filter(([k]) => k === 'chart').map(add)),
     menuRow('Add', DASH_ADDS.filter(([k]) => k !== 'chart').map(add)),
     pages.length > 1 ? menuRow('Page', pages.map((pg, i) => menuKey(pg.name, () => turn(i), i === at))) : null,
+    menuRow('Look', LOOKS.map(([v, text]) => menuKey(text, () => setLook({ style: v }).then(() => boardMenu(x, y)), look.style === v))),
+    menuRow('Colour', COLOURS.map(([v, text]) => menuKey(text, () => setLook({ accent: v }).then(() => boardMenu(x, y)), look.accent === v))),
     menuRow(null, [game ? menuKey('Game view', () => { gameView = true; build(); loadGpu(); }) : null, menuKey('Arrange', () => arrange(true)), menuKey('Dashboard page', () => { closeMenu(); invoke('show_main', { tab: 'dash' }).catch((e) => toast(e, true)); })])]);
   menuOf = { x, y };
 }
@@ -999,6 +1013,9 @@ stage.addEventListener('pointerup', (e) => {
   snap = await invoke('get_snapshot');
   if (snap.cores) pushSnap(snap);
   pages = await invoke('dash_pages');
+  try { look = await invoke('dash_look'); } catch { /* the look it starts with */ }
+  applyLook();
+  listen('dash-look', (e) => { look = e.payload; applyLook(); });
   build();
   setInterval(() => { for (const t of tilesNow()) if (t.kind === 'clock' && boxOf(t)) TILES.clock.fill(boxOf(t), t); }, 1000);
   listen('snapshot', (e) => { snap = e.payload; pushSnap(snap); fill(); });

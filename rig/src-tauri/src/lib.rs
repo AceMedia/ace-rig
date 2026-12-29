@@ -155,6 +155,9 @@ pub struct Settings {
     /// The voice typing button over chosen apps.
     #[serde(deserialize_with = "dictate::lenient")]
     dictate: dictate::Dictate,
+    /// How the dashboard looks.
+    #[serde(deserialize_with = "dash::look_lenient")]
+    dash_look: dash::Look,
     /// Notes for the dashboard.
     #[serde(deserialize_with = "notes::lenient")]
     notes: Vec<notes::Note>,
@@ -198,6 +201,7 @@ impl Default for Settings {
             deck: Vec::new(),
             dictate: dictate::Dictate::default(),
             notes: Vec::new(),
+            dash_look: dash::Look::default(),
             assist: assist::Assist::default(),
             remote: remote::Remote::default(),
         }
@@ -1963,6 +1967,8 @@ pub fn run() {
             term::term_size,
             term::term_close,
             dash::dash_keyboard,
+            dash::dash_look,
+            dash::dash_look_set,
             dash::dash_timer_done,
             sound::sound_state,
             sound::sound_set,
