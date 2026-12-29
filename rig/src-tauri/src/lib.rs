@@ -427,6 +427,7 @@ fn save_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> 
     let mut s = settings;
     s.sample_ms = s.sample_ms.clamp(500, 10_000);
     s.accent = colours::tidy(&s.accent);
+    s.wallpaper.tidy();
     if s.corners != "squircle" {
         s.corners = "round".into();
     }
