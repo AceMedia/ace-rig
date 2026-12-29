@@ -1490,11 +1490,13 @@ impl Desk<'_> {
                 }
                 // The part that takes the pointer. Pushed against the edge it still counts.
                 let touch = (g.far >= 1.0).then(|| {
-                    let icon = |n: usize| g.now.items.get(n).copied().flatten().map_or(s.strip.icon, |i| i.1 - i.0);
-                    let deep = match hit {
-                        Some(Hit::Item(n)) => s.strip.plate().1.max(s.strip.across(s.strip.icon, icon(n)).1),
-                        _ => s.strip.plate().1,
+                    // Only an icon grows inwards. A wide piece is as long as its words, and its
+                    // length is no measure of how far in it comes.
+                    let grown = match hit {
+                        Some(Hit::Item(n)) if s.strip.groups[gn].items.get(n).is_some_and(|i| i.icon) => g.now.items.get(n).copied().flatten().map(|i| i.1 - i.0),
+                        _ => None,
                     };
+                    let deep = s.strip.reach(grown);
                     outer(s.strip.rect(g.now.span, (0.0, deep)))
                 });
                 if touch != g.touch_at {
