@@ -32,6 +32,7 @@ mod power;
 mod quick;
 mod reg;
 mod setup;
+mod talkfuse;
 mod startup;
 mod buttons_art;
 mod style;
@@ -1984,6 +1985,11 @@ pub fn run() {
             setup::setup_look,
             setup::setup_take,
             setup::setup_undo,
+            talkfuse::talkfuse_state,
+            talkfuse::talkfuse_sign_in,
+            talkfuse::talkfuse_cancel,
+            talkfuse::talkfuse_check,
+            talkfuse::talkfuse_sign_out,
             dock::dock_export,
             dock::dock_import,
             notify::notify_state,
