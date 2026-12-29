@@ -58,6 +58,8 @@ body.dash .dash-tile .ace-cassette > .cassette-aperture > .btn { --key: clamp(52
 @container (max-height: 96px) { .dash-tile.kind-power > .label, .dash-tile.kind-mode > .label, .dash-tile .why { display: none; } }
 /* The plans have a row of their own where the tile is tall enough for two rows of keys. */
 @container (max-height: 215px) { .dash-tile.kind-power > .plan-row { display: none; } }
+/* With both rows in a tile of two grid rows there is no room for the reason as well: the lit plan says it. */
+@container (max-height: 290px) { .dash-tile.kind-power > .plan-row ~ .why { display: none; } }
 .kind-power .plan-row .btn { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* A key that cannot be pressed now stays solid, with its words dimmed: see-through, the well's
    outline showed through it. */
