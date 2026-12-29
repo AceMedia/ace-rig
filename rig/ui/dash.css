@@ -199,6 +199,11 @@ body.dash .kind-mixer .sound-row .ace-cassette > .cassette-aperture > .btn { --k
 .assist-head .part { font-size: 14px; color: var(--muted); white-space: nowrap; }
 .kind-assist.open .assist-head .part { color: var(--accent-text, var(--accent)); }
 @container (max-height: 96px) { .dash-tile.kind-assist > .assist-head { display: none; } }
+/* Writing a note on the dashboard itself. */
+.note-write { display: grid; gap: 8px; width: min(620px, calc(100vw - 60px)); }
+.note-write :is(input, textarea) { box-sizing: border-box; width: 100%; padding: 10px 12px; background: var(--bg); color: var(--ink); border: 1px solid var(--hairline); border-radius: 0; font: inherit; font-size: 17px; line-height: 1.35; outline: none; }
+.note-write :is(input, textarea):focus { border-color: var(--accent); }
+.note-write textarea { height: min(330px, 46vh); resize: none; }
 /* A terminal: always light letters on a dark ground, whatever the theme. Its edge lights while
    it has the keyboard. */
 .dash-tile > .term-screen { flex: 1 1 0; min-height: 0; }

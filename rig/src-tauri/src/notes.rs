@@ -98,9 +98,53 @@ pub fn notes_tick(app: AppHandle, window: WebviewWindow, id: String, line: usize
     keep(&app, notes)
 }
 
+/// A note written on the dashboard itself: one note's name and words, or a new note when `id`
+/// is none. Only the dashboard's own window writes this way, and only ever one note at a time.
+#[tauri::command(async)]
+pub fn notes_write(app: AppHandle, window: WebviewWindow, id: Option<String>, name: String, text: String) -> Result<Vec<Note>, String> {
+    if window.label() != crate::dash::LABEL {
+        return Err("Only the dashboard writes a note this way.".into());
+    }
+    keep(&app, tidy(written(saved(&app), id, name, text)?, true)?)
+}
+
+/// The list with one note written anew, or with a new one at its end.
+fn written(mut notes: Vec<Note>, id: Option<String>, name: String, text: String) -> Result<Vec<Note>, String> {
+    match id {
+        Some(id) => {
+            let n = notes.iter_mut().find(|n| n.id == id).ok_or("That note is no longer there.")?;
+            (n.name, n.text) = (name, text);
+        }
+        None => {
+            if notes.len() >= MOST {
+                return Err(format!("The dashboard keeps {MOST} notes at most."));
+            }
+            let id = (1..).map(|k| format!("d{k}")).find(|id| !notes.iter().any(|n| &n.id == id)).unwrap();
+            notes.push(Note { id, name, text });
+        }
+    }
+    Ok(notes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_note_is_written_or_added_from_the_dashboard() {
+        let had = vec![n("a", "One", "x"), n("d1", "Two", "y")];
+        let one = written(had.clone(), Some("a".into()), "New".into(), "z".into()).unwrap();
+        assert_eq!((one[0].name.as_str(), one[0].text.as_str(), &one[1]), ("New", "z", &had[1]));
+        // A new one gets an id no other has.
+        let more = written(had.clone(), None, "Three".into(), "".into()).unwrap();
+        assert_eq!((more.len(), more[2].id.as_str()), (3, "d2"));
+        assert!(written(had.clone(), Some("gone".into()), "".into(), "".into()).is_err());
+        let full: Vec<Note> = (0..MOST).map(|i| n(&format!("k{i}"), "", "")).collect();
+        assert!(written(full, None, "".into(), "".into()).is_err());
+        let text = include_str!("notes.rs");
+        let f = text.split_once("pub fn notes_write(").unwrap().1;
+        assert!(f[..f.find("keep(").unwrap()].contains("window.label() != crate::dash::LABEL"));
+    }
 
     fn n(id: &str, name: &str, text: &str) -> Note {
         Note { id: id.into(), name: name.into(), text: text.into() }

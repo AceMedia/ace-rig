@@ -618,9 +618,9 @@ function tap(node, act) {
 }
 function noteRows(n, ticks) {
   const why = (text) => [el('p', { class: 'why' }, text)];
-  if (!n) return why('No note yet. Write one on the Dashboard page in Ace Rig.');
+  if (!n) return why('No note yet. Hold a finger here, or right-click, and choose A new note.');
   const lines = dashNoteLines(n.text);
-  if (!lines.length) return why('Nothing is written here yet. Write it on the Dashboard page in Ace Rig.');
+  if (!lines.length) return why('Nothing is written here yet. Hold a finger here, or right-click, and choose This note.');
   return lines.map((l) => {
     if (!ticks) return el('div', { class: 'note-line' + (l.done ? ' done' : '') }, l.words);
     const row = el('div', { class: 'note-line tick' + (l.done ? ' done' : ''), role: 'checkbox', 'aria-checked': String(l.done), 'data-k': `note-${n.id}-${l.i}` }, el('i', { 'aria-hidden': 'true' }), el('span', {}, l.words));
@@ -816,7 +816,33 @@ setInterval(() => { if (game && gameView && (gpu?.pending || ++gameTick % 5 === 
 // way to arranging and to the Dashboard page. Every choice is a key large enough for a finger.
 // `menuOf` is what the open menu is for, so it can come back when the dashboard is drawn anew.
 let menu = null, menuOf = null;
-function closeMenu() { menu?.remove(); menu = null; menuOf = null; }
+// `writing` is while a note is being written in a menu: the dashboard has the keyboard then.
+let writing = false;
+function closeMenu() {
+  menu?.remove(); menu = null; menuOf = null;
+  if (writing) { writing = false; invoke('dash_keyboard', { on: false }).catch(() => {}); }
+}
+// A note written here: its name and its words, with the PC's keyboard. `t` is the tile, which
+// takes a new note as the one it shows.
+async function noteWrite(t, n, x, y) {
+  const name = el('input', { type: 'text', class: 'note-name', maxlength: '24', placeholder: 'Name', 'aria-label': 'Name of the note', autocomplete: 'off' });
+  const text = el('textarea', { class: 'note-text', maxlength: '2000', spellcheck: 'false', 'aria-label': 'The note', placeholder: 'A line each. A tap on a line ticks it off.' });
+  name.value = n?.name || ''; text.value = n?.text || '';
+  const keep = () => invoke('notes_write', { id: n?.id ?? null, name: name.value, text: text.value }).then((all) => {
+    notes = all;
+    closeMenu();
+    if (!n) { t.options = { ...t.options, note: all[all.length - 1].id }; save(); build(); } else fillNotes();
+  }).catch((e) => toast(e?.message ?? e, true));
+  const box = el('div', { class: 'note-write' }, name, text);
+  openMenu(x, y, n ? 'Write the note' : 'A new note', [box, menuRow(null, [menuKey('Save', keep), menuKey('Cancel', closeMenu)])]);
+  menuOf = null; writing = true;
+  const take = async (field) => { try { await invoke('dash_keyboard', { on: true }); } catch { /* it says so when typing does nothing */ } field.focus(); };
+  // Ctrl+Enter saves, Escape leaves it.
+  box.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(); else if (e.key === 'Enter' && e.ctrlKey) { e.preventDefault(); keep(); } });
+  for (const f of [name, text]) f.addEventListener('pointerdown', () => { if (!document.hasFocus()) take(f); });
+  await take(text);
+  text.setSelectionRange(text.value.length, text.value.length);
+}
 function menuBack(of) {
   if (!of || arranging) return;
   const t = of.id && tilesNow().find((x) => x.id === of.id);
@@ -832,6 +858,10 @@ function openMenu(x, y, title, rows) {
   const room = stage.getBoundingClientRect(), s = menu.style;
   if (x < room.width / 2) s.left = Math.max(6, x) + 'px'; else { s.left = 'auto'; s.right = Math.max(6, room.right - x) + 'px'; }
   if (y < room.height / 2) s.top = Math.max(6, y) + 'px'; else { s.top = 'auto'; s.bottom = Math.max(6, room.bottom - y) + 'px'; }
+  // A menu taller or wider than the room on that side is held to the edge it would have left by.
+  const got = menu.getBoundingClientRect();
+  if (got.top < 6) { s.top = '6px'; s.bottom = 'auto'; } else if (got.bottom > room.bottom - 6) { s.top = 'auto'; s.bottom = '6px'; }
+  if (got.left < 6) { s.left = '6px'; s.right = 'auto'; } else if (got.right > room.right - 6) { s.left = 'auto'; s.right = '6px'; }
 }
 // A key that shows a choice is a full key, so the chosen one lights up; one that acts is plain.
 const menuKey = (text, act, on, kind) => { const b = key(text, act, kind ?? (on == null ? 'btn-ghost' : undefined)); b.dataset.k = 'menu-' + text.toLowerCase().replace(/[^a-z0-9]+/g, '-'); if (on != null) b.setAttribute('aria-pressed', String(!!on)); return b; };
@@ -848,7 +878,13 @@ function tileMenu(t, x, y) {
     return menuRow(label, list.map(([v, text]) => menuKey(text, () => set(name, v), String(now) === v)));
   });
   const size = (dw, dh) => () => { if (dashShift(p, t, 0, 0, dw, dh)) again(); else toast('There is no room for that here.', true); };
-  openMenu(x, y, dashTileName(t), [...rows,
+  // What can be written or set up from here, for the kinds that have something of the kind.
+  const shown = t.kind === 'note' && notes ? notes.find((n) => n.id === dashOption(t, 'note')) || notes[0] : null;
+  const page = (tab) => () => { closeMenu(); invoke('show_main', { tab }).catch((e) => toast(e?.message ?? e, true)); };
+  const own = t.kind === 'note' ? menuRow('Write', [shown ? menuKey('This note', () => noteWrite(t, shown, x, y)) : null, menuKey('A new note', () => noteWrite(t, null, x, y))])
+    : t.kind === 'weather' ? menuRow('Towns', [menuKey('Add a town', page('dock'))])
+      : t.kind === 'deck' || t.kind === 'assist' ? menuRow('Set up', [menuKey(t.kind === 'deck' ? 'Edit the keys' : 'Edit the prompts', page('dash'))]) : null;
+  openMenu(x, y, dashTileName(t), [own, ...rows,
     menuRow('Size', [menuKey('Narrower', size(-1, 0)), menuKey('Wider', size(1, 0)), menuKey('Shorter', size(0, -1)), menuKey('Taller', size(0, 1))]),
     menuRow(null, [menuKey('Arrange', () => arrange(true)), menuKey('Remove', () => { p.tiles = p.tiles.filter((x) => x !== t); save(); build(); }, null, 'close')])]);
   menuOf = { id: t.id, x, y };
@@ -987,7 +1023,7 @@ stage.addEventListener('pointerup', (e) => {
     termShow(key);
   });
   // Another window was clicked, or the dashboard was pressed outside the terminal.
-  addEventListener('blur', () => setTimeout(() => { if (typing && !document.hasFocus()) termRest(); }, 150));
+  addEventListener('blur', () => setTimeout(() => { if (document.hasFocus()) return; if (typing) termRest(); else if (writing) invoke('dash_keyboard', { on: false }).catch(() => {}); }, 150));
   stage.addEventListener('pointerdown', (e) => { if (typing && e.target.closest('.dash-tile')?.dataset.term !== typing) termRest(); }, true);
   listen('assist', (e) => { assist = e.payload; assistAt = Date.now(); fillAssist(); });
   setInterval(fillAssist, 5000);

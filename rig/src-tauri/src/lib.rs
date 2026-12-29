@@ -1953,6 +1953,7 @@ pub fn run() {
             notes::notes_state,
             notes::notes_set,
             notes::notes_tick,
+            notes::notes_write,
             assist::assist_state,
             assist::assist_set,
             assist::assist_open,
