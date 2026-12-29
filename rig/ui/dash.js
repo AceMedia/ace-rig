@@ -34,7 +34,7 @@ function applyLook() {
 }
 // What is behind the tiles: the page's colour, a picture from this PC, or the scene the live
 // wallpaper shows now. A wallpaper that is a video is not played twice: the colour stands in.
-let backWant = 0, backPicture = null, backScene = 'none';
+let backWant = 0, backPicture = null, backScene = 'none', backTune = {}, backStop = null;
 async function backFollow() {
   const n = ++backWant;
   let picture = '', scene = 'none';
@@ -42,10 +42,18 @@ async function backFollow() {
     if (backPicture?.path !== look.picture) { try { backPicture = { path: look.picture, at: await invoke('dash_picture') || '' }; } catch (e) { backPicture = null; toast(e?.message ?? e, true); } }
     picture = backPicture?.at ?? '';
   }
-  if (look.back === 'wallpaper') { try { const wp = await invoke('wallpaper_get'); if (wp.kind === 'scene') scene = wp.scene; } catch { /* the colour */ } }
+  if (look.back === 'wallpaper') { try { const wp = await invoke('wallpaper_get'); if (wp.kind === 'scene') scene = wp.scene; backTune = wp.tune ?? {}; } catch { /* the colour */ } }
   if (n !== backWant) return;
   document.body.style.backgroundImage = picture ? `url("${picture}")` : '';
-  if (scene !== backScene) { backScene = scene; Backdrop.set(scene); }
+  if (scene === backScene) return;
+  backScene = scene;
+  // With the wallpaper's own settings for the scene, read on every frame, where this build of
+  // the scenes has them; as the scene stands without.
+  if (!Backdrop.draw) return Backdrop.set(scene);
+  backStop?.(); backStop = null;
+  const on = Backdrop.names().some(([name]) => name === scene);
+  document.body.classList.toggle('has-backdrop', on);
+  if (on) backStop = Backdrop.draw(document.getElementById('backdrop'), scene, () => backTune[scene]);
 }
 const setLook = (change) => invoke('dash_look_set', { look: { ...look, ...change } }).then((l) => { look = l; applyLook(); }).catch((e) => toast(e?.message ?? e, true));
 const terms = {};       // each Terminal tile's screen, by the tile's own key
