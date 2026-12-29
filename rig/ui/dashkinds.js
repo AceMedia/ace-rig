@@ -2,7 +2,8 @@
 // main window (dashedit.js). The names of the kinds are also in `KINDS` in src-tauri/src/dash.rs,
 // which drops any other. `w` and `h` are the size a new tile gets and `min` the least it can
 // have, in cells. An option is [key, label, 'bool' or a list of [value, label], default]; the
-// list 'hosts' is the computers being watched (remote.js).
+// list 'hosts' is the computers being watched (remote.js), 'towns' the dock's towns and 'notes'
+// the notes written on the Dashboard page.
 const DASH_METRICS = [['cpu', 'Processor'], ['mem', 'Memory'], ['gpu', 'Graphics'], ['disk', 'Disk'], ['net', 'Network']];
 const DASH_KINDS = {
   clock: { name: 'Clock', w: 3, h: 3, min: [2, 1], options: [['date', 'Date', 'bool', true], ['seconds', 'Seconds', 'bool', false], ['hours', 'Hours', [['', 'As Windows has it'], ['24', '24 hours'], ['12', '12 hours']], '']] },
@@ -17,6 +18,8 @@ const DASH_KINDS = {
   weather: { name: 'Weather', w: 3, h: 2, min: [2, 1], options: [['town', 'Town', 'towns', ''], ['unit', 'Degrees', [['c', 'Celsius'], ['f', 'Fahrenheit']], 'c'], ['wind', 'Wind in', [['ms', 'm/s'], ['mph', 'mph'], ['kmh', 'km/h']], 'ms'], ['days', 'Days ahead', 'bool', true]] },
   calendar: { name: 'Calendar', w: 3, h: 3, min: [2, 2], options: [['first', 'Week starts', [['', 'As Windows has it'], ['1', 'Monday'], ['0', 'Sunday']], ''], ['weeks', 'Week numbers', 'bool', false]] },
   deck: { name: 'Shortcut keys', w: 3, h: 2, min: [1, 1], options: [] },
+  timer: { name: 'Timer', w: 3, h: 2, min: [2, 1], options: [['counts', 'Counts', [['down', 'Down'], ['up', 'Up']], 'down'], ['minutes', 'Minutes', ['1', '3', '5', '10', '15', '20', '25', '30', '45', '60'].map((m) => [m, m]), '5'], ['tell', 'Notification at the end', 'bool', true]] },
+  note: { name: 'Note', w: 3, h: 3, min: [2, 1], options: [['note', 'Note', 'notes', ''], ['ticks', 'Tick lines off', 'bool', true]] },
   keys: { name: 'Mute and lock', w: 3, h: 1, min: [2, 1], options: [['mute', 'Mute', 'bool', true], ['lock', 'Lock', 'bool', true]] },
 };
 // A month for the calendar tile: its name, the short names of the days from the first day of
@@ -36,6 +39,17 @@ function dashMonth(now, first) {
   }
   return { name: now.toLocaleDateString([], { month: 'long', year: 'numeric' }), days: weeks[0].days.map((x) => x.at.toLocaleDateString([], { weekday: 'short' })), weeks };
 }
+// A timer tile's count: `ms` is what was left (or, counting up, had run) when it last stood
+// still, and `at` when it was set going, 0 while it stands. What it shows now:
+const dashTimerNow = (s, now) => (!s.at ? s.ms : s.up ? s.ms + (now - s.at) : Math.max(0, s.ms - (now - s.at)));
+// As 4:05, or 1:04:05 from an hour on. What is left rounds up, so 0:00 is shown only at the end.
+function dashTimerWords(ms, up) {
+  const s = up ? Math.floor(ms / 1000) : Math.ceil(ms / 1000), two = (n) => String(n).padStart(2, '0');
+  return s >= 3600 ? `${Math.floor(s / 3600)}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}` : `${Math.floor(s / 60)}:${two(s % 60)}`;
+}
+// The lines of a note that have words, each with its number among all the lines and whether it
+// is ticked off: a ticked line starts with "[x] ".
+const dashNoteLines = (text) => text.split('\n').map((line, i) => ({ i, done: line.startsWith('[x] '), words: line.startsWith('[x] ') ? line.slice(4) : line })).filter((l) => l.words.trim());
 // What a tile is set to, or the kind's own default.
 const dashOption = (t, key) => { const o = DASH_KINDS[t.kind]?.options.find((x) => x[0] === key); return t.options?.[key] ?? o?.[3]; };
 // A chart of WSL by itself. Graphics has no share of WSL's to show.

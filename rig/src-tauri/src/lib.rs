@@ -13,6 +13,7 @@ mod eyedropper;
 mod game;
 mod dashweather;
 mod deck;
+mod notes;
 mod media;
 mod sound;
 mod gpu;
@@ -146,6 +147,9 @@ pub struct Settings {
     /// Keys of the user's own for the dashboard.
     #[serde(deserialize_with = "deck::lenient")]
     deck: Vec<deck::Key>,
+    /// Notes for the dashboard.
+    #[serde(deserialize_with = "notes::lenient")]
+    notes: Vec<notes::Note>,
     /// Other computers, watched over SSH.
     remote: remote::Remote,
 }
@@ -181,6 +185,7 @@ impl Default for Settings {
             debug_link: false,
             dashboard: dash::Dash::default(),
             deck: Vec::new(),
+            notes: Vec::new(),
             remote: remote::Remote::default(),
         }
     }
@@ -1926,6 +1931,10 @@ pub fn run() {
             deck::deck_state,
             deck::deck_set,
             deck::deck_press,
+            notes::notes_state,
+            notes::notes_set,
+            notes::notes_tick,
+            dash::dash_timer_done,
             sound::sound_state,
             sound::sound_set,
             remote::remote_set,

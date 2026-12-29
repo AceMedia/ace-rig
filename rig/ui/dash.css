@@ -8,7 +8,7 @@ body.dash { overflow: hidden; }
 .dash-tile { container-type: size; min-width: 0; min-height: 0; margin: 4px; padding: 12px 14px; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-start; gap: 8px; }
 body.dash .pixel.label { font-size: 11px; flex: none; }
 /* What fills the room under the name. */
-.dash-tile > :is(.sound-list, .media-list, .deck-keys, .wx, .cal, .remote-slot) { flex: 1 1 0; min-height: 0; }
+.dash-tile > :is(.sound-list, .media-list, .deck-keys, .wx, .cal, .remote-slot, .timer, .note-lines) { flex: 1 1 0; min-height: 0; }
 /* Keys and a slider sit in the middle of the room they have. */
 .dash-tile > :is(.ace-cassette, .screen-line) { margin-block: auto; flex: none; }
 .dash-tile.kind-clock { justify-content: center; gap: 0; padding-block: 4px; }
@@ -163,6 +163,31 @@ body.dash .media-card .ace-cassette > .cassette-aperture > .btn { --key: 56px; m
 body.dash .kind-mixer .sound-row .ace-range { min-block-size: 52px; }
 body.dash .kind-mixer .sound-row .ace-cassette > .cassette-aperture > .btn { --key: 52px; }
 @container (max-height: 84px) { .dash-tile.kind-volume > .label { display: none; } }
+/* A timer: its count as large as the tile lets it be, over its keys. A low tile puts the keys
+   beside the count, and a narrow low one gives up the keys for a minute more or less. */
+.timer { display: flex; flex-direction: column; gap: 8px; }
+.timer > .label { color: var(--muted); }
+.timer-time { flex: 1 1 0; min-height: 0; display: grid; place-items: center; font-size: min(44cqh, 24cqw); font-weight: 750; line-height: 1; font-variant-numeric: tabular-nums; letter-spacing: -.02em; white-space: nowrap; }
+.timer > .chooser { flex: none; }
+.kind-timer.running .timer-time { color: var(--accent-text, var(--accent)); }
+.kind-timer.done .timer-time { color: var(--hot); animation: timer-done 1s step-end infinite; }
+@keyframes timer-done { 50% { opacity: .3; } }
+@media (prefers-reduced-motion: reduce) { .kind-timer.done .timer-time { animation: none; } }
+@container (max-height: 170px) {
+  .timer { flex-direction: row; align-items: center; gap: 14px; }
+  .timer > .label { display: none; }
+  .timer-time { flex: none; font-size: min(56cqh, 15cqw); }
+  .timer > .chooser { flex: 1 1 0; min-width: 0; }
+}
+@container (max-width: 300px) or ((max-height: 170px) and (max-width: 460px)) { .timer [data-k^="timer-step"] { display: none; } }
+/* A note: its lines, and with ticking on each is a row for a finger with a box that fills. */
+.note-lines { display: grid; align-content: start; gap: 4px; min-height: 0; overflow-y: auto; touch-action: pan-y; }
+.note-line { font-size: clamp(15px, 7cqh, 19px); line-height: 1.3; padding: 3px 0; overflow-wrap: anywhere; }
+.note-line.tick { display: grid; grid-template-columns: 24px minmax(0, 1fr); align-items: center; gap: 12px; min-height: 52px; box-sizing: border-box; padding: 4px 10px; border: 1px solid var(--hairline); cursor: pointer; user-select: none; }
+.note-line.tick > i { width: 22px; height: 22px; box-sizing: border-box; border: 2px solid var(--muted); }
+.note-line.tick.done > i { background: var(--accent); border-color: var(--accent); }
+.note-line.done { color: var(--muted); text-decoration: line-through; }
+@container (max-height: 96px) { .dash-tile.kind-note > .label { display: none; } }
 /* ---------- for a finger ---------- */
 /* The pad over a slider, which reads the pointer (dash.js). In a list that scrolls, a drag up
    or down on it still scrolls the list. */
@@ -170,7 +195,7 @@ body.dash .kind-mixer .sound-row .ace-cassette > .cassette-aperture > .btn { --k
 .dash-tile :is(.sound-list, .media-list) .slide-pad { touch-action: pan-y; }
 .dash-tile .screen-line.dragging > b { color: var(--accent-text, var(--accent)); }
 /* A list that scrolls keeps the scroll to itself, and shows that there is more. */
-.dash-tile :is(.sound-list, .media-list, .deck-keys), .dash-game-settings { overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--muted) transparent; }
+.dash-tile :is(.sound-list, .media-list, .deck-keys, .note-lines), .dash-game-settings { overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--muted) transparent; }
 .deck-keys .btn { min-height: 56px; }
 /* Nothing here is to be picked up, dragged off or called up by a press of the browser's own. */
 body.dash { -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }

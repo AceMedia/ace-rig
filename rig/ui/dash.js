@@ -11,6 +11,8 @@ let sound = null;     // the main volume and each app's, as Windows' mixer has t
 let deck = [];        // the keys of your own, set up on the Dashboard page
 let weather = null;   // the dock's weather, for the towns chosen on the Dock page
 let weatherAt = 0;    // when it was last asked for
+let notes = null;     // the notes written on the Dashboard page
+let counting = {};    // each timer tile's count, kept between two runs
 let remote = [];      // what the watched computers last said
 let at = 0;           // the page in view
 let drawn = '';       // what the tiles with keys were last drawn from
@@ -196,6 +198,44 @@ const TILES = {
       }) : [el('p', { class: 'why' }, 'No keys yet. Set them up on the Dashboard page in Ace Rig.')])));
     },
   },
+  timer: {
+    make(t) {
+      const up = dashOption(t, 'counts') === 'up';
+      const step = (text, by) => { const b = key(text, () => timerStep(t, by), 'btn-ghost'); b.dataset.k = `timer-step-${by < 0 ? 'less' : 'more'}-${t.id}`; b.setAttribute('aria-label', by < 0 ? 'A minute less' : 'A minute more'); return b; };
+      const s = timerOf(t), go = key(s.at ? 'Pause' : s.done ? 'Again' : 'Start', () => timerGo(t));
+      go.dataset.k = 'timer-go-' + t.id; go.setAttribute('aria-pressed', String(!!s.at));
+      const again = key('Reset', () => timerReset(t), 'btn-ghost');
+      again.dataset.k = 'timer-reset-' + t.id;
+      const keys = cassette(up ? null : step('\u2212 1', -1), up ? null : step('+ 1', 1), go, again);
+      keys.setAttribute('aria-label', up ? 'Stopwatch' : 'Timer');
+      return [el('div', { class: 'timer' }, el('span', { class: 'pixel label' }, up ? 'Stopwatch' : 'Timer'), el('div', { class: 'timer-time', role: 'timer' }), el('div', { class: 'chooser' }, keys))];
+    },
+    fill(box, t) {
+      const s = timerOf(t), now = dashTimerNow(s, Date.now()), sig = `${!!s.at}${!!s.done}`;
+      // Its keys are built anew when it starts, stops or runs out: the middle one changes its word.
+      if ((box.dataset.sig ?? sig) !== sig) redrawKeeping(box, () => box.replaceChildren(...TILES.timer.make(t)));
+      box.dataset.sig = sig;
+      $('.timer-time', box).textContent = dashTimerWords(now, s.up);
+      box.classList.toggle('running', !!s.at);
+      box.classList.toggle('done', !!s.done);
+      const less = $('[data-k^="timer-step-less"]', box);
+      if (less) less.disabled = now <= 60000;
+    },
+  },
+  note: {
+    make: () => [el('span', { class: 'pixel label' }, 'Note'), el('div', { class: 'note-lines' })],
+    fill(box, t) {
+      if (!notes) return;
+      const n = notes.find((x) => x.id === dashOption(t, 'note')) || notes[0], ticks = !!dashOption(t, 'ticks');
+      const list = $('.note-lines', box), sig = JSON.stringify([n, ticks]);
+      if (list.dataset.sig === sig) return;
+      list.dataset.sig = sig;
+      $('.label', box).textContent = n?.name || 'Note';
+      const top = list.scrollTop;
+      list.replaceChildren(...noteRows(n, ticks));
+      list.scrollTop = top;
+    },
+  },
   volume: {
     make: () => [el('span', { class: 'pixel label' }, 'Volume'), el('div', { class: 'sound-list' })],
     fill(box, t) {
@@ -309,6 +349,76 @@ function weatherParts(w, town, t) {
     days.length ? el('div', { class: 'wx-days' }, days) : null,
     el('span', { class: 'wx-credit' }, [town.trouble, town.old ? `Asked for at ${town.old}` : '', w.credit].filter(Boolean).join('. '))];
 }
+
+// ---------- timers ----------
+// A count is this window's own: `counting` holds one for each timer tile, by its page and id, and
+// is kept between two runs, so a timer that was going still ends when it should. `opt` is the
+// minutes the tile was set to when the count began.
+try { counting = JSON.parse(localStorage.getItem('timers')) || {}; } catch { counting = {}; }
+const timersKeep = () => { try { localStorage.setItem('timers', JSON.stringify(counting)); } catch { /* it lasts as long as the window then */ } };
+function timerOf(t, p = at) {
+  const up = dashOption(t, 'counts') === 'up', opt = up ? 0 : Number(dashOption(t, 'minutes')) || 5, id = `${p}:${t.id}`;
+  let s = counting[id];
+  // One that stands still follows the tile when it is set to count another way or from another number.
+  if (!s || s.up !== up || (!s.at && s.opt !== opt)) s = counting[id] = { up, opt, ms: opt * 60000, at: 0 };
+  return s;
+}
+function timersDraw() { for (const t of tilesNow()) if (t.kind === 'timer' && boxOf(t)) TILES.timer.fill(boxOf(t), t); }
+function timerGo(t) {
+  const s = timerOf(t), now = Date.now();
+  if (s.at) { s.ms = dashTimerNow(s, now); s.at = 0; }
+  else { if (s.done || (!s.up && s.ms <= 0)) { s.ms = s.opt * 60000; s.done = false; } s.at = now; }
+  timersKeep(); timersDraw();
+}
+function timerReset(t) { delete counting[`${at}:${t.id}`]; timersKeep(); timersDraw(); }
+// A minute more or less, also while it runs. Never under a minute by hand, nor over ten hours.
+function timerStep(t, by) {
+  const s = timerOf(t), now = Date.now(), left = dashTimerNow(s, now);
+  if (s.up || (by < 0 && left <= 60000)) return;
+  s.ms = Math.min(600 * 60000, Math.max(60000, left + by * 60000)); s.done = false;
+  if (s.at) s.at = now;
+  timersKeep(); timersDraw();
+}
+// Every timer is looked at, on whatever page it is: one that has run out says so, and one
+// whose tile is gone is forgotten.
+function timersTick() {
+  const now = Date.now();
+  let changed = false;
+  for (const [id, s] of Object.entries(counting)) {
+    const cut = id.indexOf(':'), p = Number(id.slice(0, cut)), t = pages[p]?.tiles.find((x) => x.id === id.slice(cut + 1) && x.kind === 'timer');
+    if (!t) { if (pages.length && !arranging) { delete counting[id]; changed = true; } continue; }
+    if (!s.up && s.at && now - s.at >= s.ms) {
+      s.ms = 0; s.at = 0; s.done = true; changed = true;
+      // Windows says so too, with its own sound, from Ace Rig's tray icon.
+      if (dashOption(t, 'tell')) invoke('dash_timer_done').catch(() => {});
+      toast(pages.length > 1 ? `The timer on ${pages[p].name} has run out.` : 'The timer has run out.');
+    }
+  }
+  if (changed) timersKeep();
+  timersDraw();
+}
+
+// ---------- notes ----------
+// A touch that stayed where it began and did not last: not a swipe, a scroll or a hold.
+function tap(node, act) {
+  let down = null, ok = false;
+  node.addEventListener('pointerdown', (e) => { down = e.button ? null : [e.clientX, e.clientY, Date.now()]; ok = false; });
+  node.addEventListener('pointerup', (e) => { ok = !!down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 10 && Date.now() - down[2] < 400; down = null; });
+  node.addEventListener('click', () => { if (ok) { ok = false; act(); } });
+}
+function noteRows(n, ticks) {
+  const why = (text) => [el('p', { class: 'why' }, text)];
+  if (!n) return why('No note yet. Write one on the Dashboard page in Ace Rig.');
+  const lines = dashNoteLines(n.text);
+  if (!lines.length) return why('Nothing is written here yet. Write it on the Dashboard page in Ace Rig.');
+  return lines.map((l) => {
+    if (!ticks) return el('div', { class: 'note-line' + (l.done ? ' done' : '') }, l.words);
+    const row = el('div', { class: 'note-line tick' + (l.done ? ' done' : ''), role: 'checkbox', 'aria-checked': String(l.done), 'data-k': `note-${n.id}-${l.i}` }, el('i', { 'aria-hidden': 'true' }), el('span', {}, l.words));
+    tap(row, () => invoke('notes_tick', { id: n.id, line: l.i }).then((all) => { notes = all; fillNotes(); }).catch((e) => toast(e?.message ?? e, true)));
+    return row;
+  });
+}
+function fillNotes() { for (const t of tilesNow()) if (t.kind === 'note' && boxOf(t)) TILES.note.fill(boxOf(t), t); }
 
 // ---------- how loud ----------
 // A tile is built anew only when what it shows has changed, and never under a finger: what is
@@ -524,7 +634,7 @@ function tileMenu(t, x, y) {
   const rows = DASH_KINDS[t.kind].options.map(([name, label, type]) => {
     const now = dashOption(t, name);
     if (type === 'bool') return menuRow(label, [menuKey('On', () => set(name, true), !!now), menuKey('Off', () => set(name, false), !now)]);
-    const list = type === 'hosts' ? [['', 'First watched'], ...remote.map((r) => [r.host, r.host])] : type === 'towns' ? [['', 'First on the dock'], ...(weather?.towns || []).map((x) => [x.id, x.name])] : type;
+    const list = type === 'hosts' ? [['', 'First watched'], ...remote.map((r) => [r.host, r.host])] : type === 'towns' ? [['', 'First on the dock'], ...(weather?.towns || []).map((x) => [x.id, x.name])] : type === 'notes' ? [['', 'The first'], ...(notes || []).map((x, i) => [x.id, x.name || `Note ${i + 1}`])] : type;
     return menuRow(label, list.map(([v, text]) => menuKey(text, () => set(name, v), String(now) === v)));
   });
   const size = (dw, dh) => () => { if (dashShift(p, t, 0, 0, dw, dh)) again(); else toast('There is no room for that here.', true); };
@@ -657,6 +767,9 @@ stage.addEventListener('pointerup', (e) => {
   const keysOfOurs = (k) => { deck = k; for (const t of tilesNow()) if (t.kind === 'deck' && boxOf(t)) TILES.deck.fill(boxOf(t), t); };
   invoke('deck_state').then(keysOfOurs).catch(() => {});
   listen('deck', (e) => keysOfOurs(e.payload));
+  invoke('notes_state').then((n) => { notes = n; fillNotes(); }).catch(() => { notes = []; fillNotes(); });
+  listen('notes', (e) => { notes = e.payload; fillNotes(); });
+  setInterval(timersTick, 250);
   // The layout was changed on the Dashboard page.
   // While it is being arranged here, what comes back is this window's own saving.
   listen('dash', (e) => { if (arranging) return; const of = menuOf; pages = e.payload; build(); menuBack(of); });
