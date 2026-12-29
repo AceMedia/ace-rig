@@ -77,6 +77,10 @@ fn be_another_program() {
                 held.push(Own::of("#32770", n.next().unwrap(), n.next().unwrap() as u64, WS_EX_DLGMODALFRAME, WS_POPUP | WS_CAPTION | WS_SYSMENU, at, true));
                 held.last().unwrap().w
             }
+            "stuck-for-good" => {
+                held.push(Own::stuck_for_good(WS_OVERLAPPEDWINDOW, at));
+                held.last().unwrap().w
+            }
             kind => {
                 let (ex, st, pump) = match kind {
                     "dialog" => (WS_EX_DLGMODALFRAME, WS_POPUP | WS_CAPTION | WS_SYSMENU, true),

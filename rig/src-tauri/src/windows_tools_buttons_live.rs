@@ -85,7 +85,7 @@ fn seen(e: &Engine, w: Win) -> (i32, i32, Vec<u32>) {
 fn covers_what_it_is_sure_of_and_leaves_the_rest() {
     private(|| {
         let mut other = Other::new();
-        let [plain, own_frame, dialog, popup, tool, stuck] = ["plain", "own-frame", "dialog", "popup", "tool", "stuck"].map(|k| other.open(k));
+        let [plain, own_frame, dialog, popup, tool, stuck] = ["plain", "own-frame", "dialog", "popup", "tool", "stuck-for-good"].map(|k| other.open(k));
         let no_max = Own::new(0, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, (900, 200, 1400, 500), true);
         let grey = Own::new(0, WS_OVERLAPPEDWINDOW, (900, 520, 1400, 800), true);
         unsafe { EnableMenuItem(GetSystemMenu(grey.w as HWND, 0), SC_CLOSE, MF_BYCOMMAND | MF_GRAYED) };
@@ -95,11 +95,13 @@ fn covers_what_it_is_sure_of_and_leaves_the_rest() {
         put_on(&mut e, dress(Kind::Cassette), plain);
         assert!(t.elapsed() < Duration::from_millis(1500), "a stuck program holds nothing up: {:?}", t.elapsed());
 
-        // A slow PC takes longer over its answers, which is no fault. Not for ever: the stuck one
-        // answers after four seconds.
+        // One thread asks about one window at a time, in no order, and the stuck one holds it for
+        // most of a second. So every answer that counts below is waited for, however late a slow
+        // PC makes it: the stuck one stays stuck, and no answer about it can change.
         let sure = [("plain", plain), ("dialog", dialog), ("no maximise", no_max.w), ("grey close", grey.w)];
-        let until = Instant::now() + Duration::from_millis(1500);
-        while Instant::now() < until && !sure.iter().all(|s| covered(&e, s.1)) {
+        let answered = |e: &Engine, w: Win| e.style.covers.all.get(&w).is_some_and(|c| c.looks > 0 && !c.asked);
+        let until = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < until && !(sure.iter().all(|s| covered(&e, s.1)) && cover(&e, own_frame).left.is_some() && answered(&e, stuck)) {
             live_on(&mut e, 100, plain);
         }
         println!("all covered {:?} after the look began", t.elapsed());
