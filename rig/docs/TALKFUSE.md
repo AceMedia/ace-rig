@@ -224,11 +224,22 @@ Sizes are rough: small is a day or two, medium about a week, large several weeks
 
 New code in Ace Rig would be a module `talkfuse` (the flow, the tokens, the calls) and a module `setup` (the format), with their pages in `ui/`. New dependencies: the `Win32_Security_Credentials` feature of `windows-sys`, and SHA-256 for the PKCE challenge (`ring` is already built for `rustls`, so it costs a line in `Cargo.toml`, not a new crate in the binary). No Tauri plugin is needed.
 
+## What the sign-on session said about an `ace-rig` client
+
+Asked later the same day, as a question only. Nothing was changed on Talk Fuse.
+
+- **Size.** Small: 40 to 60 lines in `includes/class-talkfuse-sso.php`, and about ten test checks.
+- **What changes there.** The list entry. The return-address comparison, which ignores the port only where the registered address is http on the literal `127.0.0.1`, with scheme, host and path still exact. The approval page's `form-action`, which blocks the hop to `http://127.0.0.1:<port>` on the first approval in Chromium and so needs `http://127.0.0.1:*` for a loopback client: the loopback way does need this one change to the page after all. The page's wording, which would otherwise say "back to 127.0.0.1". And loopback addresses are to be kept out of the list of browser origins, so no local web page counts as the app.
+- **No change** to the Origin check on `/token`: a call from Rust sends no Origin and passes.
+- **Always ask.** For the web clients a second sign-in goes straight through, which is safe because the code can only go back to their https address. For a loopback client any program on the PC could open the same request with its own port, and would get a token without a question once Ace Rig has been approved. The session proposes a flag so that a native client shows the approval screen every time. I agree, and it is question 10 below.
+- **What `/token` answers.** 400 `invalid_grant` for a refresh token that is spent, out of date, ended or not this client's, all alike on purpose. 401 `invalid_client`. 429 `slow_down` over 60 token requests in 5 minutes from one address. 503 `temporarily_unavailable` while the off switch is on. So `invalid_grant` and `invalid_client` mean signed out, and 429, 503, any other 5xx, an answer that is not JSON or no answer mean trouble: keep the token and try later. `/userinfo` answers 401 `invalid_token` for an access token that has ended.
+- **A lost answer.** If the answer to a refresh is lost on the way after the server has rotated, the next try with the old token counts as a replay and ends the sign-in. Rare, and the person signs in again.
+- **Lifetime.** A longer or sliding one for a single client is about ten lines. The session suggests sliding with a ceiling, for example 30 days unused and 180 days in all.
+
 ## What this design does not know
 
 - Whether the loopback change will be made as proposed. If the owner prefers a custom scheme, the sign-in section changes and the installer gains a registry entry.
 - Anything about the sync and market addresses beyond the proposal here. Talk Fuse has not designed them.
-- Whether `/token` answers a spent refresh token with `invalid_grant` exactly. The README says; I have not read it.
 - How the approval screen names scopes it has not met. `rig:sync` and `rig:publish` need sentences a member understands.
 - None of the flow has run against the real server, which is not live.
 
@@ -243,3 +254,8 @@ New code in Ace Rig would be a module `talkfuse` (the flow, the tokens, the call
 7. **Pictures.** Are wallpaper videos and skin pictures wanted in themes at some point, given what they cost AceHost in storage and moderation?
 8. **Words.** "Talk Fuse" or "TalkFuse" in Ace Rig's pages, and are "theme" and "setup" the right names for the two things?
 9. **Where this file lives.** It is in `rig/docs/` as asked. The other design documents (`DOCK.md`, `STYLING.md`, `PLAN.md`) are in `docs/` at the top of the repository. Say if it should move.
+10. **Ask every time?** Should Talk Fuse show its approval screen at every Ace Rig sign-in, so that no other program on the PC can get a token silently? I recommend yes.
+
+## Built so far
+
+Piece 1, a whole theme or setup as a file, is pull request 95 (`rig/src-tauri/src/setup.rs`). It holds Ace Rig's own look, the dock layout, the wallpaper scene, the dashboard pages and the behaviour. The window look, the kept colours and the taskbar's look are not in it yet.
