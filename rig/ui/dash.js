@@ -13,6 +13,8 @@ let weather = null;   // the dock's weather, for the towns chosen on the Dock pa
 let weatherAt = 0;    // when it was last asked for
 let assist = null;    // Claude and ChatGPT: whether each is open, and the prompts for them
 let assistAt = 0;      // when that was last asked for
+const terms = {};       // each Terminal tile's screen, by the tile's own key
+let typing = null;     // the key of the terminal that has the keyboard
 let notes = null;     // the notes written on the Dashboard page
 let counting = {};    // each timer tile's count, kept between two runs
 let remote = [];      // what the watched computers last said
@@ -267,6 +269,17 @@ const TILES = {
       })));
     },
   },
+  term: {
+    make(t) {
+      const lines = el('div', { class: 'term-lines', 'aria-hidden': 'true' });
+      // What is typed lands in this box, which is not seen: it takes letters as the keyboard
+      // and its language make them, and anything pasted.
+      const input = el('textarea', { class: 'term-in', 'aria-label': 'Terminal', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' });
+      return [el('div', { class: 'assist-head' }, el('span', { class: 'pixel label' }, 'Terminal'), el('span', { class: 'part' })),
+        el('div', { class: 'term-screen' }, lines, input), el('div', { class: 'chooser term-keys' })];
+    },
+    fill(box, t) { termFill(box, t); },
+  },
   volume: {
     make: () => [el('span', { class: 'pixel label' }, 'Volume'), el('div', { class: 'sound-list' })],
     fill(box, t) {
@@ -453,6 +466,144 @@ async function loadAssist() {
   fillAssist();
 }
 function fillAssist() { for (const t of tilesNow()) if (t.kind === 'assist' && boxOf(t)) TILES.assist.fill(boxOf(t), t); }
+
+// ---------- terminals ----------
+// A shell runs in the core (src-tauri/src/term.rs) and belongs to its tile by the tile's own
+// key, so it lives on while the dashboard is drawn anew. Its screen is kept here (term.js) and
+// drawn into whichever box shows the tile now. The dashboard takes the keyboard only while a
+// terminal is typed into: a press on the terminal asks for it, and a press anywhere else, or
+// on another window, gives it back.
+const SHELL_NAMES = { powershell: 'PowerShell', cmd: 'Command Prompt', wsl: 'WSL' };
+function termKeyOf(t) {
+  const taken = pages.flatMap((p) => p.tiles).filter((o) => o.kind === 'term' && o !== t).map((o) => o.options?.key);
+  let k = t.options?.key;
+  if (typeof k === 'string' && k && !taken.includes(k)) return k;
+  do { k = 'k' + Math.random().toString(36).slice(2, 10); } while (taken.includes(k) || terms[k]);
+  t.options = { ...t.options, key: k };
+  save();
+  return k;
+}
+const termTile = (key) => tilesNow().find((t) => t.kind === 'term' && t.options?.key === key);
+const termSend = (key, data) => invoke('term_write', { key, data }).catch(() => {});
+function termOf(key) { return terms[key] || (terms[key] = { screen: termScreen(80, 24, (r) => termSend(key, r)), alive: false, asked: false, wait: false }); }
+let termPaint = 0;
+function termShow(key) {
+  cancelAnimationFrame(termPaint);
+  termPaint = requestAnimationFrame(() => { for (const t of tilesNow()) if (t.kind === 'term' && boxOf(t) && (!key || t.options?.key === key)) termFill(boxOf(t), t); });
+}
+function termFill(box, t) {
+  const key = termKeyOf(t), T = termOf(key), lines = $('.term-lines', box), input = $('.term-in', box);
+  const px = Number(dashOption(t, 'letters')) || 14, high = Math.round(px * 1.3);
+  lines.style.fontSize = px + 'px'; lines.style.lineHeight = high + 'px';
+  if (!box.dataset.term) {
+    box.dataset.term = key;
+    // How wide a letter is, from ten of them.
+    const probe = el('span', { style: 'position:absolute;visibility:hidden' }, 'WWWWWWWWWW');
+    lines.append(probe);
+    box.dataset.wide = String(probe.getBoundingClientRect().width / 10 || px * 0.6);
+    probe.remove();
+    termWire(box, t, key);
+  }
+  const cols = Math.max(10, Math.floor(lines.clientWidth / Number(box.dataset.wide))), rows = Math.max(2, Math.floor(lines.clientHeight / high));
+  if (lines.clientWidth > 0 && (cols !== T.screen.cols || rows !== T.screen.rows)) {
+    T.screen.resize(cols, rows);
+    if (T.alive) invoke('term_size', { key, cols, rows }).catch(() => {});
+  }
+  // Whether one runs already, from before the dashboard was last opened.
+  if (!T.asked && lines.clientWidth > 0) {
+    T.asked = true;
+    invoke('term_attach', { key, shell: dashOption(t, 'shell'), cols, rows, start: false }).then((got) => {
+      if (!got) return;
+      T.alive = true; T.shell = got.shell;
+      T.screen = termScreen(cols, rows, (r) => termSend(key, r));
+      T.screen.write(got.kept);
+      termShow(key);
+    }).catch(() => {});
+  }
+  const mine = typing === key;
+  box.classList.toggle('typing', mine);
+  box.classList.toggle('alive', T.alive);
+  $('.label', box).textContent = SHELL_NAMES[T.alive ? T.shell : dashOption(t, 'shell')] || 'Terminal';
+  $('.part', box).textContent = T.wait ? 'Starting...' : !T.alive ? 'Not running' : mine ? 'Typing' : 'Press it to type';
+  if (mine && document.activeElement !== input) input.focus({ preventScroll: true });
+  const sig = `${T.alive}${T.wait}`, keys = $('.term-keys', box);
+  if (keys.dataset.sig !== sig) {
+    keys.dataset.sig = sig;
+    const send = (text, data, label) => { const b = key2(text, () => termSend(key, typeof data === 'function' ? data() : data), label); return b; };
+    const key2 = (text, act, label) => { const b = window.key(text, () => { act(); if (typing === key) $('.term-in', box)?.focus({ preventScroll: true }); }, 'btn-ghost'); b.dataset.k = `term-${(label || text).toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${key}`; if (label) b.setAttribute('aria-label', label); return b; };
+    const start = key2('Start', () => termStart(t, key));
+    start.disabled = T.wait;
+    const end = key2('End', () => { invoke('term_close', { key }).catch((e) => toast(e?.message ?? e, true)); termEnded(key); });
+    redrawKeeping(keys, () => keys.replaceChildren(T.alive
+      ? cassette(send('Ctrl+C', '\x03'), send('Esc', '\x1b'), send('Tab', '\t'), send('\u2191', () => (T.screen.keys ? '\x1bOA' : '\x1b[A'), 'Up'), send('\u2193', () => (T.screen.keys ? '\x1bOB' : '\x1b[B'), 'Down'), send('Enter', '\r'), end)
+      : cassette(start)));
+  }
+  termDraw(T.screen, lines, mine);
+}
+async function termStart(t, key) {
+  const T = termOf(key);
+  if (T.alive || T.wait) return;
+  T.wait = true; termShow(key);
+  try {
+    const got = await invoke('term_attach', { key, shell: dashOption(t, 'shell'), cols: T.screen.cols, rows: T.screen.rows, start: true });
+    T.alive = !!got; T.shell = got?.shell;
+    T.screen = termScreen(T.screen.cols, T.screen.rows, (r) => termSend(key, r));
+    if (got?.kept) T.screen.write(got.kept);
+  } catch (e) { toast(e?.message ?? e, true); }
+  T.wait = false;
+  termShow(key);
+  const box = termTile(key) && boxOf(termTile(key));
+  if (T.alive && box) termType(box, key);
+}
+function termEnded(key) {
+  const T = termOf(key);
+  if (!T.alive) return;
+  T.alive = false;
+  T.screen.write('\r\n\x1b[0;2m[The shell has ended.]\x1b[0m');
+  if (typing === key) termRest();
+  termShow(key);
+}
+// Takes the keyboard for this terminal.
+async function termType(box, key) {
+  if (!termOf(key).alive) return;
+  let has = false;
+  try { has = await invoke('dash_keyboard', { on: true }); } catch (e) { toast(e?.message ?? e, true); return; }
+  if (!has) { toast('Windows did not give the dashboard the keyboard. Press the terminal once more.', true); }
+  typing = key;
+  $('.term-in', box)?.focus({ preventScroll: true });
+  termShow();
+}
+// Gives the keyboard back: the dashboard is again a window that never takes it.
+function termRest() {
+  if (!typing) return;
+  typing = null;
+  document.activeElement?.blur?.();
+  invoke('dash_keyboard', { on: false }).catch(() => {});
+  termShow();
+}
+function termWire(box, t, key) {
+  const input = $('.term-in', box), screen = $('.term-screen', box);
+  tap(screen, () => termType(box, key));
+  input.addEventListener('keydown', (e) => {
+    if (e.isComposing || typing !== key) return;
+    const T = termOf(key);
+    // Pasting is the browser's: the words come by the paste below.
+    if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'v') return;
+    const seq = termKey(e, T.screen.keys);
+    if (seq == null) return;
+    // A plain letter comes by `input`, as the keyboard and its language make it.
+    if (e.key.length === 1 && !e.ctrlKey && !e.altKey) return;
+    e.preventDefault();
+    termSend(key, seq);
+  });
+  input.addEventListener('input', (e) => { if (e.isComposing) return; const text = input.value; input.value = ''; if (text && typing === key) termSend(key, text.replace(/\r?\n/g, '\r')); });
+  input.addEventListener('compositionend', () => { const text = input.value; input.value = ''; if (text && typing === key) termSend(key, text); });
+  input.addEventListener('paste', (e) => {
+    e.preventDefault();
+    const text = (e.clipboardData?.getData('text') || '').replace(/\r?\n/g, '\r');
+    if (text && typing === key) termSend(key, termOf(key).screen.pasting ? `\x1b[200~${text}\x1b[201~` : text);
+  });
+}
 
 // ---------- notes ----------
 // A touch that stayed where it began and did not last: not a swipe, a scroll or a hold.
@@ -766,7 +917,7 @@ stage.addEventListener('pointerdown', (e) => {
     if (fingers.size === 2) { pair = { at: Date.now(), e: held || e }; swipe = null; held = null; return; }
   }
   downAt = Date.now();
-  swipe = arranging || (game && gameView) || e.target.closest('button, input, select, label, .dash-menu') ? null : [e.clientX, e.clientY];
+  swipe = arranging || (game && gameView) || e.target.closest('button, input, select, label, .dash-menu, .term-screen') ? null : [e.clientX, e.clientY];
   held = swipe ? e : null;
   if (swipe) hold = setTimeout(() => { swipe = null; held = null; menuAt(e); }, 450);
 });
@@ -826,6 +977,15 @@ stage.addEventListener('pointerup', (e) => {
   invoke('notes_state').then((n) => { notes = n; fillNotes(); }).catch(() => { notes = []; fillNotes(); });
   listen('notes', (e) => { notes = e.payload; fillNotes(); });
   setInterval(timersTick, 250);
+  listen('term', (e) => {
+    const { key, data, end } = e.payload;
+    if (end) { termEnded(key); return; }
+    termOf(key).screen.write(data);
+    termShow(key);
+  });
+  // Another window was clicked, or the dashboard was pressed outside the terminal.
+  addEventListener('blur', () => setTimeout(() => { if (typing && !document.hasFocus()) termRest(); }, 150));
+  stage.addEventListener('pointerdown', (e) => { if (typing && e.target.closest('.dash-tile')?.dataset.term !== typing) termRest(); }, true);
   listen('assist', (e) => { assist = e.payload; assistAt = Date.now(); fillAssist(); });
   setInterval(fillAssist, 5000);
   // The layout was changed on the Dashboard page.

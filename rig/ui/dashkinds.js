@@ -21,6 +21,7 @@ const DASH_KINDS = {
   timer: { name: 'Timer', w: 3, h: 2, min: [2, 1], options: [['counts', 'Counts', [['down', 'Down'], ['up', 'Up']], 'down'], ['minutes', 'Minutes', ['1', '3', '5', '10', '15', '20', '25', '30', '45', '60'].map((m) => [m, m]), '5'], ['tell', 'Notification at the end', 'bool', true]] },
   note: { name: 'Note', w: 3, h: 3, min: [2, 1], options: [['note', 'Note', 'notes', ''], ['ticks', 'Tick lines off', 'bool', true]] },
   assist: { name: 'Assistant', w: 3, h: 2, min: [2, 1], options: [['app', 'Assistant', [['claude', 'Claude'], ['gpt', 'ChatGPT']], 'claude']] },
+  term: { name: 'Terminal', w: 5, h: 3, min: [3, 2], options: [['shell', 'Shell', [['powershell', 'PowerShell'], ['cmd', 'Command Prompt'], ['wsl', 'WSL']], 'powershell'], ['letters', 'Letters', [['12', 'Small'], ['14', 'Medium'], ['17', 'Large']], '14']] },
   keys: { name: 'Mute and lock', w: 3, h: 1, min: [2, 1], options: [['mute', 'Mute', 'bool', true], ['lock', 'Lock', 'bool', true]] },
 };
 // A month for the calendar tile: its name, the short names of the days from the first day of
