@@ -57,10 +57,11 @@ body.dash .pixel.label { font-size: 11px; flex: none; }
 body.dash .dash-tile .ace-cassette > .cassette-aperture > .btn { --key: clamp(52px, 44cqh, 64px); --u: 1px; --d: 3px; --arc-face-h: var(--key); --arc-shift: 2px; flex: 1 1 0; min-width: 0; box-sizing: border-box; height: var(--key); min-height: var(--key); min-block-size: var(--key); margin: 0; justify-content: center; }
 @container (max-height: 96px) { .dash-tile.kind-power > .label, .dash-tile.kind-mode > .label, .dash-tile .why { display: none; } }
 /* The plans have a row of their own where the tile is tall enough for two rows of keys. */
-@container (max-height: 215px) { .dash-tile.kind-power > .plan-row { display: none; } }
+@container (max-height: 150px) { .dash-tile.kind-power > .plan-row { display: none; } }
 /* With both rows in a tile of two grid rows there is no room for the reason as well: the lit plan says it. */
-@container (max-height: 290px) { .dash-tile.kind-power > .plan-row ~ .why { display: none; } }
-.kind-power .plan-row .btn { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@container (max-height: 300px) { .dash-tile.kind-power > .plan-row ~ .why { display: none; } }
+body.dash .kind-power .plan-row .btn.btn { padding-inline: 4px; font-size: 13px; }
+.kind-power .plan-row .btn, .kind-power .plan-row .btn * { white-space: normal; line-height: 1.1; }
 /* A key that cannot be pressed now stays solid, with its words dimmed: see-through, the well's
    outline showed through it. */
 body.dash .dash-tile .ace-cassette > .cassette-aperture > .btn:is(:disabled, [aria-disabled=true]) { opacity: 1; filter: brightness(.72); }
@@ -148,6 +149,9 @@ body.dash .media-card .ace-cassette > .cassette-aperture > .btn { --key: 56px; m
 .wx-words small, .wx-day small, .wx-credit { color: var(--muted); font-size: 13px; }
 .wx-days { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 6px; }
 .wx-day { display: grid; gap: 1px; padding: 5px 6px; border: 1px solid var(--hairline); min-width: 0; font-size: 13px; }
+/* In a narrow tile the days go under each other, each on a line: the day, the two
+   temperatures and the words, as many as there is height for. */
+@container (max-width: 430px) { .wx-days { grid-auto-flow: row; grid-auto-columns: auto; gap: 4px; } .wx-day { grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 0 8px; padding: 3px 6px; font-size: 14px; } .wx-day > :nth-child(3) { grid-column: 1 / -1; } .wx-now { flex-wrap: wrap; gap: 4px 12px; } .wx-now .wx-words { flex: 1 1 100%; } }
 .wx-day > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @container (max-height: 150px) { .wx-days, .wx-credit { display: none; } }
 /* The calendar: this month, with today lit. */
@@ -169,7 +173,7 @@ body.dash .media-card .ace-cassette > .cassette-aperture > .btn { --key: 56px; m
 .sound-row .sound-name { grid-column: 1 / -1; font-size: 14px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sound-row.sounding .sound-name { color: var(--accent); }
 .sound-row.muted .screen-line { opacity: .5; }
-.sound-row .chooser { min-width: 100px; }
+.sound-row .chooser { min-width: 84px; }
 body.dash .kind-mixer .sound-row .ace-range { min-block-size: 52px; }
 body.dash .kind-mixer .sound-row .ace-cassette > .cassette-aperture > .btn { --key: 52px; }
 @container (max-height: 84px) { .dash-tile.kind-volume > .label { display: none; } }
@@ -265,3 +269,7 @@ body.dash[data-look="dither"] .dash-tile .bar { background: repeating-conic-grad
 body.dash[data-look="dither"] .dash-tile .bar i { border-radius: 0; }
 body.dash[data-look="dither"] .dash-menu { border-radius: 0; clip-path: var(--dash-cut); }
 body.dash[data-look="dither"] .kind-chart .plot, body.dash[data-look="dither"] .kind-chart .plot canvas { background: transparent; }
+
+/* A speaker in pixels for the keys that mute, with a cross where the key is held down. */
+.mute-icon { display: block; width: 36px; height: 30px; background: currentColor; -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 10' shape-rendering='crispEdges'%3E%3Cpath d='M1 3h2v4h-2zM3 2h1v6h-1zM4 1h1v8h-1zM5 0h1v10h-1zM7 3h1v4h-1zM9 1h1v8h-1z'/%3E%3C/svg%3E") center / contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 10' shape-rendering='crispEdges'%3E%3Cpath d='M1 3h2v4h-2zM3 2h1v6h-1zM4 1h1v8h-1zM5 0h1v10h-1zM7 3h1v4h-1zM9 1h1v8h-1z'/%3E%3C/svg%3E") center / contain no-repeat; }
+.is-muted .mute-icon { -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 10' shape-rendering='crispEdges'%3E%3Cpath d='M1 3h2v4h-2zM3 2h1v6h-1zM4 1h1v8h-1zM5 0h1v10h-1zM7 3h1v1h-1zM8 4h1v1h-1zM9 5h1v1h-1zM10 6h1v1h-1zM10 3h1v1h-1zM9 4h1v1h-1zM8 5h1v1h-1zM7 6h1v1h-1z'/%3E%3C/svg%3E"); mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 10' shape-rendering='crispEdges'%3E%3Cpath d='M1 3h2v4h-2zM3 2h1v6h-1zM4 1h1v8h-1zM5 0h1v10h-1zM7 3h1v1h-1zM8 4h1v1h-1zM9 5h1v1h-1zM10 6h1v1h-1zM10 3h1v1h-1zM9 4h1v1h-1zM8 5h1v1h-1zM7 6h1v1h-1z'/%3E%3C/svg%3E"); }

@@ -74,9 +74,20 @@ pub fn parse_plans(text: &str) -> Vec<PowerPlan> {
         if b <= a {
             continue;
         }
-        plans.push(PowerPlan { guid: guid.to_lowercase(), name: line[a + 1..b].trim().to_string(), active: line[b..].contains('*') });
+        plans.push(PowerPlan { guid: guid.to_lowercase(), name: plan_name(&line[a + 1..b]), active: line[b..].contains('*') });
     }
     plans
+}
+
+/// A plan's name as it is shown. powercfg writes to a pipe in the console's old code page, where
+/// a trademark sign comes out as a plain T or a question mark: "AMD RyzenT Balanced". The sign
+/// is left out, whichever way it arrived.
+fn plan_name(raw: &str) -> String {
+    let mut name = raw.trim().replace(['\u{2122}', '\u{ae}', '\u{fffd}'], "");
+    for (bad, good) in [("RyzenT ", "Ryzen "), ("Ryzen? ", "Ryzen "), ("RyzenTM ", "Ryzen ")] {
+        name = name.replace(bad, good);
+    }
+    name
 }
 
 pub fn power_plans() -> Result<Vec<PowerPlan>, String> {
@@ -103,5 +114,8 @@ mod tests {
         assert_eq!(plans[1].name, "High performance (custom)");
         assert!(!plans[1].active);
         assert!(!is_guid("381b4222-f694-41f0-9685-ff5bb260df2e; calc"));
+        assert_eq!(plan_name(" AMD RyzenT High Performance "), "AMD Ryzen High Performance");
+        assert_eq!(plan_name("AMD Ryzen\u{2122} Balanced"), "AMD Ryzen Balanced");
+        assert_eq!(plan_name("Ultimate Performance"), "Ultimate Performance");
     }
 }
