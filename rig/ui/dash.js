@@ -317,7 +317,11 @@ const TILES = {
     make() {
       if (!quick) return reading();
       const p = quick.power;
-      return [...chooser('power', p.battery ? 'Power mode on battery' : 'Power mode', [['efficiency', 'Efficiency', 'Best power efficiency'], ['balanced', 'Balanced'], ['performance', 'Performance', 'Best performance']], p.mode_off ? null : p.mode, (v) => quickDo('quick_power_mode', { mode: v }), !!p.mode_off || wait),
+      // The plans of this PC on a row of their own, over Windows' power mode, which only a
+      // balanced plan uses: with another plan picked, the mode's keys are plainly off.
+      const plans = p.plans.length > 1 ? chooser('plan', 'Power plan', p.plans.map((x) => [x.guid, x.name.replace(/^AMD Ryzen\S*\s+/i, 'Ryzen ')]), p.plans.find((x) => x.active)?.guid ?? null, (v) => quickDo('quick_power_plan', { guid: v }), !!p.plan_off || wait) : [];
+      plans.forEach((n) => n.classList.add('plan-row'));
+      return [...plans, ...chooser('power', p.battery ? 'Power mode on battery' : 'Power mode', [['efficiency', 'Efficiency', 'Best power efficiency'], ['balanced', 'Balanced'], ['performance', 'Performance', 'Best performance']], p.mode_off ? null : p.mode, (v) => quickDo('quick_power_mode', { mode: v }), !!p.mode_off || wait),
         p.mode_off ? el('p', { class: 'why' }, p.mode_off) : null];
     },
   },
