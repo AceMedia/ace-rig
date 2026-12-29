@@ -128,6 +128,13 @@ impl Strip {
         (from, from + grown)
     }
 
+    /// How far in the part that takes the pointer comes: the background, or the icon under the
+    /// pointer where that has grown past it. Never further than an icon can grow.
+    pub fn reach(&self, grown: Option<f32>) -> f32 {
+        let icon = grown.map_or(0.0, |g| self.across(self.icon, g.min(self.icon * self.grow)).1);
+        self.plate().1.max(icon)
+    }
+
     /// The furthest anything reaches inwards while it grows.
     pub fn depth(&self) -> f32 {
         self.plate().1.max(self.across(self.icon, self.icon * self.grow).1)
@@ -418,6 +425,20 @@ mod tests {
 
     fn inside(r: RectF, s: Rect) -> bool {
         r.0 >= s.0 as f32 - 0.05 && r.1 >= s.1 as f32 - 0.05 && r.2 <= s.2 as f32 + 0.05 && r.3 <= s.3 as f32 + 0.05
+    }
+
+    #[test]
+    fn the_part_that_takes_the_pointer_comes_no_further_in_than_an_icon_grows() {
+        let s = strip(Edge::Top, vec![group(Place::Start, icons(1))]);
+        // At rest, and under a piece that does not grow, it is the background and no more.
+        assert!(near(s.reach(None), s.plate().1));
+        // Under a grown icon it comes as far as the icon does.
+        assert!(near(s.reach(Some(76.8)), s.across(48.0, 76.8).1) && s.reach(Some(76.8)) > s.plate().1);
+        // A length far past any growth, such as a wide piece's, does not carry it down the screen.
+        assert!(near(s.reach(Some(340.0)), s.depth()));
+        // With growth off, a thin bar stays as thin as it looks.
+        let bar = Strip { thickness: 28.0, margin: 10.0, icon: 16.0, grow: 1.0, ..strip(Edge::Top, vec![group(Place::Start, icons(1))]) };
+        assert!(near(bar.reach(Some(340.0)), 38.0));
     }
 
     #[test]
