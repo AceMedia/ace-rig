@@ -1,26 +1,38 @@
-//! Chat in the dashboard's Assistant tile, through a tool the person has on this PC and has
-//! signed in to themselves. Ace Rig holds no key and no account, and sends nothing itself: it
-//! starts the person's own tool with one fixed command line, hands it the words on standard
-//! input and reads the reply as it is written.
+//! Chat in the dashboard's Assistant tile, through what the person has on this PC. Ace Rig
+//! holds no key and no account, and sends nothing to anybody of its own accord. There are
+//! three ways, and each is there only if its tool is:
 //!
-//! The one way there is now is Claude Code's `claude`, asked to print and to have no tools at
-//! all, in an empty folder of Ace Rig's own: it can read no project, run nothing and change
-//! nothing. Only the dashboard's window may ask, and what it sends is the words and which chat,
-//! never a command.
+//! - Claude: Claude Code's `claude`, asked to print and to have no tools at all.
+//! - ChatGPT: OpenAI's `codex exec`, in its read-only sandbox and without the user's config,
+//!   so that no connector of theirs is started.
+//! - A local model: Ollama or LM Studio at 127.0.0.1 and at no other address.
 //!
-//! The chats begun here are kept in `chats.json` beside the settings, so that the tile can
-//! list them. Nothing else on the PC is read for that list.
+//! A tool is started with one fixed command line, in an empty folder of Ace Rig's own, and is
+//! handed the words on standard input. Only the dashboard's window may ask, and what it sends
+//! is the words and which chat, never a command.
+//!
+//! The chats begun here are kept in `chats.json` beside the settings. Claude Code's own chats
+//! on this PC are listed too, a page at a time: of each only a title, its time and the name of
+//! its project's folder are read, they are held by the page that asked and written nowhere.
+//! One of them can be carried on from the tile, where Claude still has no tools.
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tauri::{AppHandle, Emitter, WebviewWindow};
 
 /// The ways to chat: its id, its name, and the files its tool may be called on the PATH.
-const WAYS: [(&str, &str, &[&str]); 2] = [("claude", "Claude", &["claude.exe", "claude.cmd"]), ("gpt", "ChatGPT", &[])];
+const WAYS: [(&str, &str, &[&str]); 3] = [("claude", "Claude", &["claude.exe", "claude.cmd"]), ("gpt", "ChatGPT", &["codex.exe", "codex.cmd"]), ("local", "Local model", &[])];
+/// The programs that serve a model on this PC, and the port each listens on.
+const LOCAL: [(&str, u16); 2] = [("Ollama", 11434), ("LM Studio", 1234)];
+/// How many of Claude Code's chats are looked at for one page, and how much of each file.
+pub const PAGE: usize = 30;
+const HEAD: u64 = 256 * 1024;
 pub const MOST_CHATS: usize = 40;
 pub const MOST_TURNS: usize = 80;
 /// Characters of one message, and of one reply that is kept.
@@ -50,6 +62,8 @@ pub struct Chat {
     /// The tool's own name for this chat, and whether the tool has heard of it yet.
     pub session: String,
     pub begun: bool,
+    /// The project a chat of Claude Code's own belongs to. Empty for one begun here.
+    pub project: String,
 }
 
 /// What a line of the tool's output is.
@@ -61,6 +75,8 @@ pub enum Piece {
     Whole(String),
     /// The end, with what went wrong if anything did.
     End(Option<String>),
+    /// The name the tool gave the chat.
+    Session(String),
     Other,
 }
 
@@ -76,6 +92,33 @@ pub fn read_line(line: &str) -> Piece {
         Some("result") => Piece::End(v["is_error"].as_bool().unwrap_or(false).then(|| v["result"].as_str().filter(|t| !t.is_empty()).unwrap_or("The assistant could not answer.").to_string())),
         _ => Piece::Other,
     }
+}
+
+/// One line of `codex exec --json`. It gives whole messages, never pieces of one.
+pub fn read_codex(line: &str) -> Piece {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { return Piece::Other };
+    let said = |m: &serde_json::Value| m.as_str().filter(|t| !t.is_empty()).unwrap_or("The assistant could not answer.").to_string();
+    match v["type"].as_str() {
+        Some("thread.started") => v["thread_id"].as_str().map_or(Piece::Other, |t| Piece::Session(t.into())),
+        Some("item.completed") if v["item"]["type"] == "agent_message" => v["item"]["text"].as_str().filter(|t| !t.is_empty()).map_or(Piece::Other, |t| Piece::More(format!("{t}\n\n"))),
+        Some("turn.completed") => Piece::End(None),
+        Some("turn.failed") => Piece::End(Some(said(&v["error"]["message"]))),
+        Some("error") => Piece::End(Some(said(&v["message"]))),
+        _ => Piece::Other,
+    }
+}
+
+/// One line of a local model's answer, as OpenAI's Chat Completions streams it.
+pub fn read_sse(line: &str) -> Piece {
+    let Some(data) = line.strip_prefix("data:").map(str::trim) else { return Piece::Other };
+    if data == "[DONE]" {
+        return Piece::End(None);
+    }
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(data) else { return Piece::Other };
+    if let Some(e) = v["error"]["message"].as_str() {
+        return Piece::End(Some(e.to_string()));
+    }
+    v["choices"][0]["delta"]["content"].as_str().filter(|t| !t.is_empty()).map_or(Piece::Other, |t| Piece::More(t.into()))
 }
 
 /// A name for a chat from its first words.
@@ -109,9 +152,10 @@ fn clip(text: &str, most: usize) -> String {
 /// The chats as they are kept: whole ones only, the newest first, and no more than there is room for.
 pub fn tidy(mut all: Vec<Chat>) -> Vec<Chat> {
     let mut seen: Vec<String> = Vec::new();
-    all.retain(|c| is_id(&c.id) && is_id(&c.session) && WAYS.iter().any(|w| w.0 == c.way) && !c.turns.is_empty() && !seen.contains(&c.id) && { seen.push(c.id.clone()); true });
+    all.retain(|c| is_id(&c.id) && (is_id(&c.session) || (c.way != "claude" && c.session.is_empty())) && WAYS.iter().any(|w| w.0 == c.way) && !c.turns.is_empty() && !seen.contains(&c.id) && { seen.push(c.id.clone()); true });
     for c in &mut all {
         c.title = title(&clip(&c.title, TITLE + 3));
+        c.project = clip(&c.project, 60).replace('\n', " ");
         if c.turns.len() > MOST_TURNS {
             c.turns.drain(..c.turns.len() - MOST_TURNS);
         }
@@ -145,15 +189,25 @@ fn tool(way: &str) -> Option<PathBuf> {
     find(&std::env::var_os("PATH")?, names)
 }
 
-/// What the tool is started with. Nothing of it comes from the page but which chat it is.
+/// What a tool is started with. Nothing of it comes from the page but which chat it is.
 pub fn arguments(chat: &Chat) -> Vec<String> {
-    let mut a: Vec<String> = ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--tools", "", "--restricted", "--strict-mcp-config", "--disable-slash-commands"].iter().map(|s| s.to_string()).collect();
+    let own = |all: &[&str]| all.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    if chat.way == "gpt" {
+        // Read-only, and without the user's config: a connector set up there could run commands.
+        let mut a = own(&["exec", "--json", "--skip-git-repo-check", "--sandbox", "read-only", "--ignore-user-config"]);
+        if chat.begun && is_id(&chat.session) {
+            a.extend(["resume".to_string(), chat.session.clone()]);
+        }
+        a.push("-".into());
+        return a;
+    }
+    let mut a = own(&["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--tools", "", "--restricted", "--strict-mcp-config", "--disable-slash-commands"]);
     a.push(if chat.begun { "--resume" } else { "--session-id" }.into());
     a.push(chat.session.clone());
     a
 }
 
-/// Starts the tool on one message, in `room`, and gives it and what it writes.
+/// Starts a tool on one message, in `room`, and gives it and what it writes.
 pub fn start(program: &Path, chat: &Chat, room: &Path, text: &str) -> Result<(Child, std::process::ChildStdout), String> {
     let mut c = Command::new(program);
     c.args(arguments(chat)).current_dir(room).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
@@ -162,12 +216,130 @@ pub fn start(program: &Path, chat: &Chat, room: &Path, text: &str) -> Result<(Ch
         use std::os::windows::process::CommandExt;
         c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    let mut child = c.spawn().map_err(|e| format!("Claude Code would not start: {e}"))?;
+    let mut child = c.spawn().map_err(|e| format!("The assistant's tool would not start: {e}"))?;
     if let Some(mut input) = child.stdin.take() {
         let _ = input.write_all(text.as_bytes());
     }
-    let out = child.stdout.take().ok_or("Claude Code gave nothing to read.")?;
+    let out = child.stdout.take().ok_or("The assistant's tool gave nothing to read.")?;
     Ok((child, out))
+}
+
+// ---------- Claude Code's own chats ----------
+
+/// What the list shows of one of them, and nothing more of it is read.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Found {
+    pub id: String,
+    pub title: String,
+    pub at: i64,
+    pub project: String,
+}
+
+/// Every chat file under Claude Code's projects folder with when it was last written, newest first.
+pub fn sessions(root: &Path) -> Vec<(PathBuf, i64)> {
+    let dirs = std::fs::read_dir(root).into_iter().flatten().flatten().map(|d| d.path()).filter(|d| d.is_dir());
+    let mut all: Vec<(PathBuf, i64)> = dirs
+        .flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten())
+        .filter_map(|f| {
+            let path = f.path();
+            let named = path.extension().is_some_and(|e| e == "jsonl") && path.file_stem().and_then(|s| s.to_str()).is_some_and(is_id);
+            let at = f.metadata().ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64;
+            named.then_some((path, at))
+        })
+        .collect();
+    all.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    all
+}
+
+/// The title of a chat and the name of its project's folder, from the start of its file.
+pub fn head(file: &Path) -> (String, String) {
+    use std::io::Read;
+    let mut text = Vec::new();
+    if let Ok(f) = std::fs::File::open(file) {
+        let _ = f.take(HEAD).read_to_end(&mut text);
+    }
+    let (mut named, mut first, mut project) = (None, None, String::new());
+    for line in String::from_utf8_lossy(&text).lines() {
+        // Most lines are long records of other kinds: only these two are looked into.
+        let (titled, said) = (line.contains("\"custom-title\""), line.contains("\"type\":\"user\""));
+        if !titled && !(said && (first.is_none() || project.is_empty())) {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        if v["type"] == "custom-title" {
+            named = v["customTitle"].as_str().or(v["title"].as_str()).map(str::to_string).or(named);
+        } else if v["type"] == "user" {
+            if project.is_empty() {
+                project = v["cwd"].as_str().and_then(|c| c.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next()).unwrap_or_default().to_string();
+            }
+            let words = v["message"]["content"].as_str().map(str::trim).filter(|w| !w.is_empty() && !w.starts_with('<'));
+            if first.is_none() && v["isMeta"] != true && v["isSidechain"] != true {
+                first = words.map(str::to_string);
+            }
+        }
+    }
+    if project.is_empty() {
+        project = file.parent().and_then(|d| d.file_name()).and_then(|n| n.to_str()).and_then(|n| n.rsplit('-').next()).unwrap_or_default().to_string();
+    }
+    (title(&clip(&named.or(first).unwrap_or_default(), 400)), clip(&project, 60))
+}
+
+/// A page of them from the one numbered `from`: the chats, where the next page begins, and
+/// whether there is one. Those in `skip` are left out.
+pub fn found(root: &Path, skip: &[String], from: usize) -> (Vec<Found>, usize, bool) {
+    let all = sessions(root);
+    let page = all.iter().skip(from).take(PAGE).filter_map(|(file, at)| {
+        let id = file.file_stem()?.to_str()?.to_string();
+        let (title, project) = head(file);
+        (!skip.contains(&id)).then_some(Found { id, title, at: *at, project })
+    });
+    (page.collect(), (from + PAGE).min(all.len()), from + PAGE < all.len())
+}
+
+fn claude_root() -> PathBuf {
+    std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).or_else(|| std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join(".claude"))).unwrap_or_default().join("projects")
+}
+
+// ---------- a model on this PC ----------
+
+/// The program that answers on this PC now, and its port. Only 127.0.0.1 is ever asked.
+fn local() -> Option<(&'static str, u16)> {
+    LOCAL.iter().copied().find(|(_, port)| std::net::TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], *port)), Duration::from_millis(150)).is_ok())
+}
+
+/// What a local model is sent: the chat so far, to be answered in pieces.
+pub fn local_body(model: &str, chat: &Chat) -> String {
+    let said: Vec<_> = chat.turns.iter().map(|t| serde_json::json!({ "role": if t.you { "user" } else { "assistant" }, "content": t.text })).collect();
+    serde_json::json!({ "model": model, "stream": true, "messages": said }).to_string()
+}
+
+async fn local_ask(port: u16, chat: &Chat, stop: &AtomicBool, mut hear: impl FnMut(&str)) -> Result<(), String> {
+    let at = format!("http://127.0.0.1:{port}/v1");
+    let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).connect_timeout(Duration::from_secs(3)).build().map_err(|e| e.to_string())?;
+    let models = client.get(format!("{at}/models")).timeout(Duration::from_secs(5)).send().await.map_err(|e| e.to_string())?.text().await.map_err(|e| e.to_string())?;
+    let models: serde_json::Value = serde_json::from_str(&models).map_err(|e| e.to_string())?;
+    let model = models["data"][0]["id"].as_str().ok_or("The local model server has no model. Pull or load one first.")?.to_string();
+    let mut answer = client.post(format!("{at}/chat/completions")).header("content-type", "application/json").body(local_body(&model, chat)).send().await.map_err(|e| e.to_string())?;
+    if !answer.status().is_success() {
+        return Err(format!("The local model answered {}.", answer.status()));
+    }
+    let mut rest = String::new();
+    while let Some(part) = answer.chunk().await.map_err(|e| e.to_string())? {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        rest.push_str(&String::from_utf8_lossy(&part));
+        while let Some(end) = rest.find('\n') {
+            let line: String = rest.drain(..=end).collect();
+            match read_sse(line.trim()) {
+                Piece::More(t) => hear(&t),
+                Piece::End(None) => return Ok(()),
+                Piece::End(Some(e)) => return Err(e),
+                _ => {}
+            }
+        }
+    }
+    Ok(())
 }
 
 fn now() -> i64 {
@@ -179,9 +351,26 @@ fn file() -> PathBuf {
 }
 
 static STORE: Mutex<()> = Mutex::new(());
-static RUNNING: Mutex<Option<HashMap<String, Arc<Mutex<Child>>>>> = Mutex::new(None);
+#[derive(Clone)]
+enum Job {
+    Tool(Arc<Mutex<Child>>),
+    Asking(Arc<AtomicBool>),
+}
 
-fn running<T>(f: impl FnOnce(&mut HashMap<String, Arc<Mutex<Child>>>) -> T) -> T {
+impl Job {
+    fn stop(&self) {
+        match self {
+            Job::Tool(child) => {
+                let _ = child.lock().unwrap_or_else(|e| e.into_inner()).kill();
+            }
+            Job::Asking(stop) => stop.store(true, Ordering::Relaxed),
+        }
+    }
+}
+
+static RUNNING: Mutex<Option<HashMap<String, Job>>> = Mutex::new(None);
+
+fn running<T>(f: impl FnOnce(&mut HashMap<String, Job>) -> T) -> T {
     f(RUNNING.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new))
 }
 
@@ -197,12 +386,16 @@ fn ours(window: &WebviewWindow) -> Result<(), String> {
 pub struct Way {
     id: &'static str,
     name: &'static str,
-    /// Its tool is on this PC.
+    /// For the toggle, where the name is long.
+    short: &'static str,
+    /// It can chat on this PC now.
     there: bool,
-    /// Why it cannot chat here, where it cannot.
+    /// Why it cannot, where it cannot.
     why: &'static str,
     /// What the tile says of where the words go.
-    sends: &'static str,
+    sends: String,
+    /// What else is worth saying of it.
+    note: String,
 }
 
 #[derive(Serialize, Clone)]
@@ -213,6 +406,8 @@ pub struct Line {
     at: i64,
     /// A reply is being written.
     busy: bool,
+    session: String,
+    project: String,
 }
 
 #[derive(Serialize, Clone)]
@@ -223,22 +418,50 @@ pub struct State {
 
 fn state() -> State {
     let ways = WAYS.iter().map(|w| {
-        let there = tool(w.0).is_some();
+        let served = if w.0 == "local" { local() } else { None };
+        let there = if w.0 == "local" { served.is_some() } else { tool(w.0).is_some() };
         Way {
             id: w.0,
             name: w.1,
+            short: if w.0 == "local" { "Local" } else { w.1 },
             there,
             why: match (w.0, there) {
                 (_, true) => "",
                 ("claude", _) => "Claude Code is not on this PC. With it installed and signed in, you can chat here.",
-                _ => "Nothing on this PC lets Ace Rig chat with ChatGPT yet. Its key opens the app.",
+                ("gpt", _) => "Chatting with ChatGPT here goes through OpenAI's Codex command line tool, and it is not on this PC. With it installed and signed in, you can chat here. Until then the key opens the app.",
+                _ => "No model is answering on this PC. Start Ollama or LM Studio with a model, and you can chat here.",
             },
-            sends: if w.0 == "claude" { "Sent by your own Claude Code, on your own account. Ace Rig keeps no key and sends nothing itself." } else { "" },
+            sends: match (w.0, served) {
+                ("claude", _) => "Sent by your own Claude Code, on your own account. Ace Rig keeps no key and sends nothing itself.".into(),
+                ("gpt", _) => "Sent by your own Codex, on your own account. Ace Rig keeps no key and sends nothing itself.".into(),
+                (_, Some((name, _))) => format!("Stays on this PC: it goes to {name} at 127.0.0.1 and nowhere else."),
+                _ => "Stays on this PC.".into(),
+            },
+            note: String::new(),
         }
     });
     let busy = running(|r| r.keys().cloned().collect::<Vec<_>>());
     let _held = STORE.lock().unwrap_or_else(|e| e.into_inner());
-    State { ways: ways.collect(), chats: load(&file()).into_iter().map(|c| Line { busy: busy.contains(&c.id), id: c.id, way: c.way, title: c.title, at: c.at }).collect() }
+    State { ways: ways.collect(), chats: load(&file()).into_iter().map(|c| Line { busy: busy.contains(&c.id), id: c.id, way: c.way, title: c.title, at: c.at, session: c.session, project: c.project }).collect() }
+}
+
+#[derive(Serialize, Clone)]
+pub struct Page {
+    chats: Vec<Found>,
+    next: usize,
+    more: bool,
+}
+
+/// A page of Claude Code's own chats on this PC, for the list. Those kept here already are left out.
+#[tauri::command(async)]
+pub fn chat_found(window: WebviewWindow, from: usize) -> Result<Page, String> {
+    ours(&window)?;
+    let kept: Vec<String> = {
+        let _held = STORE.lock().unwrap_or_else(|e| e.into_inner());
+        load(&file()).into_iter().map(|c| c.session).collect()
+    };
+    let (chats, next, more) = found(&claude_root(), &kept, from);
+    Ok(Page { chats, next, more })
 }
 
 #[tauri::command(async)]
@@ -264,9 +487,39 @@ struct Heard<'a> {
     error: Option<String>,
 }
 
-/// Says `text` in the chat `id`, or in a new one. The reply comes as events; this gives the chat.
+/// What came of one asking is kept, and the tile is told that it is over.
+fn end(app: &AppHandle, id: &str, reply: String, mut error: Option<String>, heard: bool, session: Option<String>) {
+    let stopped = running(|r| r.remove(id)).is_none();
+    if reply.is_empty() && error.is_none() && !stopped {
+        error = Some("There was no answer. Is the assistant's tool signed in? Run it once in a terminal to see.".into());
+    }
+    {
+        let _held = STORE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut all = load(&file());
+        if let Some(c) = all.iter_mut().find(|c| c.id == id) {
+            if let Some(s) = session.filter(|s| is_id(s)) {
+                c.session = s;
+                c.begun = true;
+            } else if heard && c.way == "claude" {
+                c.begun = true;
+            } else if !c.begun && c.way == "claude" {
+                // The tool may or may not know the name by now: a new one is sure to work.
+                c.session = new_id();
+            }
+            if !reply.trim().is_empty() {
+                c.turns.push(Turn { you: false, text: reply.trim_end().to_string() });
+                c.at = now();
+            }
+            let _ = save(&file(), &tidy(all));
+        }
+    }
+    let _ = app.emit_to(crate::dash::LABEL, EVENT, Heard { id, more: None, done: true, error });
+}
+
+/// Says `text` in the chat `id`, or in a new one, or in one of Claude Code's own (`resume`,
+/// its name there). The reply comes as events; this gives the chat.
 #[tauri::command(async)]
-pub fn chat_say(app: AppHandle, window: WebviewWindow, way: String, id: Option<String>, text: String) -> Result<Chat, String> {
+pub fn chat_say(app: AppHandle, window: WebviewWindow, way: String, id: Option<String>, text: String, resume: Option<String>) -> Result<Chat, String> {
     ours(&window)?;
     let text = clip(text.trim(), LONGEST + 1);
     if text.is_empty() {
@@ -275,19 +528,31 @@ pub fn chat_say(app: AppHandle, window: WebviewWindow, way: String, id: Option<S
     if text.chars().count() > LONGEST {
         return Err(format!("That is too long: {LONGEST} characters at most."));
     }
-    let program = tool(&way).filter(|_| way == "claude").ok_or("That assistant cannot chat here.")?;
+    let served = if way == "local" { Some(local().ok_or("No model is answering on this PC.")?) } else { None };
+    let program = if way == "local" { None } else { Some(tool(&way).ok_or("That assistant cannot chat here.")?) };
+    // One of Claude Code's own: it has to be a chat that is really there, and its title and
+    // project are read here again, not taken from the page.
+    let carried = match resume.filter(|_| id.is_none()) {
+        Some(s) if way == "claude" && is_id(&s) => {
+            let file = sessions(&claude_root()).into_iter().map(|f| f.0).find(|f| f.file_stem().and_then(|n| n.to_str()) == Some(s.as_str())).ok_or("That chat is not on this PC any more.")?;
+            Some((s, head(&file)))
+        }
+        Some(_) => return Err("That is not a chat that can be carried on.".into()),
+        None => None,
+    };
     let chat = {
         let _held = STORE.lock().unwrap_or_else(|e| e.into_inner());
         let mut all = load(&file());
-        let mut chat = match &id {
-            Some(id) => {
+        let mut chat = match (&id, carried) {
+            (Some(id), _) => {
                 if running(|r| r.contains_key(id)) {
                     return Err("It is still answering.".into());
                 }
                 let at = all.iter().position(|c| &c.id == id && c.way == way).ok_or("That chat is not kept any more.")?;
                 all.remove(at)
             }
-            None => Chat { id: new_id(), way: way.clone(), title: title(&text), session: new_id(), ..Chat::default() },
+            (None, Some((session, (title, project)))) => Chat { id: new_id(), way: way.clone(), title, session, begun: true, project, ..Chat::default() },
+            (None, None) => Chat { id: new_id(), way: way.clone(), title: title(&text), session: if way == "claude" { new_id() } else { String::new() }, ..Chat::default() },
         };
         chat.turns.push(Turn { you: true, text: text.clone() });
         chat.at = now();
@@ -295,31 +560,60 @@ pub fn chat_say(app: AppHandle, window: WebviewWindow, way: String, id: Option<S
         save(&file(), &tidy(all))?;
         chat
     };
+    let id = chat.id.clone();
+    let tell = |app: &AppHandle, id: &str, t: &str| {
+        let _ = app.emit_to(crate::dash::LABEL, EVENT, Heard { id, more: Some(t), done: false, error: None });
+    };
+    if let Some((_, port)) = served {
+        let stop = Arc::new(AtomicBool::new(false));
+        running(|r| r.insert(id.clone(), Job::Asking(stop.clone())));
+        let asked = chat.clone();
+        tauri::async_runtime::spawn(async move {
+            let mut reply = String::new();
+            let error = local_ask(port, &asked, &stop, |t| {
+                if reply.chars().count() < REPLY {
+                    reply.push_str(t);
+                    tell(&app, &id, t);
+                }
+            })
+            .await
+            .err();
+            end(&app, &id, reply, error, true, None);
+        });
+        return Ok(chat);
+    }
     // An empty folder of our own: the tool has nothing there to read.
     let room = crate::data_dir().join("chat-room");
     std::fs::create_dir_all(&room).map_err(|e| e.to_string())?;
-    let (child, out) = start(&program, &chat, &room, &text)?;
+    let (child, out) = match start(&program.unwrap_or_default(), &chat, &room, &text) {
+        Ok(both) => both,
+        Err(e) => {
+            end(&app, &id, String::new(), Some(e.clone()), false, None);
+            return Err(e);
+        }
+    };
     let child = Arc::new(Mutex::new(child));
-    running(|r| r.insert(chat.id.clone(), child.clone()));
-    let id = chat.id.clone();
+    running(|r| r.insert(id.clone(), Job::Tool(child.clone())));
+    let read: fn(&str) -> Piece = if way == "gpt" { read_codex } else { read_line };
     let _ = std::thread::Builder::new().name("chat".into()).spawn(move || {
-        let (mut reply, mut error, mut heard) = (String::new(), None, false);
+        let (mut reply, mut error, mut heard, mut session) = (String::new(), None, false, None);
         for line in BufReader::new(out).lines().map_while(Result::ok) {
-            match read_line(&line) {
+            match read(&line) {
                 Piece::More(t) => {
                     heard = true;
                     if reply.chars().count() < REPLY {
                         reply.push_str(&t);
-                        let _ = app.emit_to(crate::dash::LABEL, EVENT, Heard { id: &id, more: Some(&t), done: false, error: None });
+                        tell(&app, &id, &t);
                     }
                 }
                 Piece::Whole(t) => {
                     heard = true;
                     if reply.is_empty() {
-                        let _ = app.emit_to(crate::dash::LABEL, EVENT, Heard { id: &id, more: Some(&t), done: false, error: None });
+                        tell(&app, &id, &t);
                         reply = t;
                     }
                 }
+                Piece::Session(s) => session = Some(s),
                 Piece::End(e) => {
                     error = e;
                     break;
@@ -332,28 +626,7 @@ pub fn chat_say(app: AppHandle, window: WebviewWindow, way: String, id: Option<S
             let _ = c.kill();
             let _ = c.wait();
         }
-        let stopped = running(|r| r.remove(&id)).is_none();
-        if reply.is_empty() && error.is_none() && !stopped {
-            error = Some("Claude Code gave no answer. Is it signed in? Open a terminal and run claude once.".into());
-        }
-        {
-            let _held = STORE.lock().unwrap_or_else(|e| e.into_inner());
-            let mut all = load(&file());
-            if let Some(c) = all.iter_mut().find(|c| c.id == id) {
-                if heard {
-                    c.begun = true;
-                } else if !c.begun {
-                    // The tool may or may not know the name by now: a new one is sure to work.
-                    c.session = new_id();
-                }
-                if !reply.is_empty() {
-                    c.turns.push(Turn { you: false, text: reply });
-                    c.at = now();
-                }
-                let _ = save(&file(), &tidy(all));
-            }
-        }
-        let _ = app.emit_to(crate::dash::LABEL, EVENT, Heard { id: &id, more: None, done: true, error });
+        end(&app, &id, reply, error, heard, session);
     });
     Ok(chat)
 }
@@ -362,8 +635,8 @@ pub fn chat_say(app: AppHandle, window: WebviewWindow, way: String, id: Option<S
 #[tauri::command(async)]
 pub fn chat_stop(window: WebviewWindow, id: String) -> Result<(), String> {
     ours(&window)?;
-    if let Some(child) = running(|r| r.remove(&id)) {
-        let _ = child.lock().unwrap_or_else(|e| e.into_inner()).kill();
+    if let Some(job) = running(|r| r.remove(&id)) {
+        job.stop();
     }
     Ok(())
 }
@@ -372,8 +645,8 @@ pub fn chat_stop(window: WebviewWindow, id: String) -> Result<(), String> {
 #[tauri::command(async)]
 pub fn chat_forget(window: WebviewWindow, id: String) -> Result<State, String> {
     ours(&window)?;
-    if let Some(child) = running(|r| r.remove(&id)) {
-        let _ = child.lock().unwrap_or_else(|e| e.into_inner()).kill();
+    if let Some(job) = running(|r| r.remove(&id)) {
+        job.stop();
     }
     {
         let _held = STORE.lock().unwrap_or_else(|e| e.into_inner());
@@ -417,7 +690,7 @@ mod tests {
     }
 
     fn chat(id: &str, at: i64, turns: usize) -> Chat {
-        Chat { id: id.into(), way: "claude".into(), title: "T".into(), at, turns: (0..turns).map(|i| Turn { you: i % 2 == 0, text: format!("t{i}") }).collect(), session: new_id(), begun: true }
+        Chat { id: id.into(), way: "claude".into(), title: "T".into(), at, turns: (0..turns).map(|i| Turn { you: i % 2 == 0, text: format!("t{i}") }).collect(), session: new_id(), begun: true, project: String::new() }
     }
 
     #[test]
@@ -466,6 +739,74 @@ mod tests {
         assert!(!arguments(&c).iter().any(|x| x.contains("t0")), "the words go in on standard input");
     }
 
+    #[test]
+    fn reads_codex_and_a_local_model() {
+        assert_eq!(read_codex(r#"{"type":"thread.started","thread_id":"0199a213-81c0-7800-8aa1-bbab2a035a53"}"#), Piece::Session("0199a213-81c0-7800-8aa1-bbab2a035a53".into()));
+        assert_eq!(read_codex(r#"{"type":"item.completed","item":{"id":"item_3","type":"agent_message","text":"Hello."}}"#), Piece::More("Hello.\n\n".into()));
+        assert_eq!(read_codex(r#"{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"ls"}}"#), Piece::Other);
+        assert_eq!(read_codex(r#"{"type":"turn.completed","usage":{"input_tokens":1}}"#), Piece::End(None));
+        assert_eq!(read_codex(r#"{"type":"turn.failed","error":{"message":"Not signed in"}}"#), Piece::End(Some("Not signed in".into())));
+        assert_eq!(read_codex(r#"{"type":"error","message":"stream error"}"#), Piece::End(Some("stream error".into())));
+        assert_eq!(read_sse(r#"data: {"choices":[{"delta":{"content":"Hi"}}]}"#), Piece::More("Hi".into()));
+        assert_eq!(read_sse(r#"data: {"choices":[{"delta":{"role":"assistant"}}]}"#), Piece::Other);
+        assert_eq!(read_sse("data: [DONE]"), Piece::End(None));
+        assert_eq!(read_sse(r#"data: {"error":{"message":"model not found"}}"#), Piece::End(Some("model not found".into())));
+        assert_eq!(read_sse(": keep-alive"), Piece::Other);
+        let mut c = chat(&new_id(), 1, 3);
+        let body: serde_json::Value = serde_json::from_str(&local_body("llama3", &c)).unwrap();
+        assert_eq!((body["model"].as_str(), body["stream"].as_bool(), body["messages"].as_array().map(Vec::len)), (Some("llama3"), Some(true), Some(3)));
+        assert_eq!((body["messages"][0]["role"].as_str(), body["messages"][1]["role"].as_str()), (Some("user"), Some("assistant")));
+        // Codex: read-only and without the user's config, the words on standard input.
+        c.way = "gpt".into();
+        c.begun = false;
+        c.session.clear();
+        assert_eq!(arguments(&c), ["exec", "--json", "--skip-git-repo-check", "--sandbox", "read-only", "--ignore-user-config", "-"]);
+        c.begun = true;
+        c.session = "0199a213-81c0-7800-8aa1-bbab2a035a53".into();
+        assert_eq!(&arguments(&c)[6..], ["resume", "0199a213-81c0-7800-8aa1-bbab2a035a53", "-"]);
+        // A chat of Codex's has no name until Codex gives one, and is kept all the same.
+        c.session.clear();
+        assert_eq!(tidy(vec![c.clone()]).len(), 1);
+        c.way = "claude".into();
+        assert!(tidy(vec![c]).is_empty());
+    }
+
+    #[test]
+    fn lists_claude_codes_own_chats_by_the_start_of_each() {
+        let root = std::env::temp_dir().join(format!("ace-rig-chat-found-{}", new_id()));
+        let (a, b) = (root.join("C--Users-me-code-shop"), root.join("C--Users-me-notes"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        let (one, two, three) = (new_id(), new_id(), new_id());
+        let big = "x".repeat(3000);
+        std::fs::write(a.join(format!("{one}.jsonl")), format!("{{\"type\":\"api-request-blob\",\"blob\":\"{big}\"}}\n{{\"type\":\"user\",\"isMeta\":true,\"cwd\":\"C:\\\\Users\\\\me\\\\code\\\\shop\",\"message\":{{\"content\":\"<system>hidden</system>\"}}}}\n{{\"type\":\"user\",\"cwd\":\"C:\\\\Users\\\\me\\\\code\\\\shop\",\"message\":{{\"content\":\"Fix the basket total\\nplease\"}}}}\n{{\"type\":\"user\",\"message\":{{\"content\":[{{\"type\":\"tool_result\"}}]}}}}\n")).unwrap();
+        std::fs::write(b.join(format!("{two}.jsonl")), "{\"type\":\"user\",\"message\":{\"content\":\"First words\"}}\n{\"type\":\"custom-title\",\"customTitle\":\"Shopping list\"}\nnot json\n").unwrap();
+        std::fs::write(b.join(format!("{three}.jsonl")), "").unwrap();
+        std::fs::write(b.join("notes.txt"), "{\"type\":\"user\"}").unwrap();
+        std::fs::write(b.join("not-an-id.jsonl"), "").unwrap();
+        assert_eq!(sessions(&root).len(), 3);
+        assert_eq!(head(&a.join(format!("{one}.jsonl"))), ("Fix the basket total".to_string(), "shop".to_string()));
+        assert_eq!(head(&b.join(format!("{two}.jsonl"))), ("Shopping list".to_string(), "notes".to_string()));
+        assert_eq!(head(&b.join(format!("{three}.jsonl"))), ("Chat".to_string(), "notes".to_string()));
+        let (page, next, more) = found(&root, &[two.clone()], 0);
+        assert_eq!((page.len(), next, more), (2, 3, false));
+        assert!(page.iter().all(|f| f.id != two && f.at > 0));
+        assert_eq!(found(&root, &[], 3), (Vec::new(), 3, false));
+        assert_eq!(found(&root.join("nothing-here"), &[], 0), (Vec::new(), 0, false));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// How long a page of the real list takes on this PC. Prints counts and times, never a title.
+    #[test]
+    #[ignore = "reads the real Claude Code folder"]
+    fn pages_the_real_list_quickly() {
+        let began = std::time::Instant::now();
+        let all = sessions(&claude_root()).len();
+        let listed = began.elapsed();
+        let (page, next, more) = found(&claude_root(), &[], 0);
+        println!("{all} chats listed in {listed:?}; a page of {} (next {next}, more {more}) in {:?}; {} untitled", page.len(), began.elapsed(), page.iter().filter(|f| f.title == "Chat").count());
+        assert!(began.elapsed() < Duration::from_secs(5));
+    }
     /// Asks the real tool, on the account it is signed in to. Costs a few words of its allowance.
     #[test]
     #[ignore = "asks the real Claude Code"]
