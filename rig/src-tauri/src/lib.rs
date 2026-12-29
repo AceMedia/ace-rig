@@ -471,21 +471,91 @@ fn wallpaper_allow(app: &AppHandle, wp: &wallpaper::Wallpaper) -> Result<(), Str
     app.asset_protocol_scope().allow_file(&wp.video).map_err(|e| e.to_string())
 }
 
-/// Every two seconds while a wallpaper is up: applies the pause rules and moves a playlist on.
+/// The screens of the PC and which of them show the wallpaper, for the Wallpaper page.
+#[derive(Serialize)]
+struct WallpaperScreens {
+    screens: Vec<monitors::Place>,
+    /// The picked ones, also those that are away. Empty is every screen.
+    picked: Vec<String>,
+}
+
+#[tauri::command(async)]
+fn wallpaper_screens(state: State<AppState>) -> WallpaperScreens {
+    let picked = state.settings.lock().unwrap().wallpaper.screens.clone();
+    WallpaperScreens { screens: monitors::places(), picked }
+}
+
+/// Set once the saved wallpaper has been brought back after the start. Until then the watch
+/// leaves the screens alone.
+static WALLPAPER_UP: AtomicBool = AtomicBool::new(false);
+
+/// Gives every screen that shows the wallpaper a window of its own, filling that screen, and
+/// closes the windows of screens that are gone or no longer picked. Asked again and again: it
+/// only moves what is not in its place. Never on the thread that runs the windows: making one
+/// from there would wait for itself.
+fn wallpaper_layout(app: &AppHandle) -> Result<(), String> {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let wp = app.state::<AppState>().settings.lock().unwrap().wallpaper.clone();
+    let rooms = if wp.active() { wallpaper::rooms(&wp.screens, &monitors::places()) } else { Vec::new() };
+    for (label, w) in app.webview_windows() {
+        if wallpaper::slot(&label).is_some_and(|n| n >= rooms.len()) {
+            let _ = w.destroy();
+        }
+    }
+    for (n, room) in rooms.iter().enumerate() {
+        let label = wallpaper::label(n);
+        let w = match app.get_webview_window(&label) {
+            Some(w) => w,
+            None => tauri::WebviewWindowBuilder::new(app, &label, tauri::WebviewUrl::App("wallpaper.html".into()))
+                .title("Ace Rig wallpaper")
+                .decorations(false)
+                .shadow(false)
+                .resizable(false)
+                .skip_taskbar(true)
+                .focused(false)
+                .visible(false)
+                .build()
+                .map_err(|e| e.to_string())?,
+        };
+        #[cfg(windows)]
+        let handle = w.hwnd().map_err(|e| e.to_string())?.0 as *mut std::ffi::c_void;
+        #[cfg(not(windows))]
+        let handle = std::ptr::null_mut();
+        if let Err(e) = wallpaper::place(handle, *room) {
+            let _ = w.destroy();
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+/// Every two seconds: keeps the wallpaper on its screens as they come, go and move, applies the
+/// pause rules and moves a playlist on.
 fn wallpaper_watch(app: AppHandle) {
     std::thread::spawn(move || {
         let mut shown: Option<wallpaper::Wallpaper> = None;
+        // After trouble with the desktop it is left alone for a while.
+        let mut rest: Option<Instant> = None;
         loop {
             std::thread::sleep(Duration::from_secs(2));
-            let Some(w) = app.get_webview_window("wallpaper") else {
+            let wp = app.state::<AppState>().settings.lock().unwrap().wallpaper.clone();
+            if wp.active() && WALLPAPER_UP.load(Ordering::SeqCst) && rest.is_none_or(|t| t.elapsed() > Duration::from_secs(30)) {
+                rest = wallpaper_layout(&app).err().map(|e| {
+                    if rest.is_none() {
+                        game::log(&data_dir(), &format!("wallpaper: {e}"));
+                    }
+                    Instant::now()
+                });
+            }
+            if app.get_webview_window("wallpaper").is_none() {
                 shown = None;
                 WALLPAPER_PAUSED.store(false, Ordering::SeqCst);
                 continue;
-            };
-            let wp = app.state::<AppState>().settings.lock().unwrap().wallpaper.clone();
+            }
             let pause = wp.should_pause(wallpaper::fullscreen_app(), wallpaper::on_battery()) || modes::holds_wallpaper();
             if WALLPAPER_PAUSED.swap(pause, Ordering::SeqCst) != pause {
-                let _ = w.emit("wallpaper-pause", pause);
+                let _ = app.emit("wallpaper-pause", pause);
                 game::log(&data_dir(), if pause { "wallpaper: held still by a pause rule" } else { "wallpaper: moving again" });
             }
             if wp.kind != "playlist" || pause {
@@ -495,7 +565,7 @@ fn wallpaper_watch(app: AppHandle) {
             if shown.as_ref() != Some(&now) {
                 match wallpaper_allow(&app, &now) {
                     Ok(()) => {
-                        let _ = w.emit("wallpaper", &now);
+                        let _ = app.emit("wallpaper", &now);
                     }
                     Err(e) => game::log(&data_dir(), &format!("wallpaper: {e}")),
                 }
@@ -505,42 +575,21 @@ fn wallpaper_watch(app: AppHandle) {
     });
 }
 
-/// Makes the wallpaper window match the setting: opens it behind the desktop icons, tells it
-/// what to show, or closes it. Closing it leaves the normal Windows wallpaper showing.
+/// Makes the wallpaper windows match the setting: opens one behind the desktop icons of each
+/// screen, tells them what to show, or closes them. Closing them leaves the normal Windows
+/// wallpaper showing.
 fn wallpaper_sync(app: &AppHandle) -> Result<(), String> {
+    WALLPAPER_UP.store(true, Ordering::SeqCst);
     let saved = app.state::<AppState>().settings.lock().unwrap().wallpaper.clone();
     if !saved.active() {
-        if let Some(w) = app.get_webview_window("wallpaper") {
-            let _ = w.destroy();
-        }
-        return Ok(());
+        return wallpaper_layout(app);
     }
     *WALLPAPER_SINCE.lock().unwrap() = Some(Instant::now());
     let wp = saved.showing(0);
     wallpaper_allow(app, &wp)?;
-    if let Some(w) = app.get_webview_window("wallpaper") {
-        return w.emit("wallpaper", &wp).map_err(|e| e.to_string());
-    }
-    let size = app.primary_monitor().ok().flatten().map(|m| (m.size().width as i32, m.size().height as i32)).unwrap_or((1920, 1080));
-    let w = tauri::WebviewWindowBuilder::new(app, "wallpaper", tauri::WebviewUrl::App("wallpaper.html".into()))
-        .title("Ace Rig wallpaper")
-        .decorations(false)
-        .shadow(false)
-        .resizable(false)
-        .skip_taskbar(true)
-        .focused(false)
-        .visible(false)
-        .build()
-        .map_err(|e| e.to_string())?;
-    #[cfg(windows)]
-    let handle = w.hwnd().map_err(|e| e.to_string())?.0 as *mut std::ffi::c_void;
-    #[cfg(not(windows))]
-    let handle = std::ptr::null_mut();
-    if let Err(e) = wallpaper::attach(handle, size) {
-        let _ = w.destroy();
-        return Err(e);
-    }
-    Ok(())
+    // The windows that are up hear it; a new one asks when it has loaded.
+    let _ = app.emit("wallpaper", &wp);
+    wallpaper_layout(app)
 }
 
 #[tauri::command]
@@ -1841,6 +1890,7 @@ pub fn run() {
             update::update_install,
             wallpaper_get,
             wallpaper_paused,
+            wallpaper_screens,
             dash::dash_state,
             dash::dash_set,
             dash::dash_pages,

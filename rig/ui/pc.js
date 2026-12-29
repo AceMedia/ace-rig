@@ -124,6 +124,7 @@ const systemPages = {
       el('h2', { class: 'group' }, 'Desktop wallpaper'),
       el('div', { class: 'card', id: 'wallpaper' }));
     drawWallpaper();
+    readWallpaperScreens();
   },
 
   async startup() {
@@ -156,6 +157,13 @@ const systemPages = {
 };
 
 // ---------- wallpaper ----------
+// The screens that are there now, asked each time the page opens. Null until answered.
+let wallpaperScreens = null;
+async function readWallpaperScreens() {
+  try { wallpaperScreens = (await invoke('wallpaper_screens')).screens; } catch { wallpaperScreens = null; }
+  drawWallpaper();
+}
+
 function drawWallpaper() {
   const box = $('#wallpaper');
   if (!box) return;
@@ -185,8 +193,28 @@ function drawWallpaper() {
     return el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, label), el('div', { class: 'help' }, help)), el('label', {}, input));
   };
   const stack = (label, help, ...rest) => el('div', { class: 'field stack' }, el('div', {}, el('div', { class: 'name' }, label), el('div', { class: 'help' }, help)), rest);
+  // Which screens show it. No pick at all means every screen, also one plugged in later.
+  const here = wallpaperScreens || [], picked = wp.screens || [];
+  const shows = (id) => !picked.length || picked.includes(id);
+  const pickScreen = (id, on) => {
+    const want = here.map((p) => p.id).filter((x) => (x === id ? on : shows(x)));
+    if (!want.length) { toast('The wallpaper needs at least one screen. Pick None above to take it off them all.', true); drawWallpaper(); return; }
+    // A picked screen that is off or unplugged right now keeps its pick.
+    const away = picked.filter((x) => !here.some((p) => p.id === x));
+    use({ screens: want.length === here.length ? [] : [...away, ...want] });
+  };
+  const screenRows = here.length < 2 ? [] : here.map((p) => {
+    const label = `Show on ${p.name}`;
+    const input = el('input', { type: 'checkbox', 'data-ace': 'switch', role: 'switch', 'aria-label': label, 'data-k': 'wallpaper-screen/' + p.id });
+    input.checked = shows(p.id);
+    input.onchange = () => pickScreen(p.id, input.checked);
+    return el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, label), el('div', { class: 'help' }, `${p.rect[2] - p.rect[0]} x ${p.rect[3] - p.rect[1]}${p.main ? ', the main screen' : ''}`)), el('label', {}, input));
+  });
+  const noneHere = picked.length && here.length && !here.some((p) => picked.includes(p.id))
+    ? el('p', { class: 'muted', role: 'status' }, 'None of the screens you picked is connected now. The wallpaper comes back when one is.') : null;
   redrawKeeping(box, () => box.replaceChildren(
-    pickTiles('wallpaper', 'Live wallpaper', 'A moving scene or a video behind your desktop icons, on the main screen. None puts the normal Windows wallpaper back, and so does quitting Ace Rig.', opts, wp.kind === 'scene' ? 'scene:' + wp.scene : wp.kind, (v) => use(v.startsWith('scene:') ? { kind: 'scene', scene: v.slice(6) } : { kind: v })),
+    pickTiles('wallpaper', 'Live wallpaper', 'A moving scene or a video behind your desktop icons, filling every screen or the ones you pick below. None puts the normal Windows wallpaper back, and so does quitting Ace Rig.', opts, wp.kind === 'scene' ? 'scene:' + wp.scene : wp.kind, (v) => use(v.startsWith('scene:') ? { kind: 'scene', scene: v.slice(6) } : { kind: v })),
+    ...screenRows, noneHere,
     stack('Video file', 'The full path of an .mp4, .webm, .mkv, .mov or .m4v file. It plays muted, on a loop, filling the screen.', el('div', { class: 'row-input' }, path, cassette(key('Use this video', useVideo, 'btn-ghost')))),
     stack('Playlist', 'One per line, shown in turn: a scene name (' + Backdrop.names().map(([v]) => v).join(', ') + ') or the full path of a video.', list, el('div', { class: 'row-input' }, mins, cassette(key('Use this playlist', usePlaylist, 'btn-ghost')))),
     rule('pause_fullscreen', 'Pause for full-screen apps', 'Holds the wallpaper still while a game or other full-screen app is in front, so it costs nothing while you play.'),
