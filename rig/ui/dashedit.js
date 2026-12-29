@@ -312,7 +312,9 @@ function lookRows() {
       el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, 'Style'), el('div', { class: 'help' }, 'Dithered has cut corners and dithered shading, like Ace Kit. Plain is the look the dashboard had before.')), style),
       colour('accent', 'Colour', 'What is lit and drawn in colour: chosen keys, charts and the dithering.'),
       colour('ground', 'Panels', 'The ground of each tile.'),
-      colour('line', 'Edges', 'The line around each tile.'))];
+      colour('line', 'Edges', 'The line around each tile.'),
+      colour('label', 'Headings', 'The name at the top of each tile, and the tick on its edge. Orange on the dithered look until you choose.'),
+      colour('data', 'Live numbers', 'The numbers that change: a chart\u2019s reading and a slider\u2019s. Cyan on the dithered look until you choose.'))];
 }
 
 // The layout was changed on the dashboard itself.

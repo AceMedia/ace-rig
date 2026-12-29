@@ -175,6 +175,10 @@ pub struct Look {
     pub ground: String,
     /// The line around a tile.
     pub line: String,
+    /// The headings of tiles.
+    pub label: String,
+    /// The numbers that are live.
+    pub data: String,
 }
 
 /// "dither" has cut corners and dithered shading; "plain" is the look from before there were two.
@@ -182,7 +186,7 @@ pub const STYLES: [&str; 2] = ["dither", "plain"];
 
 impl Default for Look {
     fn default() -> Look {
-        Look { style: STYLES[0].into(), accent: String::new(), ground: String::new(), line: String::new() }
+        Look { style: STYLES[0].into(), accent: String::new(), ground: String::new(), line: String::new(), label: String::new(), data: String::new() }
     }
 }
 
@@ -192,7 +196,7 @@ impl Look {
         if !STYLES.contains(&self.style.as_str()) {
             self.style = STYLES[0].into();
         }
-        for c in [&mut self.accent, &mut self.ground, &mut self.line] {
+        for c in [&mut self.accent, &mut self.ground, &mut self.line, &mut self.label, &mut self.data] {
             *c = c.to_ascii_lowercase();
             if !(c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|d| d.is_ascii_hexdigit())) {
                 c.clear();
@@ -521,8 +525,8 @@ mod tests {
     #[test]
     fn a_look_is_a_style_there_is_and_colours_that_are_colours() {
         assert_eq!(Look::default().style, "dither");
-        let l = Look { style: "neon".into(), accent: "#FF4FD8".into(), ground: "red".into(), line: "#12345g".into() }.tidy();
-        assert_eq!(l, Look { style: "dither".into(), accent: "#ff4fd8".into(), ground: String::new(), line: String::new() });
+        let l = Look { style: "neon".into(), accent: "#FF4FD8".into(), ground: "red".into(), line: "#12345g".into(), label: "#FF7A45".into(), data: "cyan".into() }.tidy();
+        assert_eq!(l, Look { style: "dither".into(), accent: "#ff4fd8".into(), label: "#ff7a45".into(), ..Look::default() });
         assert_eq!(Look { style: "plain".into(), ..Look::default() }.tidy().style, "plain");
         // A colour is never a way to hand a page anything else.
         assert_eq!(Look { accent: "#fff;x".into(), ..Look::default() }.tidy().accent, "");
