@@ -4,7 +4,8 @@
 //!
 //! - Claude: Claude Code's `claude`, asked to print and to have no tools at all.
 //! - ChatGPT: OpenAI's `codex exec`, in its read-only sandbox and without the user's config,
-//!   so that no connector of theirs is started.
+//!   so that no connector of theirs is started. Codex has no way to run without its tools, so
+//!   it can still read files on the PC when asked to, and the tile says so.
 //! - A local model: Ollama or LM Studio at 127.0.0.1 and at no other address.
 //!
 //! A tool is started with one fixed command line, in an empty folder of Ace Rig's own, and is
@@ -433,7 +434,7 @@ fn state() -> State {
             },
             sends: match (w.0, served) {
                 ("claude", _) => "Sent by your own Claude Code, on your own account. Ace Rig keeps no key and sends nothing itself.".into(),
-                ("gpt", _) => "Sent by your own Codex, on your own account. Ace Rig keeps no key and sends nothing itself.".into(),
+                ("gpt", _) => "Sent by your own Codex, on your own account. Ace Rig keeps no key and sends nothing itself. Codex cannot change anything from here, but it can read files on this PC if you ask it to, and what it reads goes to OpenAI.".into(),
                 (_, Some((name, _))) => format!("Stays on this PC: it goes to {name} at 127.0.0.1 and nowhere else."),
                 _ => "Stays on this PC.".into(),
             },
