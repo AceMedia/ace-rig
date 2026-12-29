@@ -30,7 +30,7 @@ pub enum Spot {
     BottomRight,
 }
 
-const MOST_PADDING: u32 = 60;
+pub const MOST_PADDING: u32 = 60;
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(default)]
@@ -287,6 +287,13 @@ pub fn stop() {
 
 pub fn saved(app: &AppHandle) -> Choice {
     app.state::<AppState>().settings.lock().unwrap().notifications
+}
+
+/// After the saved choice was changed from elsewhere, as when a whole setup is taken.
+pub fn refresh(app: &AppHandle) {
+    let now = saved(app);
+    apply(now);
+    let _ = app.emit("notifications", now);
 }
 
 pub fn change(app: &AppHandle, c: &Change) -> Result<Choice, String> {

@@ -216,6 +216,15 @@ fn announce(app: &AppHandle) {
     let _ = app.emit("dock", state(app));
 }
 
+/// After the saved dock was changed from elsewhere, as when a whole setup is taken: what runs
+/// follows it. Not on the thread that runs the windows.
+pub fn refresh(app: &AppHandle) {
+    #[cfg(windows)]
+    weather::station().want(saved(app).towns());
+    running::apply(app);
+    announce(app);
+}
+
 /// Only Ace Rig's main window changes the dock: pins are commands that will be run.
 fn from_main(window: &tauri::WebviewWindow) -> Result<(), String> {
     if window.label() == "main" {
