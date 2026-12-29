@@ -7,7 +7,7 @@
 const DASH_METRICS = [['cpu', 'Processor'], ['mem', 'Memory'], ['gpu', 'Graphics'], ['disk', 'Disk'], ['net', 'Network']];
 const DASH_KINDS = {
   clock: { name: 'Clock', w: 3, h: 3, min: [2, 1], options: [['date', 'Date', 'bool', true], ['seconds', 'Seconds', 'bool', false], ['hours', 'Hours', [['', 'As Windows has it'], ['24', '24 hours'], ['12', '12 hours']], '']] },
-  chart: { name: 'Chart', w: 2, h: 3, min: [2, 1], options: [['metric', 'Shows', DASH_METRICS, 'cpu'], ['wsl', 'WSL', [['over', 'Over the PC'], ['only', 'By itself'], ['off', 'Left out']], 'over']] },
+  chart: { name: 'Chart', w: 2, h: 3, min: [2, 1], options: [['metric', 'Shows', DASH_METRICS, 'cpu'], ['wsl', 'WSL', [['over', 'Over the PC'], ['only', 'By itself'], ['off', 'Left out']], 'over'], ['words', 'Words', [['all', 'Reading and details'], ['big', 'Reading only'], ['none', 'None']], 'all'], ['percent', 'Reading as a percentage', 'bool', false], ['grid', 'Lines across', 'bool', true], ['scale', 'Numbers on the scale', 'bool', false]] },
   power: { name: 'Power mode', w: 3, h: 2, min: [3, 1], options: [] },
   mode: { name: 'Gaming mode', w: 3, h: 2, min: [3, 1], options: [] },
   brightness: { name: 'Brightness', w: 3, h: 1, min: [2, 1], options: [] },

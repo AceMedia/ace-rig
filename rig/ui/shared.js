@@ -152,7 +152,9 @@ function plot(canvas, lines, max, words) {
   c.setTransform(dpr, 0, 0, dpr, 0, 0);
   c.clearRect(0, 0, w, h);
   c.strokeStyle = cssVar('--hairline'); c.lineWidth = 1;
-  for (let i = 1; i < 4; i++) { const y = Math.round((h * i) / 4) + 0.5; c.beginPath(); c.moveTo(0, y); c.lineTo(w, y); c.stroke(); }
+  // The lines across are at the heights the numbers of the scale stand for.
+  const high = (f) => h - 2 - f * (h - 6);
+  if (canvas.dataset.grid !== 'off') for (let i = 1; i < 4; i++) { const y = Math.round(canvas.scale ? high(i / 4) : (h * i) / 4) + 0.5; c.beginPath(); c.moveTo(0, y); c.lineTo(w, y); c.stroke(); }
   const n = lines[0].values.length;
   if (!n) return;
   // In the tray panel a short history takes the whole width: the span grows as it fills up.
@@ -175,6 +177,12 @@ function plot(canvas, lines, max, words) {
     };
     line.values.forEach((v, i) => (v == null ? done() : run.push([x(i), y(v)])));
     done();
+  }
+  // The numbers of the scale, at the right, each over its line. `canvas.scale(f)` is the words
+  // for the height `f`, from 0 to 1.
+  if (canvas.scale) {
+    c.font = '600 11px ' + getComputedStyle(canvas).fontFamily; c.textAlign = 'right'; c.textBaseline = 'bottom'; c.fillStyle = cssVar('--muted');
+    for (let i = 1; i <= 4; i++) { const y = Math.round(high(i / 4)); if (y > 13) c.fillText(canvas.scale(i / 4, max), w - 5, y - 2); }
   }
   const tip = canvas.nextElementSibling;
   if (canvas.at == null || !tip || !words) return;

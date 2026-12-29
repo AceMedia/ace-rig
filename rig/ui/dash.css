@@ -36,19 +36,15 @@ body.dash .pixel.label { font-size: 11px; flex: none; }
 .kind-chart .big { font-size: 28px; font-weight: 750; line-height: 1.1; margin-top: 7px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .kind-chart .big small { font-size: 14px; font-weight: 500; color: var(--muted); }
 .kind-chart .metric-head .part { font-size: 14px; }
-.kind-chart .plot { margin-top: 8px; }
-/* How full, as a bar: only where the tile is too low for its chart. */
-.kind-chart .meter { display: none; height: 10px; margin-top: auto; }
-.kind-chart .meter i { display: block; height: 100%; background: var(--accent); }
-.kind-chart .meter.high i { background: var(--hot); }
-@container (max-height: 170px) { .kind-chart .meter:not([hidden]) { display: block; } }
-@container (max-height: 60px) { .kind-chart .meter:not([hidden]) { display: none; } }
+/* The chart is the whole tile, edge to edge, and the words lie over it. */
+.dash-tile.kind-chart { padding: 0; position: relative; }
+.kind-chart .chart-words { position: relative; z-index: 1; display: flex; flex-direction: column; min-height: 0; padding: 12px 14px; pointer-events: none; text-shadow: 0 0 3px var(--bg-2, var(--bg)), 0 0 6px var(--bg-2, var(--bg)), 0 1px 2px var(--bg-2, var(--bg)); }
+.kind-chart[data-words="big"] :is(.sub, .part), .kind-chart[data-words="none"] .chart-words { display: none; }
 .kind-chart .sub { color: var(--muted); font-size: 14px; margin-top: 3px; min-height: 19px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.kind-chart .plot { flex: 1 1 0; min-height: 0; }
+.kind-chart .plot { position: absolute; inset: 0; margin: 0; }
 .kind-chart.metric .plot canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .kind-chart.none .plot { visibility: hidden; }
 /* A low tile keeps its number and gives up the rest, bit by bit. */
-@container (max-height: 170px) { .kind-chart .plot { display: none; } }
 @container (max-height: 96px) { .kind-chart .sub { display: none; } .kind-chart .big { margin-top: 3px; } }
 
 .dash-tile > .label { color: var(--muted); }
@@ -60,6 +56,10 @@ body.dash .pixel.label { font-size: 11px; flex: none; }
 .dash-tile .cassette-aperture { display: flex; }
 body.dash .dash-tile .ace-cassette > .cassette-aperture > .btn { --key: clamp(52px, 44cqh, 64px); --u: 1px; --d: 3px; --arc-face-h: var(--key); --arc-shift: 2px; flex: 1 1 0; min-width: 0; box-sizing: border-box; height: var(--key); min-height: var(--key); min-block-size: var(--key); margin: 0; justify-content: center; }
 @container (max-height: 96px) { .dash-tile.kind-power > .label, .dash-tile.kind-mode > .label, .dash-tile .why { display: none; } }
+/* A key that cannot be pressed now stays solid, with its words dimmed: see-through, the well's
+   outline showed through it. */
+body.dash .dash-tile .ace-cassette > .cassette-aperture > .btn:is(:disabled, [aria-disabled=true]) { opacity: 1; }
+body.dash .dash-tile .ace-cassette > .cassette-aperture > .btn:is(:disabled, [aria-disabled=true]) > .btn-text { opacity: .4; }
 /* The usual slider, for a finger: a taller bar to aim at and a knob wide enough to carry the
    number. The number is laid over the knob and follows it; `--v` is how far along it is, 0 to 1.
    `touch-action: none` keeps a drag on it from being taken for a swipe. */
