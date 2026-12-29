@@ -480,7 +480,7 @@ pub fn start(app: &tauri::AppHandle) {
     });
 }
 
-pub use os::{accent, build, buttons_left, dress, dress_trouble, programs, ran_as_guard};
+pub use os::{accent, build, buttons_left, dress, dress_trouble, programs, ran_as_guard, voice_apply, voice_programs};
 
 /// Undoes everything the tools did. Safe to call more than once.
 pub fn stop() {
@@ -574,6 +574,10 @@ mod os {
     }
     pub fn ran_as_guard() -> bool {
         false
+    }
+    pub fn voice_apply(_d: crate::dictate::Dictate) {}
+    pub fn voice_programs() -> Vec<String> {
+        Vec::new()
     }
 }
 

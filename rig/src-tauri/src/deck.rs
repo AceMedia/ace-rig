@@ -178,6 +178,11 @@ mod os {
     }
 }
 
+/// Presses a shortcut for whatever window has the keyboard.
+pub fn press(text: &str) -> Result<(), String> {
+    os::press(&shortcut(text)?)
+}
+
 fn saved(app: &AppHandle) -> Vec<Key> {
     app.state::<AppState>().settings.lock().unwrap().deck.clone()
 }

@@ -29,8 +29,36 @@ const LARGEST: usize = 256 * 1024;
 const NOT_ONE: &str = "This is not a setup from Ace Rig.";
 
 /// The parts: id, name, and whether it is a look. A theme is the looks; a setup is all of them.
-pub const PARTS: [(&str, &str, bool); 5] =
-    [("app", "Ace Rig's own look", true), ("dock", "Dock layout", true), ("wallpaper", "Wallpaper", true), ("dashboard", "Dashboard pages", true), ("behaviour", "How Ace Rig behaves", false)];
+pub const PARTS: [(&str, &str, bool); 8] = [
+    ("app", "Ace Rig's own look", true),
+    ("windows", "Window look", true),
+    ("colours", "Kept colours", true),
+    ("dock", "Dock layout", true),
+    ("taskbar", "Taskbar size and shape", true),
+    ("wallpaper", "Wallpaper", true),
+    ("dashboard", "Dashboard pages", true),
+    ("behaviour", "How Ace Rig behaves", false),
+];
+
+/// The parts that are kept outside the settings file, by the Style pages and the colour picker.
+/// Each is taken and put back by its own module.
+const OUTSIDE: [&str; 2] = ["windows", "colours"];
+
+/// What those parts are now.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Outside {
+    /// The look of windows, as `style::shared` writes it.
+    windows: Option<Value>,
+    /// The colours saved for the picker.
+    colours: Option<Vec<Value>>,
+}
+
+impl Outside {
+    fn now() -> Outside {
+        Outside { windows: crate::style::shared(), colours: colours::shared().ok() }
+    }
+}
 
 /// What says where somebody lives or which computers they have, in a tile or a piece.
 const PERSONAL: [&str; 6] = ["town", "country", "region", "lat", "lon", "host"];
@@ -128,12 +156,16 @@ fn behaviour_out(s: &Settings) -> Value {
 }
 
 /// The setup as text, and what of the chosen parts could not go into it.
-pub fn write(s: &Settings, name: &str, parts: &[String]) -> Result<(String, Vec<String>), String> {
+pub fn write(s: &Settings, o: &Outside, name: &str, parts: &[String]) -> Result<(String, Vec<String>), String> {
     let mut left_out = Vec::new();
     let mut out = Map::new();
     for (id, _, _) in PARTS.iter().filter(|p| parts.iter().any(|c| c.as_str() == p.0)) {
         let part = match *id {
             "app" => Some(app_out(s)),
+            "windows" => o.windows.clone(),
+            // None kept is not a part: there is nothing in it to take.
+            "colours" => o.colours.as_ref().filter(|c| !c.is_empty()).map(|c| json!({ "saved": c })),
+            "taskbar" => Some(s.taskbar.shared()),
             "dock" => Some(dock_out(&s.dock, &mut left_out)),
             "wallpaper" => wallpaper_out(&s.wallpaper, &mut left_out),
             "dashboard" => Some(dashboard_out(&s.dashboard, &mut left_out)),
@@ -282,6 +314,7 @@ impl Setup {
         match id {
             "app" => app_in(v, s),
             "dock" => s.dock.take(&v["strips"]).is_ok(),
+            "taskbar" => s.taskbar.take(v),
             "wallpaper" => wallpaper_in(v, &mut s.wallpaper),
             "dashboard" => dashboard_in(v, &mut s.dashboard),
             "behaviour" => behaviour_in(v, s),
@@ -294,11 +327,32 @@ impl Setup {
         PARTS.iter().map(|p| p.0).filter(|id| chosen.iter().any(|c| c.as_str() == *id)).filter(|id| self.part_onto(id, s)).map(String::from).collect()
     }
 
+    /// One of the parts kept outside the settings, if it was chosen and is there to use: the
+    /// look of windows as a look, or the kept colours as a list with a colour in it.
+    fn outside(&self, id: &str, chosen: &[String]) -> Option<&Value> {
+        let v = self.parts.get(id).filter(|_| chosen.iter().any(|c| c == id))?;
+        match id {
+            "windows" => Some(v).filter(|v| crate::style::is_one(v)),
+            "colours" => Some(&v["saved"]).filter(|l| colours::adds(&[], l) > 0),
+            _ => None,
+        }
+    }
+
     /// What it holds, for the person to look at before anything changes.
-    pub fn told(&self, s: &Settings) -> Told {
+    pub fn told(&self, s: &Settings, o: &Outside) -> Told {
         let mut parts = Vec::new();
         let mut unreadable = Vec::new();
+        let every: Vec<String> = PARTS.iter().map(|p| p.0.to_string()).collect();
         for (id, name, _) in PARTS.iter().filter(|p| self.parts.contains_key(p.0)) {
+            if OUTSIDE.contains(id) {
+                match self.outside(id, &every) {
+                    // What cannot be compared is shown as different.
+                    Some(v) if *id == "windows" => parts.push(Found { id: *id, name: *name, changes: o.windows.as_ref().is_none_or(|now| !crate::style::same(now, v)) }),
+                    Some(v) => parts.push(Found { id: *id, name: *name, changes: o.colours.as_ref().is_none_or(|now| colours::adds(now, v) > 0) }),
+                    None => unreadable.push(name.to_string()),
+                }
+                continue;
+            }
             let mut next = s.clone();
             if self.part_onto(id, &mut next) {
                 parts.push(Found { id: *id, name: *name, changes: differs(id, s, &next) });
@@ -340,6 +394,11 @@ fn copy(id: &str, from: &Settings, to: &mut Settings) {
             (to.tray_icon, to.tray_tint, to.glitch, to.click_sounds) = (from.tray_icon.clone(), from.tray_tint.clone(), from.glitch, from.click_sounds);
         }
         "dock" => (to.dock.strips, to.dock.layout) = (from.dock.strips.clone(), from.dock.layout.clone()),
+        "taskbar" => {
+            let (t, f) = (&mut to.taskbar, &from.taskbar);
+            (t.size_side, t.size_flat, t.align, t.look) = (f.size_side, f.size_flat, f.align, f.look.clone());
+            (t.reveal_ms, t.linger_ms, t.slide_ms) = (f.reveal_ms, f.linger_ms, f.slide_ms);
+        }
         "wallpaper" => {
             let w = &from.wallpaper;
             (to.wallpaper.kind, to.wallpaper.scene, to.wallpaper.video, to.wallpaper.playlist, to.wallpaper.rotate_mins) = (w.kind.clone(), w.scene.clone(), w.video.clone(), w.playlist.clone(), w.rotate_mins);
@@ -368,10 +427,13 @@ struct Before {
     name: String,
     parts: Vec<String>,
     settings: Settings,
+    /// Not in a note from the first version, which knew no such parts.
+    #[serde(default)]
+    outside: Outside,
 }
 
-fn keep(file: &Path, name: &str, parts: &[String], settings: &Settings) -> Result<(), String> {
-    let text = serde_json::to_string(&Before { name: name.into(), parts: parts.to_vec(), settings: settings.clone() }).map_err(|e| e.to_string())?;
+fn keep(file: &Path, name: &str, parts: &[String], settings: &Settings, outside: &Outside) -> Result<(), String> {
+    let text = serde_json::to_string(&Before { name: name.into(), parts: parts.to_vec(), settings: settings.clone(), outside: outside.clone() }).map_err(|e| e.to_string())?;
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
@@ -402,10 +464,30 @@ pub struct State {
     parts: Vec<(&'static str, &'static str, bool)>,
     /// The name of the setup whose taking can be undone, if there is one. It may be empty.
     before: Option<String>,
+    /// Parts that were asked for just now and could not be changed, each with why.
+    trouble: Vec<String>,
 }
 
 fn state() -> State {
-    State { parts: PARTS.to_vec(), before: kept(&file()).map(|b| b.name) }
+    State { parts: PARTS.to_vec(), before: kept(&file()).map(|b| b.name), trouble: Vec::new() }
+}
+
+/// In the order the parts are listed.
+fn in_order(ids: &[String]) -> Vec<String> {
+    PARTS.iter().map(|p| p.0).filter(|id| ids.iter().any(|c| c == id)).map(String::from).collect()
+}
+
+/// Changes one of the parts kept outside the settings to `to`, and says why if it cannot.
+fn set_outside(id: &str, to: Option<&Value>, put_back: bool) -> Option<String> {
+    let name = PARTS.iter().find(|p| p.0 == id).map_or(id, |p| p.1);
+    let done = match (id, to) {
+        ("windows", Some(v)) => crate::style::take(v),
+        ("colours", Some(Value::Array(list))) if put_back => colours::put_back(list),
+        ("colours", Some(v)) => colours::take(v),
+        // It could not be read when the setup was taken, so it was not changed either.
+        _ => Ok(()),
+    };
+    done.err().map(|e| format!("{name}: {e}"))
 }
 
 /// Makes what runs follow settings that were changed as a whole.
@@ -424,6 +506,9 @@ fn settle(app: &AppHandle, before: &Settings, now: &Settings) {
     }
     if before.notifications != now.notifications {
         notify::refresh(app);
+    }
+    if before.taskbar != now.taskbar {
+        crate::bar::refresh(app);
     }
     if before.wallpaper != now.wallpaper {
         crate::wallpaper_later(app);
@@ -465,7 +550,7 @@ pub struct Saved {
 pub fn setup_save(app: AppHandle, window: WebviewWindow, name: String, parts: Vec<String>) -> Result<Saved, String> {
     crate::only_main(&window)?;
     let s = app.state::<AppState>().settings.lock().unwrap().clone();
-    write(&s, &name, &parts).map(|(text, left_out)| Saved { text, left_out })
+    write(&s, &Outside::now(), &name, &parts).map(|(text, left_out)| Saved { text, left_out })
 }
 
 /// What a file holds and what taking it would change. Changes nothing.
@@ -473,7 +558,7 @@ pub fn setup_save(app: AppHandle, window: WebviewWindow, name: String, parts: Ve
 pub fn setup_look(app: AppHandle, window: WebviewWindow, text: String) -> Result<Told, String> {
     crate::only_main(&window)?;
     let s = app.state::<AppState>().settings.lock().unwrap().clone();
-    Ok(read(&text)?.told(&s))
+    Ok(read(&text)?.told(&s, &Outside::now()))
 }
 
 /// Takes the chosen parts of a file. What was there is kept first, for `setup_undo`.
@@ -481,15 +566,21 @@ pub fn setup_look(app: AppHandle, window: WebviewWindow, text: String) -> Result
 pub fn setup_take(app: AppHandle, window: WebviewWindow, text: String, parts: Vec<String>) -> Result<State, String> {
     crate::only_main(&window)?;
     let setup = read(&text)?;
+    let was = app.state::<AppState>().settings.lock().unwrap().clone();
+    // Tried on a copy first, to know which parts there are to take.
+    let mut done = setup.onto(&mut was.clone(), &parts);
+    done.extend(OUTSIDE.iter().filter(|id| setup.outside(id, &parts).is_some()).map(|id| id.to_string()));
+    if done.is_empty() {
+        return Err("Nothing of this setup was chosen, or nothing of it could be used.".into());
+    }
+    keep(&file(), &setup.name, &in_order(&done), &was, &Outside::now())?;
+    // These two can be refused, as before the window tools have started. The rest is still taken.
+    let trouble: Vec<String> = OUTSIDE.iter().filter_map(|id| set_outside(id, setup.outside(id, &parts), false)).collect();
     change(&app, |s| {
-        let was = s.clone();
-        let done = setup.onto(s, &parts);
-        if done.is_empty() {
-            return Err("Nothing of this setup was chosen, or nothing of it could be used.".into());
-        }
-        keep(&file(), &setup.name, &done, &was)
+        setup.onto(s, &parts);
+        Ok(())
     })?;
-    Ok(state())
+    Ok(State { trouble, ..state() })
 }
 
 /// Puts back what the last setup changed.
@@ -497,12 +588,20 @@ pub fn setup_take(app: AppHandle, window: WebviewWindow, text: String, parts: Ve
 pub fn setup_undo(app: AppHandle, window: WebviewWindow) -> Result<State, String> {
     crate::only_main(&window)?;
     let b = kept(&file()).ok_or("There is nothing to put back.")?;
+    let was = |id: &str| b.parts.iter().any(|p| p == id);
+    let colours = b.outside.colours.clone().map(Value::Array);
+    let mut trouble = Vec::new();
+    trouble.extend(set_outside("windows", b.outside.windows.as_ref().filter(|_| was("windows")), true));
+    trouble.extend(set_outside("colours", colours.as_ref().filter(|_| was("colours")), true));
     change(&app, |s| {
         back(&b, s);
         Ok(())
     })?;
-    let _ = std::fs::remove_file(file());
-    Ok(state())
+    // The note stays while something is still to be put back, so it can be tried again.
+    if trouble.is_empty() {
+        let _ = std::fs::remove_file(file());
+    }
+    Ok(State { trouble, ..state() })
 }
 
 #[cfg(test)]
@@ -516,6 +615,15 @@ mod tests {
 
     fn looks() -> Vec<String> {
         PARTS.iter().filter(|p| p.2).map(|p| p.0.to_string()).collect()
+    }
+
+    /// Those of the parts that are in the settings file.
+    fn inside(parts: Vec<String>) -> Vec<String> {
+        parts.into_iter().filter(|p| !OUTSIDE.contains(&p.as_str())).collect()
+    }
+
+    fn a_look() -> Value {
+        json!({ "format": "ace-rig-look", "version": 1, "name": "", "parts": { "corners": { "style": "round" } } })
     }
 
     /// Settings with something personal in every place a setup looks at.
@@ -547,12 +655,14 @@ mod tests {
         s.modes[0].keep_awake = false;
         s.notifications.on = false;
         s.notifications.padding = 30;
+        s.taskbar = crate::bar::Bar { hide: true, hook: true, allowed: true, trip: Some("why".into()), size_flat: 48, reveal_ms: 300, ..Default::default() };
+        s.taskbar.look.shape = crate::hook::Shape::Dock;
         s
     }
 
     #[test]
     fn nothing_personal_is_written() {
-        let (text, left_out) = write(&mine(), "Mine", &all()).unwrap();
+        let (text, left_out) = write(&mine(), &Outside::default(), "Mine", &all()).unwrap();
         for private in ["secret", "token", "Users", "Sheffield", "my-server", "screen-7", "clip.mp4", "\\\\"] {
             assert!(!text.contains(private), "{private} is in the file");
         }
@@ -563,7 +673,7 @@ mod tests {
         assert_eq!((&v["parts"]["behaviour"]["modes"][0]["wsl"], &v["parts"]["behaviour"]["modes"][0]["profile"]), (&json!(""), &json!("")));
         assert_eq!(v["parts"]["wallpaper"], json!({ "kind": "playlist", "playlist": ["rain", "stars"], "rotate_mins": 30 }));
         assert!(v["parts"]["behaviour"]["notifications"].get("on").is_none());
-        assert_eq!(v["parts"].as_object().unwrap().len(), PARTS.len());
+        assert_eq!(v["parts"].as_object().unwrap().len(), PARTS.len() - OUTSIDE.len());
         // And the person is told what stayed.
         assert_eq!(left_out.len(), 4, "{left_out:?}");
         // What is a plain choice does go.
@@ -572,29 +682,29 @@ mod tests {
 
     #[test]
     fn a_theme_holds_no_behaviour() {
-        let (text, _) = write(&mine(), "", &looks()).unwrap();
+        let (text, _) = write(&mine(), &Outside::default(), "", &looks()).unwrap();
         let setup = read(&text).unwrap();
         assert!(!setup.parts.contains_key("behaviour"));
         let mut s = Settings::default();
-        assert_eq!(setup.onto(&mut s, &all()), looks());
+        assert_eq!(setup.onto(&mut s, &all()), inside(looks()));
         assert_eq!((s.sample_ms, s.hover_open), (1000, true));
-        assert!(write(&mine(), "", &[]).is_err());
+        assert!(write(&mine(), &Outside::default(), "", &[]).is_err());
     }
 
     #[test]
     fn a_video_wallpaper_or_none_is_left_out() {
         let mut s = mine();
         s.wallpaper.kind = "video".into();
-        let (text, left_out) = write(&s, "", &looks()).unwrap();
+        let (text, left_out) = write(&s, &Outside::default(), "", &looks()).unwrap();
         assert!(!read(&text).unwrap().parts.contains_key("wallpaper"));
         assert!(left_out.iter().any(|l| l.contains("video file")));
         s.wallpaper.kind = "none".into();
-        assert!(!read(&write(&s, "", &looks()).unwrap().0).unwrap().parts.contains_key("wallpaper"));
+        assert!(!read(&write(&s, &Outside::default(), "", &looks()).unwrap().0).unwrap().parts.contains_key("wallpaper"));
     }
 
     #[test]
     fn taking_one_changes_choices_and_no_consent() {
-        let (text, _) = write(&mine(), "Mine", &all()).unwrap();
+        let (text, _) = write(&mine(), &Outside::default(), "Mine", &all()).unwrap();
         let mut s = Settings::default();
         s.dock.pins = vec![Pin { id: "notepad".into(), name: "Notepad".into(), ..Pin::default() }];
         s.wallpaper.video = r"D:\here.mp4".into();
@@ -603,7 +713,7 @@ mod tests {
         s.modes[0].wsl = "profile".into();
         s.modes[0].profile = "Balanced".into();
         let was = s.clone();
-        assert_eq!(read(&text).unwrap().onto(&mut s, &all()), all());
+        assert_eq!(read(&text).unwrap().onto(&mut s, &all()), inside(all()));
         // The looks and choices came over.
         assert_eq!((s.theme.as_str(), s.accent.as_str(), s.corners.as_str(), s.backdrop.as_str(), s.tray_icon.as_str(), s.tray_tint.as_str(), s.glitch), ("dark", "#ff4fd8", "squircle", "rain", "host", "#3a86ff", false));
         assert_eq!((s.sample_ms, s.hover_open, s.notifications.padding), (2000, false, 30));
@@ -635,7 +745,7 @@ mod tests {
         assert_eq!(setup.name.chars().count(), 60);
         let mut s = Settings::default();
         let was = s.clone();
-        let told = setup.told(&s);
+        let told = setup.told(&s, &Outside::default());
         assert_eq!(told.unknown, ["deck", "remote"]);
         assert_eq!(told.unreadable, ["Wallpaper"]);
         assert_eq!(setup.onto(&mut s, &all()), ["app", "dock", "dashboard", "behaviour"]);
@@ -672,7 +782,7 @@ mod tests {
 
     #[test]
     fn only_the_chosen_parts_are_taken() {
-        let (text, _) = write(&mine(), "", &all()).unwrap();
+        let (text, _) = write(&mine(), &Outside::default(), "", &all()).unwrap();
         let mut s = Settings::default();
         let was = s.clone();
         assert_eq!(read(&text).unwrap().onto(&mut s, &["app".into(), "nonsense".into()]), ["app"]);
@@ -682,15 +792,15 @@ mod tests {
 
     #[test]
     fn looking_says_what_would_change() {
-        let (text, _) = write(&mine(), "Mine", &all()).unwrap();
+        let (text, _) = write(&mine(), &Outside::default(), "Mine", &all()).unwrap();
         let setup = read(&text).unwrap();
-        let fresh = setup.told(&Settings::default());
+        let fresh = setup.told(&Settings::default(), &Outside::default());
         assert_eq!(fresh.name, "Mine");
-        assert_eq!(fresh.parts.iter().map(|p| (p.id, p.changes)).collect::<Vec<_>>(), [("app", true), ("dock", true), ("wallpaper", true), ("dashboard", true), ("behaviour", true)]);
+        assert_eq!(fresh.parts.iter().map(|p| (p.id, p.changes)).collect::<Vec<_>>(), [("app", true), ("dock", true), ("taskbar", true), ("wallpaper", true), ("dashboard", true), ("behaviour", true)]);
         // Taken once, taking it again changes nothing.
         let mut s = Settings::default();
         setup.onto(&mut s, &all());
-        assert!(setup.told(&s).parts.iter().all(|p| !p.changes));
+        assert!(setup.told(&s, &Outside::default()).parts.iter().all(|p| !p.changes));
     }
 
     #[test]
@@ -698,12 +808,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("acerig-setup-{}", std::process::id()));
         let file = dir.join("deep").join("setup-before.json");
         let was = mine();
-        let (text, _) = write(&Settings { theme: "light".into(), ..Settings::default() }, "Plain", &all()).unwrap();
+        let (text, _) = write(&Settings { theme: "light".into(), ..Settings::default() }, &Outside::default(), "Plain", &all()).unwrap();
         let mut s = was.clone();
         let done = read(&text).unwrap().onto(&mut s, &["app".into(), "dock".into(), "wallpaper".into()]);
         // The default has no wallpaper, so there was none to take.
         assert_eq!(done, ["app", "dock"]);
-        keep(&file, "Plain", &done, &was).unwrap();
+        keep(&file, "Plain", &done, &was, &Outside::default()).unwrap();
         assert!(s.dock.strips[0].skin.picture.is_empty());
         // Something else is changed by hand afterwards, and stays.
         s.sample_ms = 5000;
@@ -715,6 +825,87 @@ mod tests {
         assert_eq!(s.dock.strips[0].skin.picture, r"C:\Users\me\Pictures\back.png");
         assert_eq!((s.sample_ms, s.dashboard.pages[0].name.as_str()), (5000, "Later"));
         assert!(kept(&dir.join("missing.json")).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_taskbar_part_is_its_look_and_no_switch() {
+        let (text, _) = write(&mine(), &Outside::default(), "", &["taskbar".into()]).unwrap();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        let mut keys: Vec<_> = v["parts"]["taskbar"].as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        assert_eq!(keys, ["align", "linger_ms", "look", "reveal_ms", "size_flat", "size_side", "slide_ms"]);
+        let mut s = Settings::default();
+        assert_eq!(read(&text).unwrap().onto(&mut s, &all()), ["taskbar"]);
+        assert_eq!((s.taskbar.size_flat, s.taskbar.look.shape, s.taskbar.reveal_ms), (48, crate::hook::Shape::Dock, 300));
+        // It does not hide, nothing is loaded into Explorer, and nobody has said yes here.
+        assert_eq!((s.taskbar.hide, s.taskbar.hook, s.taskbar.allowed, &s.taskbar.trip), (false, false, false, &None));
+
+        // What somebody wrote by hand is brought into range, and the switches are not read.
+        let odd = json!({ "format": FORMAT, "version": 1, "parts": { "taskbar": { "hide": true, "hook": true, "allowed": true, "edge_before": "left", "size_flat": 99999, "size_side": -5, "align": "sideways", "slide_ms": "fast", "look": { "shape": "blob", "gap": 999, "magnify": 1, "opacity": null } } } }).to_string();
+        let mut s = Settings::default();
+        s.taskbar.look.opacity = Some(50);
+        let was = s.taskbar.clone();
+        assert_eq!(read(&odd).unwrap().onto(&mut s, &all()), ["taskbar"]);
+        assert_eq!((s.taskbar.size_flat, s.taskbar.size_side, s.taskbar.look.gap, s.taskbar.look.magnify, s.taskbar.look.opacity), (400, 0, 40, 100, None));
+        assert_eq!((s.taskbar.align, s.taskbar.look.shape, s.taskbar.slide_ms), (was.align, was.look.shape, was.slide_ms));
+        assert_eq!((s.taskbar.hide, s.taskbar.hook, s.taskbar.allowed, s.taskbar.edge_before), (false, false, false, None));
+        // A part that is no object is not one.
+        let none = json!({ "format": FORMAT, "version": 1, "parts": { "taskbar": 7 } }).to_string();
+        assert!(read(&none).unwrap().onto(&mut s, &all()).is_empty());
+    }
+
+    #[test]
+    fn the_window_look_and_the_colours_go_as_they_are_kept() {
+        let mine = Outside { windows: Some(a_look()), colours: Some(vec![json!("#ff4fd8"), json!({ "angle": 90, "stops": [{ "at": 0, "colour": "#000000" }, { "at": 100, "colour": "#ffffff" }] })]) };
+        let (text, _) = write(&Settings::default(), &mine, "", &all()).unwrap();
+        let setup = read(&text).unwrap();
+        assert_eq!(setup.parts["windows"], a_look());
+        assert_eq!(setup.parts["colours"]["saved"].as_array().unwrap().len(), 2);
+        // They are not in the settings, so `onto` leaves them to their own modules. There was no
+        // wallpaper to write.
+        assert_eq!(setup.onto(&mut Settings::default(), &all()), ["app", "dock", "taskbar", "dashboard", "behaviour"]);
+        assert!(setup.outside("windows", &all()).is_some() && setup.outside("colours", &all()).is_some());
+        assert!(setup.outside("windows", &["colours".into()]).is_none());
+        assert!(setup.outside("app", &all()).is_none());
+
+        // On a PC that has neither they would change something; on this one they would not.
+        let changes = |o: &Outside| setup.told(&Settings::default(), o).parts.iter().filter(|p| OUTSIDE.contains(&p.id)).map(|p| p.changes).collect::<Vec<_>>();
+        assert_eq!(changes(&Outside::default()), [true, true]);
+        assert_eq!(changes(&mine), [false, false]);
+        assert_eq!(changes(&Outside { windows: Some(json!({ "parts": {} })), colours: Some(vec![json!("#ff4fd8")]) }), [true, true]);
+
+        // No colours kept, or looks not started yet: no such part is written.
+        let (text, _) = write(&Settings::default(), &Outside { windows: None, colours: Some(vec![]) }, "", &all()).unwrap();
+        let bare = read(&text).unwrap();
+        assert!(!bare.parts.contains_key("windows") && !bare.parts.contains_key("colours"));
+    }
+
+    #[test]
+    fn a_look_or_colours_that_are_none_are_not_taken() {
+        let odd = json!({ "format": FORMAT, "version": 1, "parts": { "windows": "as it comes", "colours": { "saved": ["javascript:alert(1)", r"C:\x.png", 7] } } }).to_string();
+        let setup = read(&odd).unwrap();
+        assert!(setup.outside("windows", &all()).is_none() && setup.outside("colours", &all()).is_none());
+        let told = setup.told(&Settings::default(), &Outside::default());
+        assert_eq!((told.parts.len(), &told.unreadable), (0, &vec!["Window look".to_string(), "Kept colours".to_string()]));
+        // One real colour among the rest is enough, and only it counts.
+        let some = json!({ "format": FORMAT, "version": 1, "parts": { "colours": { "saved": ["nonsense", "#00ff00"] } } }).to_string();
+        let setup = read(&some).unwrap();
+        assert_eq!(colours::adds(&[], setup.outside("colours", &all()).unwrap()), 1);
+        assert_eq!(colours::adds(&[json!("#00ff00")], setup.outside("colours", &all()).unwrap()), 0);
+    }
+
+    #[test]
+    fn a_note_from_the_first_version_is_still_read() {
+        let dir = std::env::temp_dir().join(format!("acerig-setup-old-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("setup-before.json");
+        std::fs::write(&file, json!({ "name": "Old", "parts": ["app"], "settings": Settings::default() }).to_string()).unwrap();
+        let b = kept(&file).unwrap();
+        assert_eq!((b.name.as_str(), &b.outside), ("Old", &Outside::default()));
+        keep(&file, "New", &in_order(&["colours".into(), "app".into(), "nonsense".into()]), &Settings::default(), &Outside { windows: Some(a_look()), colours: Some(vec![json!("#ff4fd8")]) }).unwrap();
+        let b = kept(&file).unwrap();
+        assert_eq!((&b.parts, b.outside.windows, b.outside.colours.map(|c| c.len())), (&vec!["app".to_string(), "colours".to_string()], Some(a_look()), Some(1)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

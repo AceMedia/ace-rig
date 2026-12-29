@@ -114,7 +114,8 @@ const systemPages = {
         load: API.tools, set: API.toolsSet, run: API.toolsRun,
         waiting: 'Reading the window tools...', empty: 'There are no window tools for this PC.',
         missing: 'Window tools need a newer version of Ace Rig.',
-      }));
+      }),
+      ...dictateSection());
   },
 
   desktop() {
