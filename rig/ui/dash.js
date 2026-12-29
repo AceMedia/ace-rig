@@ -54,6 +54,13 @@ function pickMode(v) {
   quickDo('quick_mode', { id: v });
 }
 const reading = () => [el('p', { class: 'why' }, 'Reading Windows settings...')];
+// What the mode that is on does, in a line under its keys.
+function modeSays(m) {
+  if (!m) return 'No gaming mode is on.';
+  const does = [m.power ? `${m.power[0].toUpperCase()}${m.power.slice(1)} power` : '', m.game_mode ? 'Game Mode' : '', m.keep_awake ? 'the PC kept awake' : '', m.hold_wallpaper ? 'the wallpaper held still' : '',
+    m.brightness != null ? `brightness ${m.brightness}%` : '', m.wsl === 'pause' ? 'WSL paused' : m.wsl === 'profile' && m.profile ? `WSL on ${m.profile}` : ''].filter(Boolean);
+  return does.length ? `${m.name} is on: ${does.join(', ')}.` : `${m.name} is on.`;
+}
 
 // The usual slider, for a finger: its knob is wide enough to carry the number, which rides on
 // it, and a drag along it is the slider's and never a swipe (dash.css).
@@ -266,7 +273,7 @@ const TILES = {
     make() {
       if (!quick) return reading();
       const m = quick.modes;
-      return chooser('mode', 'Gaming mode', [['', 'Off'], ...m.modes.map((x) => [x.id, x.name])], m.active, pickMode, wait || m.busy);
+      return [...chooser('mode', 'Gaming mode', [['', 'Off'], ...m.modes.map((x) => [x.id, x.name])], m.active, pickMode, wait || m.busy), el('p', { class: 'why' }, modeSays(m.modes.find((x) => x.id === m.active)))];
     },
   },
   brightness: {
