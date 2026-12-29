@@ -112,6 +112,42 @@ function setupCard() {
   return card;
 }
 
+// Signing in with TalkFuse: the heading and the card on the Options page. The signing in itself
+// is done in the person's own browser and in the core (talkfuse.rs). No password is asked for
+// here and no token ever reaches this page: it is only told who is signed in.
+let fuseState = null, fuseDraw = null;
+function fuseHeard(next) {
+  fuseState = next;
+  if (fuseDraw) fuseDraw();
+}
+function accountCard() {
+  const card = el('div', { class: 'card' });
+  const all = el('div', {}, el('h2', { class: 'group' }, 'TalkFuse account'), card);
+  const say = (e) => toast(e?.message ?? e, true);
+  const row = (name, help, ...rest) => el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, name), el('div', { class: 'help' }, help)), ...rest);
+  const ask = (command) => async () => { try { fuseHeard(await invoke(command)); } catch (e) { say(e); } };
+  const out = async () => {
+    if (!(await confirmBox('Sign out of TalkFuse?', 'Ace Rig forgets the sign-in on this PC and tells TalkFuse to end it. Nothing else in Ace Rig changes.', 'Sign out'))) return;
+    ask('talkfuse_sign_out')();
+  };
+  const draw = () => {
+    const s = fuseState;
+    // Shown when signing in is offered, and to anybody still signed in, so they can sign out.
+    all.style.display = s && (s.offered || s.signed_in) ? 'contents' : 'none';
+    if (!s) return;
+    card.replaceChildren(...[
+      s.waiting ? row('Waiting for your browser', 'Sign in on TalkFuse\'s page, which has opened in your browser, and say yes there. Ace Rig never sees your password.', key('Cancel', ask('talkfuse_cancel'), 'btn-ghost'))
+        : s.signed_in ? row(s.name ? 'Signed in as ' + s.name : 'Signed in', 'TalkFuse tells Ace Rig your name and nothing more. Nothing is sent or fetched until you ask for it.', el('div', { class: 'actions' }, cassette(s.offered ? key('Check', ask('talkfuse_check'), 'btn-ghost') : null, key('Sign out', out, 'btn-ghost'))))
+        : row('Not signed in', 'Signing in opens TalkFuse in your own browser. Ace Rig never asks for your password, and learns only your name.', key('Sign in with TalkFuse', ask('talkfuse_sign_in'))),
+      s.note ? el('p', { class: 'muted small' }, s.note) : null,
+    ].filter(Boolean));
+  };
+  fuseDraw = draw;
+  draw();
+  if (!fuseState) invoke('talkfuse_state').then(fuseHeard).catch(() => {});
+  return all;
+}
+
 // A dialog with text fields. Resolves to { id: value } or null when cancelled.
 function formBox(title, body, fields, okLabel = 'OK') {
   return new Promise((resolve) => {
@@ -546,6 +582,7 @@ const pages = {
         sw('debug_link', 'Debug link', 'Lets a coding tool on this PC, such as Claude Code, look into Ace Rig while it runs: its state, its log, its settings and pictures of its own windows. It can show and hide Ace Rig\'s windows and change nothing else. Only programs running as you can reach it. Leave it off unless you are debugging.')),
       el('h2', { class: 'group' }, 'Themes and setups'),
       setupCard(),
+      accountCard(),
       ...(hasWsl(snap) ? [
         el('h2', { class: 'group' }, 'Linux (WSL)'),
         el('div', { class: 'card' },
@@ -899,6 +936,7 @@ async function go(name) {
   listen('snapshot', (e) => { snap = e.payload; Backdrop.setLoad(snap.host_cpu / 100); pushSnap(snap); render(); });
   listen('settings', (e) => { const was = settings?.backdrop; settings = e.payload; applyTheme(settings.theme); applyCorners(settings.corners); if (was !== settings.backdrop) Backdrop.set(settings.backdrop); });
   listen('goto', (e) => go(e.payload));
+listen('talkfuse', (e) => fuseHeard(e.payload));
   listen('taskbar', (e) => drawTaskbar(e.payload));
 listen('dock', (e) => dockPage.heard(e.payload));
   // A window tool's shortcut was pressed. Only a failure needs saying.

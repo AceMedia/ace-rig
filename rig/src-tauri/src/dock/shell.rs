@@ -506,6 +506,16 @@ pub fn visit(name: &str) -> Result<(), String> {
     let done = if elevated() { open_through_explorer(url, "").is_ok() } else { open(url, "") };
     done.then_some(()).ok_or("Windows did not open the page.".into())
 }
+
+/// Opens a page of the web in the user's own browser. Only https, and never as administrator.
+pub fn browse(url: &str) -> Result<(), String> {
+    if !url.starts_with("https://") || url.chars().any(|c| c.is_control() || c == '"' || c == ' ') {
+        return Err("That is not a page Ace Rig opens.".into());
+    }
+    let done = if elevated() { open_through_explorer(url, "").is_ok() } else { open(url, "") };
+    done.then_some(()).ok_or("Windows did not open your browser.".into())
+}
+
 /// Asks the desktop's own window in Explorer to open something. That is Microsoft's documented way
 /// to start a program without one's own rights as administrator.
 
