@@ -38,7 +38,7 @@ body.dash .pixel.label { font-size: 11px; flex: none; }
 .kind-chart .metric-head .part { font-size: 14px; }
 /* The chart is the whole tile, edge to edge, and the words lie over it. */
 .dash-tile.kind-chart { padding: 0; position: relative; }
-.kind-chart .chart-words { position: relative; z-index: 1; display: flex; flex-direction: column; min-height: 0; padding: 12px 14px; pointer-events: none; text-shadow: 0 0 3px var(--bg-2, var(--bg)), 0 0 6px var(--bg-2, var(--bg)), 0 1px 2px var(--bg-2, var(--bg)); }
+.kind-chart .chart-words { position: relative; z-index: 1; display: flex; flex-direction: column; min-height: 0; padding: 12px 14px 22px; pointer-events: none; background: linear-gradient(to bottom, color-mix(in srgb, var(--dash-ground, var(--bg-2)) 86%, transparent) 62%, transparent); text-shadow: 0 0 3px var(--bg-2, var(--bg)), 0 0 6px var(--bg-2, var(--bg)), 0 1px 2px var(--bg-2, var(--bg)); }
 .kind-chart[data-words="big"] :is(.sub, .part), .kind-chart[data-words="none"] .chart-words { display: none; }
 .kind-chart .sub { color: var(--muted); font-size: 14px; margin-top: 3px; min-height: 19px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .kind-chart .plot { position: absolute; inset: 0; margin: 0; }
@@ -58,17 +58,17 @@ body.dash .dash-tile .ace-cassette > .cassette-aperture > .btn { --key: clamp(52
 @container (max-height: 96px) { .dash-tile.kind-power > .label, .dash-tile.kind-mode > .label, .dash-tile .why { display: none; } }
 /* A key that cannot be pressed now stays solid, with its words dimmed: see-through, the well's
    outline showed through it. */
-body.dash .dash-tile .ace-cassette > .cassette-aperture > .btn:is(:disabled, [aria-disabled=true]) { opacity: 1; }
+body.dash .dash-tile .ace-cassette > .cassette-aperture > .btn:is(:disabled, [aria-disabled=true]) { opacity: 1; filter: brightness(.72); }
 body.dash .dash-tile .ace-cassette > .cassette-aperture > .btn:is(:disabled, [aria-disabled=true]) > .btn-text { opacity: .4; }
 /* The usual slider, for a finger: a taller bar to aim at and a knob wide enough to carry the
    number. The number is laid over the knob and follows it; `--v` is how far along it is, 0 to 1.
    `touch-action: none` keeps a drag on it from being taken for a swipe. */
-.dash-tile .screen-line { --knob: 3.6em; position: relative; display: block; font-size: 18px; }
+.dash-tile .screen-line { --knob: 3.6em; --well: .4375em; position: relative; display: block; font-size: 18px; }
 .dash-tile .screen-line > span:first-child { display: none; }
 .dash-tile .screen-line .ace-range-well { display: block; width: 100%; }
 body.dash .dash-tile .ace-range { display: block; width: 100%; min-block-size: clamp(44px, 40cqh, 60px); margin: 0; touch-action: none; }
 body.dash .dash-tile .ace-range::-webkit-slider-thumb { inline-size: var(--knob); block-size: 2.1em; margin-block-start: -.85em; }
-.dash-tile .screen-line > b { position: absolute; top: 50%; left: calc(var(--knob) / 2 + (100% - var(--knob)) * var(--v, 0)); transform: translate(-50%, -50%); font-size: 14px; font-variant-numeric: tabular-nums; pointer-events: none; white-space: nowrap; }
+.dash-tile .screen-line > b { position: absolute; top: 50%; left: calc(var(--well) + var(--knob) / 2 + (100% - 2 * var(--well) - var(--knob)) * var(--v, 0)); transform: translate(-50%, calc(-50% - 2px)); font-size: 14px; font-variant-numeric: tabular-nums; pointer-events: none; white-space: nowrap; }
 @container (max-height: 84px) { .dash-tile.kind-brightness > .label { display: none; } }
 /* Arranging, on the dashboard itself: the grid shows its cells, each tile lies under a cover
    that is dragged, and a bar along the bottom adds tiles and ends it. */
@@ -222,7 +222,10 @@ body.dash .kind-mixer .sound-row .ace-cassette > .cassette-aperture > .btn { --k
    or down on it still scrolls the list. */
 .dash-tile .slide-pad { position: absolute; inset: -4px 0; z-index: 1; touch-action: none; cursor: pointer; }
 .dash-tile :is(.sound-list, .media-list) .slide-pad { touch-action: pan-y; }
-.dash-tile .screen-line.dragging > b { color: var(--accent-text, var(--accent)); }
+.dash-tile .screen-line.dragging > b { color: var(--accent-text, var(--accent)); transform: translate(-50%, calc(-50% + 1px)); }
+/* The knob is a key: it stands proud over a dark lip until it is held, and then it is down. */
+body.dash .dash-tile .ace-range::-webkit-slider-thumb { filter: drop-shadow(0 3px 0 #0b0a0d); transform: translateY(-2px); }
+body.dash .dash-tile .screen-line.dragging .ace-range::-webkit-slider-thumb { filter: none; transform: translateY(1px); }
 /* A list that scrolls keeps the scroll to itself, and shows that there is more. */
 .dash-tile :is(.sound-list, .media-list, .deck-keys, .note-lines), .dash-game-settings { overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--muted) transparent; }
 .deck-keys .btn { min-height: 56px; }
