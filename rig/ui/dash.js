@@ -14,7 +14,9 @@ let weatherAt = 0;    // when it was last asked for
 let assist = null;    // Claude and ChatGPT: whether each is open, and the prompts for them
 let assistAt = 0;      // when that was last asked for
 // How it looks: the style, and colours of the user's own where they chose any (dash.css).
-let look = { style: 'dither', accent: '', ground: '', line: '', label: '', data: '' };
+let look = { style: 'dither', accent: '', ground: '', line: '', label: '', data: '', page: '', ink: '', tint: '', key: '', back: '', picture: '', glass: 0 };
+let themes = [];       // looks saved under names
+const BACKS = [['', 'Colour'], ['picture', 'Picture'], ['wallpaper', 'Wallpaper']];
 const LOOKS = [['dither', 'Dithered'], ['plain', 'Plain']];
 const COLOURS = [['', 'Theme'], ['#ff4fd8', 'Pink'], ['#f39510', 'Amber'], ['#4ade80', 'Green'], ['#38d6e8', 'Cyan'], ['#6c8cff', 'Blue'], ['#ff5d5d', 'Red'], ['#e8e8e8', 'White']];
 function applyLook() {
@@ -23,8 +25,27 @@ function applyLook() {
   // painted on the page later, and would take the look's away.
   const set = (name, v) => [document.documentElement.style, document.body.style].forEach((s) => (v ? s.setProperty(name, v) : s.removeProperty(name)));
   set('--accent', look.accent); set('--accent-text', look.accent); set('--dash-ground', look.ground); set('--dash-line', look.line); set('--dash-label', look.label); set('--dash-data', look.data);
+  set('--dash-page', look.page); set('--ink', look.ink); set('--dash-tint', look.tint); set('--dash-key', look.key);
+  set('--dash-glass', look.glass ? look.glass + '%' : '');
+  document.body.toggleAttribute('data-keyed', !!look.key);
+  backFollow();
   // Charts draw in the colour themselves.
   if (pages.length) fill();
+}
+// What is behind the tiles: the page's colour, a picture from this PC, or the scene the live
+// wallpaper shows now. A wallpaper that is a video is not played twice: the colour stands in.
+let backWant = 0, backPicture = null, backScene = 'none';
+async function backFollow() {
+  const n = ++backWant;
+  let picture = '', scene = 'none';
+  if (look.back === 'picture') {
+    if (backPicture?.path !== look.picture) { try { backPicture = { path: look.picture, at: await invoke('dash_picture') || '' }; } catch (e) { backPicture = null; toast(e?.message ?? e, true); } }
+    picture = backPicture?.at ?? '';
+  }
+  if (look.back === 'wallpaper') { try { const wp = await invoke('wallpaper_get'); if (wp.kind === 'scene') scene = wp.scene; } catch { /* the colour */ } }
+  if (n !== backWant) return;
+  document.body.style.backgroundImage = picture ? `url("${picture}")` : '';
+  if (scene !== backScene) { backScene = scene; Backdrop.set(scene); }
 }
 const setLook = (change) => invoke('dash_look_set', { look: { ...look, ...change } }).then((l) => { look = l; applyLook(); }).catch((e) => toast(e?.message ?? e, true));
 const terms = {};       // each Terminal tile's screen, by the tile's own key
@@ -1101,6 +1122,8 @@ function boardMenu(x, y) {
     pages.length > 1 ? menuRow('Page', pages.map((pg, i) => menuKey(pg.name, () => turn(i), i === at))) : null,
     menuRow('Look', LOOKS.map(([v, text]) => menuKey(text, () => setLook({ style: v }).then(() => boardMenu(x, y)), look.style === v))),
     menuRow('Colour', COLOURS.map(([v, text]) => menuKey(text, () => setLook({ accent: v }).then(() => boardMenu(x, y)), look.accent === v))),
+    menuRow('Behind', BACKS.filter(([v]) => v !== 'picture' || look.picture).map(([v, text]) => menuKey(text, () => setLook({ back: v }).then(() => boardMenu(x, y)), look.back === v))),
+    themes.length ? menuRow('Theme', themes.map((t) => menuKey(t.name, () => setLook(t.look).then(() => boardMenu(x, y)), JSON.stringify(t.look) === JSON.stringify(look)))) : null,
     menuRow(null, [game ? menuKey('Game view', () => { gameView = true; build(); loadGpu(); }) : null, menuKey('Arrange', () => arrange(true)), menuKey('Dashboard page', () => { closeMenu(); invoke('show_main', { tab: 'dash' }).catch((e) => toast(e, true)); })])]);
   menuOf = { x, y };
 }
@@ -1209,6 +1232,9 @@ stage.addEventListener('pointerup', (e) => {
   invoke('colour_app').catch(() => {}).finally(() => setTimeout(applyLook, 0));
   applyLook();
   listen('dash-look', (e) => { look = e.payload; applyLook(); });
+  invoke('dash_themes').then((t) => { themes = t; }).catch(() => {});
+  listen('dash-themes', (e) => { themes = e.payload; });
+  listen('wallpaper', () => { if (look.back === 'wallpaper') backFollow(); });
   build();
   setInterval(() => { for (const t of tilesNow()) if (t.kind === 'clock' && boxOf(t)) TILES.clock.fill(boxOf(t), t); }, 1000);
   listen('snapshot', (e) => { snap = e.payload; pushSnap(snap); fill(); });

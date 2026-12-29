@@ -314,3 +314,15 @@ body.dash .chat-foot .ace-cassette > .cassette-aperture > .btn { --key: 40px; fo
 @container (max-height: 200px) { .dash-tile.kind-assist .chat-foot { display: none; } }
 .chat-from { color: var(--muted); font-size: 12px; }
 .chat-list > .ace-cassette { justify-self: start; }
+/* Behind the tiles: the page's colour, a picture, or the live wallpaper's scene on a canvas; and
+tiles that let some of it through. --dash-glass is how see-through they are. */
+body.dash { background-color: var(--dash-page, var(--bg)); background-size: cover; background-position: center; background-repeat: no-repeat; --dash-solid: calc(100% - var(--dash-glass, 0%)); }
+body.dash #backdrop { position: fixed; inset: 0; width: 100%; height: 100%; display: block; z-index: 0; pointer-events: none; }
+body.dash:not(.has-backdrop) #backdrop { display: none; }
+body.dash .dash-page { position: relative; z-index: 1; }
+body.dash[data-look="plain"] .dash-tile.card { background: color-mix(in srgb, var(--dash-ground, var(--bg-2)) var(--dash-solid), transparent); }
+body.dash[data-look="dither"] .dash-tile.card { background: color-mix(in srgb, var(--dash-line, var(--hairline)) var(--dash-solid), transparent); }
+body.dash[data-look="dither"] .dash-tile.card::before { background: color-mix(in srgb, var(--dash-ground, var(--bg-2)) var(--dash-solid), transparent); }
+body.dash[data-look="dither"] .dash-tile.card::after { background: linear-gradient(var(--dash-label, #ff7a45) 0 0) right 18px top 0 / 28px 4px no-repeat, color-mix(in srgb, var(--dash-tint, var(--accent)) 34%, transparent); }
+/* Key faces of the user's own colour. A chosen or held-down key keeps its own. */
+body.dash[data-keyed] :is(.dash-tile, .dash-menu) .ace-cassette > .cassette-aperture > .btn.btn:not([aria-pressed="true"], .arc-key-down, :active), body.dash[data-keyed] :is(.dash-tile, .dash-menu) .ace-cassette > .cassette-aperture > .btn.btn:not([aria-pressed="true"], .arc-key-down, :active)::before { --face: var(--dash-key); }
