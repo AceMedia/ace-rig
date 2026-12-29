@@ -18,8 +18,8 @@ body.dash .pixel.label { font-size: 11px; flex: none; }
 
 /* Pages: one dot each, large enough for a finger. */
 .dash-dots { display: flex; justify-content: center; gap: 4px; padding-bottom: 2px; }
-.dash-dots button { all: unset; width: 34px; height: 22px; display: grid; place-items: center; cursor: pointer; }
-.dash-dots button::before { content: ""; width: 9px; height: 9px; background: var(--muted); opacity: .45; }
+.dash-dots button { all: unset; width: 64px; height: 40px; display: grid; place-items: center; cursor: pointer; }
+.dash-dots button::before { content: ""; width: 12px; height: 12px; background: var(--muted); opacity: .45; }
 .dash-dots button[aria-current]::before { background: var(--accent); opacity: 1; }
 
 .kind-clock .time { font-size: min(52cqh, 30cqw); font-weight: 750; line-height: 1; white-space: nowrap; font-variant-numeric: tabular-nums; letter-spacing: -.02em; }
@@ -55,7 +55,7 @@ body.dash .pixel.label { font-size: 11px; flex: none; }
    keys; taller where the tile has the room. */
 .dash-tile .ace-cassette, .dash-tile .cassette-aperture { width: 100%; }
 .dash-tile .cassette-aperture { display: flex; }
-body.dash .dash-tile .ace-cassette > .cassette-aperture > .btn { --key: clamp(36px, 34cqh, 60px); --u: 1px; --d: 3px; --arc-face-h: var(--key); --arc-shift: 2px; flex: 1 1 0; min-width: 0; box-sizing: border-box; height: var(--key); min-height: var(--key); min-block-size: var(--key); margin: 0; justify-content: center; }
+body.dash .dash-tile .ace-cassette > .cassette-aperture > .btn { --key: clamp(52px, 44cqh, 64px); --u: 1px; --d: 3px; --arc-face-h: var(--key); --arc-shift: 2px; flex: 1 1 0; min-width: 0; box-sizing: border-box; height: var(--key); min-height: var(--key); min-block-size: var(--key); margin: 0; justify-content: center; }
 @container (max-height: 96px) { .dash-tile.kind-power > .label, .dash-tile.kind-mode > .label, .dash-tile .why { display: none; } }
 /* The usual slider, for a finger: a taller bar to aim at and a knob wide enough to carry the
    number. The number is laid over the knob and follows it; `--v` is how far along it is, 0 to 1.
@@ -63,10 +63,10 @@ body.dash .dash-tile .ace-cassette > .cassette-aperture > .btn { --key: clamp(36
 .dash-tile .screen-line { --knob: 3.6em; position: relative; display: block; font-size: 18px; }
 .dash-tile .screen-line > span:first-child { display: none; }
 .dash-tile .screen-line .ace-range-well { display: block; width: 100%; }
-body.dash .dash-tile .ace-range { display: block; width: 100%; min-block-size: clamp(40px, 34cqh, 56px); margin: 0; touch-action: none; }
+body.dash .dash-tile .ace-range { display: block; width: 100%; min-block-size: clamp(44px, 40cqh, 60px); margin: 0; touch-action: none; }
 body.dash .dash-tile .ace-range::-webkit-slider-thumb { inline-size: var(--knob); block-size: 2.1em; margin-block-start: -.85em; }
 .dash-tile .screen-line > b { position: absolute; top: 50%; left: calc(var(--knob) / 2 + (100% - var(--knob)) * var(--v, 0)); transform: translate(-50%, -50%); font-size: 14px; font-variant-numeric: tabular-nums; pointer-events: none; white-space: nowrap; }
-@container (max-height: 70px) { .dash-tile.kind-brightness > .label { display: none; } }
+@container (max-height: 84px) { .dash-tile.kind-brightness > .label { display: none; } }
 /* Arranging, on the dashboard itself: the grid shows its cells, each tile lies under a cover
    that is dragged, and a bar along the bottom adds tiles and ends it. */
 .arranging .dash-grid { background-image: linear-gradient(to right, var(--hairline) 1px, transparent 1px), linear-gradient(to bottom, var(--hairline) 1px, transparent 1px); background-size: calc(100% / var(--cols)) 100%, 100% calc(100% / var(--rows)); }
@@ -74,8 +74,8 @@ body.dash .dash-tile .ace-range::-webkit-slider-thumb { inline-size: var(--knob)
 .dash-cover { position: relative; z-index: 2; margin: 6px; min-width: 0; min-height: 0; display: grid; place-items: center; border: 1px solid var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); cursor: grab; touch-action: none; user-select: none; }
 .dash-cover:active { cursor: grabbing; background: color-mix(in srgb, var(--accent) 22%, transparent); }
 .dash-cover > .label { padding: 3px 8px; background: var(--bg); color: var(--ink); pointer-events: none; }
-.dash-cover .gone { all: unset; position: absolute; top: 0; right: 0; width: 44px; height: 44px; display: grid; place-items: center; font-size: 24px; line-height: 1; color: var(--ink); background: var(--bg-2); border-left: 1px solid var(--accent); border-bottom: 1px solid var(--accent); cursor: pointer; }
-.dash-cover .grip { position: absolute; right: 0; bottom: 0; width: 44px; height: 44px; cursor: nwse-resize; background: linear-gradient(135deg, transparent 50%, var(--accent) 50%); }
+.dash-cover .gone { all: unset; position: absolute; top: 0; right: 0; width: 56px; height: 56px; display: grid; place-items: center; font-size: 24px; line-height: 1; color: var(--ink); background: var(--bg-2); border-left: 1px solid var(--accent); border-bottom: 1px solid var(--accent); cursor: pointer; }
+.dash-cover .grip { position: absolute; right: 0; bottom: 0; width: 56px; height: 56px; touch-action: none; cursor: nwse-resize; background: linear-gradient(135deg, transparent 50%, var(--accent) 50%); }
 .dash-arrange-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 6px 6px 2px; }
 .dash-arrange-bar > .label { color: var(--muted); }
 .dash-arrange-bar .ace-cassette { margin: 0; }
@@ -90,14 +90,14 @@ body.dash .dash-tile .ace-range::-webkit-slider-thumb { inline-size: var(--knob)
 .kind-host .remote-meter .bar { height: clamp(8px, 5cqh, 16px); }
 @container (max-height: 150px) { .kind-host .remote-meter.net, .kind-host .remote-head .muted { display: none; } }
 /* The menu a right-click or a held finger opens: rows of keys, where the pointer was. */
-.dash-menu { position: fixed; left: 0; top: 0; z-index: 5; max-width: min(760px, calc(100vw - 12px)); max-height: calc(100vh - 12px); overflow: auto; display: grid; gap: 10px; padding: 10px 12px 12px; background: var(--bg-2); border: 1px solid var(--accent); box-shadow: 0 10px 30px rgb(0 0 0 / 45%); user-select: none; }
+.dash-menu { position: fixed; left: 0; top: 0; z-index: 5; max-width: min(760px, calc(100vw - 12px)); max-height: calc(100vh - 12px); overflow: auto; touch-action: pan-y; overscroll-behavior: contain; display: grid; gap: 12px; padding: 10px 12px 12px; background: var(--bg-2); border: 1px solid var(--accent); box-shadow: 0 10px 30px rgb(0 0 0 / 45%); user-select: none; }
 .dash-menu-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 40px; }
 .dash-menu-head .label { color: var(--ink); }
-.dash-menu .gone { all: unset; width: 40px; height: 40px; display: grid; place-items: center; font-size: 24px; line-height: 1; color: var(--ink); cursor: pointer; }
-.dash-menu-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.dash-menu .gone { all: unset; width: 56px; height: 56px; display: grid; place-items: center; font-size: 24px; line-height: 1; color: var(--ink); cursor: pointer; }
+.dash-menu-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .dash-menu-row > .label { color: var(--muted); min-width: 92px; }
 .dash-menu-row .ace-cassette { margin: 0; }
-body.dash .dash-menu .ace-cassette > .cassette-aperture > .btn { min-height: 40px; }
+body.dash .dash-menu .ace-cassette > .cassette-aperture > .btn { min-height: 56px; min-width: 72px; }
 /* ---------- the game's own view ---------- */
 .dash-game { height: 100%; box-sizing: border-box; padding: 16px 18px; display: grid; grid-template-columns: minmax(300px, 1fr) 2.2fr; gap: 22px; }
 .dash-game-side { min-width: 0; display: grid; align-content: start; justify-items: start; gap: 12px; }
@@ -106,7 +106,7 @@ body.dash .dash-menu .ace-cassette > .cassette-aperture > .btn { min-height: 40p
 .dash-game-side .why { margin: 0; }
 .dash-game-side .game-mode { display: grid; gap: 8px; justify-items: start; margin-top: 8px; }
 .dash-game-side .game-mode.asking > .label { color: var(--accent); }
-.dash-game-side .btn { min-height: 52px; }
+.dash-game-side .btn { min-height: 56px; }
 .dash-game-settings { min-height: 0; overflow-y: auto; touch-action: pan-y; display: grid; align-content: start; gap: 12px; padding-right: 6px; }
 .dash-game-settings .control-group .card { display: grid; grid-template-columns: 1fr 1fr; gap: 0 22px; }
 .dash-game-settings .field.control .help { display: none; }
@@ -123,7 +123,7 @@ body.dash .dash-menu .ace-cassette > .cassette-aperture > .btn { min-height: 40p
 .media-words > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .media-words strong { font-size: clamp(15px, 9cqh, 22px); }
 .media-app, .media-by { color: var(--muted); font-size: 14px; }
-.media-card .btn { min-height: 46px; }
+body.dash .media-card .ace-cassette > .cassette-aperture > .btn { --key: 56px; min-width: 68px; }
 .media-bar { grid-column: 1 / -1; position: relative; height: 6px; background: var(--hairline); margin-bottom: 14px; }
 .media-bar i { position: absolute; inset: 0 auto 0 0; background: var(--accent); }
 .media-bar span { position: absolute; right: 0; top: 8px; font-size: 12px; color: var(--muted); }
@@ -149,17 +149,30 @@ body.dash .dash-menu .ace-cassette > .cassette-aperture > .btn { min-height: 40p
 .cal-day.out { color: var(--muted); opacity: .45; }
 .cal-day.today { background: var(--accent); color: #111; font-weight: 700; }
 /* Keys of your own: as many to a row as fit, each large enough for a finger. */
-.deck-keys { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 8px; align-content: start; min-height: 0; height: 100%; overflow-y: auto; touch-action: pan-y; }
+.deck-keys { display: grid; grid-template-columns: repeat(auto-fill, minmax(124px, 1fr)); gap: 10px; align-content: start; min-height: 0; height: 100%; overflow-y: auto; touch-action: pan-y; }
 .deck-keys .btn { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Volume and the mixer: a slider for each, with a key that mutes at its end. In the mixer the
    name sits over its slider, and an app that sounds now is marked. */
 .sound-list { display: grid; gap: clamp(4px, 1.6cqh, 10px); align-content: start; min-height: 0; overflow-y: auto; touch-action: pan-y; }
 .kind-volume .sound-list { align-content: center; overflow: visible; }
-.sound-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 10px; }
+.sound-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 14px; }
 .sound-row .sound-name { grid-column: 1 / -1; font-size: 14px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sound-row.sounding .sound-name { color: var(--accent); }
 .sound-row.muted .screen-line { opacity: .5; }
-.sound-row .chooser { min-width: 92px; }
-.kind-mixer .sound-row .ace-range { min-block-size: 40px; }
-.kind-mixer .sound-row .btn { --key: 40px; }
-@container (max-height: 70px) { .dash-tile.kind-volume > .label { display: none; } }
+.sound-row .chooser { min-width: 100px; }
+body.dash .kind-mixer .sound-row .ace-range { min-block-size: 52px; }
+body.dash .kind-mixer .sound-row .ace-cassette > .cassette-aperture > .btn { --key: 52px; }
+@container (max-height: 84px) { .dash-tile.kind-volume > .label { display: none; } }
+/* ---------- for a finger ---------- */
+/* The pad over a slider, which reads the pointer (dash.js). In a list that scrolls, a drag up
+   or down on it still scrolls the list. */
+.dash-tile .slide-pad { position: absolute; inset: -4px 0; z-index: 1; touch-action: none; cursor: pointer; }
+.dash-tile :is(.sound-list, .media-list) .slide-pad { touch-action: pan-y; }
+.dash-tile .screen-line.dragging > b { color: var(--accent-text, var(--accent)); }
+/* A list that scrolls keeps the scroll to itself, and shows that there is more. */
+.dash-tile :is(.sound-list, .media-list, .deck-keys), .dash-game-settings { overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--muted) transparent; }
+.deck-keys .btn { min-height: 56px; }
+/* Nothing here is to be picked up, dragged off or called up by a press of the browser's own. */
+body.dash { -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+body.dash :is(img, canvas, a) { -webkit-user-drag: none; }
+body.dash .dash-arrange-bar .ace-cassette > .cassette-aperture > .btn { min-height: 52px; }
