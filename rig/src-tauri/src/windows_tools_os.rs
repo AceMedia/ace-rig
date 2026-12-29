@@ -21,7 +21,7 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, MOD_NOREPEAT};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetCapture, RegisterHotKey, ReleaseCapture, SetCapture, UnregisterHotKey, MOD_NOREPEAT};
 use windows_sys::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -38,6 +38,8 @@ const WM_WORK: u32 = WM_APP + 1;
 const WM_BUTTONS: u32 = WM_APP + 3;
 /// A window we follow moved, or another came to the front.
 const WM_SYNC: u32 = WM_APP + 2;
+/// The voice typing button was pressed (1), let go of on it (2) or let go of elsewhere (0).
+const WM_PRESSED: u32 = WM_APP + 4;
 const STUCK: &str = "That program is not responding, so its window was left alone.";
 const ADMIN: &str = "That window runs as administrator or is protected by Windows, so Ace Rig cannot change it.";
 const SHELL: [&str; 11] = ["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "XamlExplorerHostIslandWindow", "Windows.UI.Core.CoreWindow", "ForegroundStaging", "MultitaskingViewFrame", "TopLevelWindowForOverflowXamlIsland", "NotifyIconOverflowWindow", CLASS];
@@ -549,15 +551,54 @@ mod sound {
 
 // ---------- overlays ----------
 
-/// One of Ace Rig's own see-through windows. Clicks go to whatever is under it.
+/// One of Ace Rig's own see-through windows. Clicks go to whatever is under it, unless it was
+/// made to be pressed. Neither kind ever takes the keyboard from the window in front.
 struct Overlay(Win);
 
 impl Overlay {
     fn new() -> Result<Overlay, String> {
+        Self::make(false)
+    }
+
+    /// One that takes clicks, and tells its own thread of them with `WM_PRESSED`.
+    fn pressable() -> Result<Overlay, String> {
+        Self::make(true)
+    }
+
+    fn make(pressable: bool) -> Result<Overlay, String> {
         unsafe extern "system" fn proc(w: HWND, m: u32, a: WPARAM, b: LPARAM) -> LRESULT {
+            let tell = |what: usize| unsafe { PostThreadMessageW(GetCurrentThreadId(), WM_PRESSED, what, 0) };
             match m {
-                WM_NCHITTEST => HTTRANSPARENT as LRESULT,
                 WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
+                _ if GetWindowLongPtrW(w, GWLP_USERDATA) == 0 => match m {
+                    WM_NCHITTEST => HTTRANSPARENT as LRESULT,
+                    _ => DefWindowProcW(w, m, a, b),
+                },
+                WM_NCHITTEST => HTCLIENT as LRESULT,
+                WM_SETCURSOR => {
+                    SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_HAND));
+                    1
+                }
+                WM_LBUTTONDOWN => {
+                    // So that letting go is heard of wherever the pointer is by then.
+                    SetCapture(w);
+                    tell(1);
+                    0
+                }
+                WM_LBUTTONUP if GetCapture() == w => {
+                    let (x, y) = ((b & 0xffff) as i16 as i32, ((b >> 16) & 0xffff) as i16 as i32);
+                    let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                    GetClientRect(w, &mut r);
+                    if x >= 0 && y >= 0 && x < r.right && y < r.bottom {
+                        tell(2);
+                    }
+                    ReleaseCapture();
+                    0
+                }
+                WM_CAPTURECHANGED => {
+                    tell(0);
+                    0
+                }
                 _ => DefWindowProcW(w, m, a, b),
             }
         }
@@ -571,13 +612,14 @@ impl Overlay {
             c.hbrBackground = GetStockObject(BLACK_BRUSH);
             // Fails when it is there already, which is fine.
             RegisterClassW(&c);
-            let ex = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+            let ex = WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | if pressable { 0 } else { WS_EX_TRANSPARENT };
             let w = CreateWindowExW(ex, name.as_ptr(), std::ptr::null(), WS_POPUP, 0, 0, 0, 0, std::ptr::null_mut(), std::ptr::null_mut(), here, std::ptr::null());
             if w.is_null() {
                 return Err(format!("Windows did not make the overlay: {}", std::io::Error::last_os_error()));
             }
             // Stops the taskbar taking a dimmed screen for a full-screen app and stepping aside.
             SetPropW(w, wide("NonRudeHWND").as_ptr(), 1 as _);
+            SetWindowLongPtrW(w, GWLP_USERDATA, pressable as isize);
             Ok(Overlay(w as Win))
         }
     }
@@ -1547,6 +1589,9 @@ use crate::style::Dress;
 pub use buttons::buttons_left;
 use calm::{Calm, Shade, Shades};
 pub use style::{build, programs, ran_as_guard};
+#[path = "windows_tools_voice.rs"]
+mod voice;
+pub use voice::{apply as voice_apply, programs as voice_programs};
 use style::{Line, Styler};
 
 #[cfg(test)]

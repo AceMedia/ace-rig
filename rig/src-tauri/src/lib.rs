@@ -13,6 +13,7 @@ mod eyedropper;
 mod game;
 mod dashweather;
 mod deck;
+mod dictate;
 mod notes;
 mod media;
 mod sound;
@@ -148,6 +149,9 @@ pub struct Settings {
     /// Keys of the user's own for the dashboard.
     #[serde(deserialize_with = "deck::lenient")]
     deck: Vec<deck::Key>,
+    /// The voice typing button over chosen apps.
+    #[serde(deserialize_with = "dictate::lenient")]
+    dictate: dictate::Dictate,
     /// Notes for the dashboard.
     #[serde(deserialize_with = "notes::lenient")]
     notes: Vec<notes::Note>,
@@ -186,6 +190,7 @@ impl Default for Settings {
             debug_link: false,
             dashboard: dash::Dash::default(),
             deck: Vec::new(),
+            dictate: dictate::Dictate::default(),
             notes: Vec::new(),
             remote: remote::Remote::default(),
         }
@@ -419,6 +424,7 @@ fn save_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> 
         s.dock = now.dock.clone();
         s.dashboard = now.dashboard.clone();
         s.remote = now.remote.clone();
+        s.dictate = now.dictate.clone();
         store_settings(&s)?;
         let changed = now.wallpaper != s.wallpaper;
         *now = s.clone();
@@ -2000,6 +2006,9 @@ pub fn run() {
             style::style_export,
             style::style_skip,
             style::style_programs,
+            dictate::dictate_state,
+            dictate::dictate_set,
+            dictate::dictate_programs,
             style::style_buttons,
             colours::colours_kept,
             colours::colours_save,
@@ -2051,6 +2060,7 @@ pub fn run() {
             // Puts back a power or fan change that was on trial when Ace Rig last ended.
             gpu::start();
             windows_tools::start(&handle);
+            dictate::start(&handle);
             // On its own: with many windows open it need not hold up the start.
             std::thread::spawn(style::start);
             // Puts back a gaming mode that was on when Ace Rig last ended.
@@ -2123,6 +2133,7 @@ pub fn run() {
                 notify::stop();
                 bar::stop();
                 gpu::stop();
+                dictate::stop();
                 windows_tools::stop();
                 modes::stop(app);
             }
