@@ -2305,7 +2305,13 @@ pub(super) mod tests {
         with_dock("dock-zones", |all| {
             let run = Run::start(all, side(Show::Hide, Show::Hide));
             let s = run.screen;
-            let below = app(all, "Below", (s.0, s.1, s.2, s.3));
+            // Not over the whole screen: that is a game, and the dock stays away from one.
+            let below = app(all, "Below", (s.0 + 200, s.1, s.2, s.3));
+            // No shell here tells of a new window, and a look that came by itself later on would
+            // change the apps under what is measured.
+            let host = run.host.as_ref().unwrap();
+            let _ = host.work.send(Job::Look);
+            soon("the dock knows the window", || locked(&host.shared.found).windows.iter().any(|w| w.id == below as isize));
             std::thread::sleep(Duration::from_millis(400));
             assert!(shown(TOUCH_CLASS).is_empty() && shown(PAINT_CLASS).is_empty(), "nothing lies over anything while hidden");
 
