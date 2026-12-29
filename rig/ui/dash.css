@@ -58,6 +58,8 @@ body.dash .dash-tile .ace-cassette > .cassette-aperture > .btn { --key: clamp(52
 @container (max-height: 96px) { .dash-tile.kind-power > .label, .dash-tile.kind-mode > .label, .dash-tile .why { display: none; } }
 /* The plans have a row of their own where the tile is tall enough for two rows of keys. */
 @container (max-height: 215px) { .dash-tile.kind-power > .plan-row { display: none; } }
+/* With both rows in a tile of two grid rows there is no room for the reason as well: the lit plan says it. */
+@container (max-height: 290px) { .dash-tile.kind-power > .plan-row ~ .why { display: none; } }
 .kind-power .plan-row .btn { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* A key that cannot be pressed now stays solid, with its words dimmed: see-through, the well's
    outline showed through it. */
@@ -241,16 +243,23 @@ body.dash :is(img, canvas, a) { -webkit-user-drag: none; }
 body.dash .dash-arrange-bar .ace-cassette > .cassette-aperture > .btn { min-height: 52px; }
 
 /* ---------- the dithered look ----------
-   Tiles with their corners cut in steps, a line two pixels wide around them, and shading that
-   is dithered and never blended, as on Ace Kit. ody[data-look] says which look; the plain
+   Tiles with two corners cut off at 45 degrees, top left and bottom right, a line two pixels
+   wide around them, a tick on the top edge, and shading that is an ordered dither and never a
+   blend. Headings are in --dash-label and live numbers in --dash-data. ody[data-look] says which look; the plain
    one is everything above. --dash-ground and --dash-line are colours of the user's own. */
 body.dash[data-look="plain"] .dash-tile.card { background: var(--dash-ground, var(--bg-2)); border-color: var(--dash-line, var(--hairline)); }
-body.dash[data-look="dither"] { --dash-cut: polygon(10px 0, calc(100% - 10px) 0, calc(100% - 10px) 2px, calc(100% - 6px) 2px, calc(100% - 6px) 4px, calc(100% - 4px) 4px, calc(100% - 4px) 6px, calc(100% - 2px) 6px, calc(100% - 2px) 10px, 100% 10px, 100% calc(100% - 10px), calc(100% - 2px) calc(100% - 10px), calc(100% - 2px) calc(100% - 6px), calc(100% - 4px) calc(100% - 6px), calc(100% - 4px) calc(100% - 4px), calc(100% - 6px) calc(100% - 4px), calc(100% - 6px) calc(100% - 2px), calc(100% - 10px) calc(100% - 2px), calc(100% - 10px) 100%, 10px 100%, 10px calc(100% - 2px), 6px calc(100% - 2px), 6px calc(100% - 4px), 4px calc(100% - 4px), 4px calc(100% - 6px), 2px calc(100% - 6px), 2px calc(100% - 10px), 0 calc(100% - 10px), 0 10px, 2px 10px, 2px 6px, 4px 6px, 4px 4px, 6px 4px, 6px 2px, 10px 2px); --dash-dither: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='48'%3E%3Cpath d='M0 0h2v2h-2zM4 0h2v2h-2zM2 2h2v2h-2zM6 2h2v2h-2zM0 4h2v2h-2zM4 4h2v2h-2zM2 6h2v2h-2zM6 6h2v2h-2zM0 8h2v2h-2zM4 8h2v2h-2zM2 10h2v2h-2zM6 10h2v2h-2zM0 12h2v2h-2zM4 12h2v2h-2zM2 14h2v2h-2zM6 14h2v2h-2zM0 16h2v2h-2zM4 16h2v2h-2zM0 20h2v2h-2zM4 20h2v2h-2zM0 24h2v2h-2zM4 24h2v2h-2zM0 28h2v2h-2zM4 28h2v2h-2zM0 32h2v2h-2zM4 36h2v2h-2zM0 40h2v2h-2zM4 44h2v2h-2z'/%3E%3C/svg%3E"); }
+body.dash[data-look="dither"] { --dash-cut: polygon(12px 0, 100% 0, 100% calc(100% - 12px), calc(100% - 12px) 100%, 0 100%, 0 12px); --dash-cut-in: polygon(11px 0, 100% 0, 100% calc(100% - 11px), calc(100% - 11px) 100%, 0 100%, 0 11px); --dash-dither: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='56'%3E%3Cpath d='M0 0h2v2h-2zM2 0h2v2h-2zM4 0h2v2h-2zM6 0h2v2h-2zM2 2h2v2h-2zM6 2h2v2h-2zM0 4h2v2h-2zM2 4h2v2h-2zM4 4h2v2h-2zM6 4h2v2h-2zM2 6h2v2h-2zM6 6h2v2h-2zM0 8h2v2h-2zM2 8h2v2h-2zM4 8h2v2h-2zM2 10h2v2h-2zM6 10h2v2h-2zM0 12h2v2h-2zM4 12h2v2h-2zM6 12h2v2h-2zM2 14h2v2h-2zM6 14h2v2h-2zM0 16h2v2h-2zM4 16h2v2h-2zM2 18h2v2h-2zM6 18h2v2h-2zM0 20h2v2h-2zM4 20h2v2h-2zM2 22h2v2h-2zM6 22h2v2h-2zM0 24h2v2h-2zM4 24h2v2h-2zM2 26h2v2h-2zM0 28h2v2h-2zM4 28h2v2h-2zM6 30h2v2h-2zM0 32h2v2h-2zM4 32h2v2h-2zM0 36h2v2h-2zM4 36h2v2h-2zM0 40h2v2h-2zM4 44h2v2h-2zM0 48h2v2h-2z'/%3E%3C/svg%3E"); }
 body.dash[data-look="dither"] .dash-tile.card { position: relative; isolation: isolate; border: 0; border-radius: 0; box-shadow: none; background: var(--dash-line, var(--hairline)); clip-path: var(--dash-cut); }
-body.dash[data-look="dither"] .dash-tile.card::before { content: ""; position: absolute; inset: 2px; z-index: -2; background: var(--dash-ground, var(--bg-2)); clip-path: var(--dash-cut); pointer-events: none; }
+body.dash[data-look="dither"] .dash-tile.card::before { content: ""; position: absolute; inset: 2px; z-index: -2; background: linear-gradient(var(--dash-label, #ff7a45) 0 0) right 18px top 0 / 28px 4px no-repeat, var(--dash-ground, var(--bg-2)); clip-path: var(--dash-cut-in); pointer-events: none; }
 /* The shading: thick at the top of a tile and thinning out below. */
-body.dash[data-look="dither"] .dash-tile.card::after { content: ""; position: absolute; inset: 2px 2px auto 2px; height: 48px; z-index: -1; background: var(--accent); opacity: .3; -webkit-mask: var(--dash-dither) 0 0 / 8px 48px repeat-x; mask: var(--dash-dither) 0 0 / 8px 48px repeat-x; pointer-events: none; }
-body.dash[data-look="dither"] .dash-tile > .pixel.label, body.dash[data-look="dither"] .dash-tile .metric-head .label { color: var(--ink); }
+body.dash[data-look="dither"] .dash-tile.card::after { content: ""; position: absolute; inset: 2px 2px auto 2px; height: 56px; z-index: -1; background: var(--accent); opacity: .34; -webkit-mask: var(--dash-dither) 0 0 / 8px 56px repeat-x; mask: var(--dash-dither) 0 0 / 8px 56px repeat-x; clip-path: polygon(11px 0, calc(100% - 50px) 0, calc(100% - 50px) 100%, 0 100%, 0 11px); pointer-events: none; }
+body.dash[data-look="dither"] .dash-tile .pixel.label, body.dash[data-look="dither"] .dash-tile .metric-head .label, body.dash[data-look="dither"] .kind-chart .chart-words .label { color: var(--dash-label, #ff7a45); }
+body.dash[data-look="dither"] .kind-chart .big, body.dash[data-look="dither"] .dash-tile .screen-line > b, body.dash[data-look="dither"] .wx-now strong, body.dash[data-look="dither"] .timer-time { color: var(--dash-data, #3fe0d0); }
+/* The backing of a chart's words leaves the tick on the edge in view. */
+body.dash[data-look="dither"] .kind-chart .chart-words { clip-path: polygon(0 0, calc(100% - 52px) 0, calc(100% - 52px) 6px, 100% 6px, 100% 100%, 0 100%); }
+body.dash[data-look="dither"] .kind-chart .big small { color: var(--muted); }
+body.dash[data-look="dither"] .dash-tile .screen-line.dragging > b { color: var(--ink); }
+body.dash[data-look="plain"] .dash-tile > .pixel.label { color: var(--dash-label, var(--muted)); }
 /* A bar's empty part is a checker, and the wells of charts and terminals are square. */
 body.dash[data-look="dither"] .dash-tile .bar { background: repeating-conic-gradient(var(--hairline) 0 25%, transparent 0 50%) 0 0 / 4px 4px; border-radius: 0; }
 body.dash[data-look="dither"] .dash-tile .bar i { border-radius: 0; }

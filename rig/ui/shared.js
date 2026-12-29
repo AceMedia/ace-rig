@@ -142,6 +142,17 @@ function chartBox(attrs) {
 
 // Lines over time, newest on the right. Each line is { values, colour, fill }; a null value
 // leaves a gap. `words(i)` says what a sample was, for the readout.
+// On the dashboard's dithered look a chart is filled with an ordered dither, never a blend:
+// a 4 by 4 Bayer matrix in cells of two pixels, with `level` of its 16 points drawn.
+const PLOT_BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+function plotDither(c, colour, level) {
+  const tile = document.createElement('canvas');
+  tile.width = tile.height = 8;
+  const p = tile.getContext('2d');
+  p.fillStyle = colour;
+  PLOT_BAYER.forEach((v, i) => { if (v < level) p.fillRect((i % 4) * 2, Math.floor(i / 4) * 2, 2, 2); });
+  return c.createPattern(tile, 'repeat');
+}
 function plot(canvas, lines, max, words) {
   canvas.redraw = () => plot(canvas, lines, max, words);
   const dpr = window.devicePixelRatio || 1;
@@ -170,7 +181,7 @@ function plot(canvas, lines, max, words) {
         const path = () => { c.beginPath(); run.forEach(([px, py], i) => (i ? c.lineTo(px, py) : c.moveTo(px, py))); };
         c.strokeStyle = c.fillStyle = line.colour;
         path(); c.lineTo(run[run.length - 1][0], h); c.lineTo(run[0][0], h); c.closePath();
-        c.globalAlpha = line.fill; c.fill(); c.globalAlpha = 1;
+        if (document.body.dataset.look === 'dither') { c.fillStyle = plotDither(c, line.colour, Math.min(12, Math.max(3, Math.round(line.fill * 28)))); c.fill(); c.fillStyle = line.colour; } else { c.globalAlpha = line.fill; c.fill(); c.globalAlpha = 1; }
         path(); c.lineWidth = 2; c.stroke();
       }
       run = [];

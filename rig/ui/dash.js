@@ -14,13 +14,15 @@ let weatherAt = 0;    // when it was last asked for
 let assist = null;    // Claude and ChatGPT: whether each is open, and the prompts for them
 let assistAt = 0;      // when that was last asked for
 // How it looks: the style, and colours of the user's own where they chose any (dash.css).
-let look = { style: 'dither', accent: '', ground: '', line: '' };
+let look = { style: 'dither', accent: '', ground: '', line: '', label: '', data: '' };
 const LOOKS = [['dither', 'Dithered'], ['plain', 'Plain']];
 const COLOURS = [['', 'Theme'], ['#ff4fd8', 'Pink'], ['#f39510', 'Amber'], ['#4ade80', 'Green'], ['#38d6e8', 'Cyan'], ['#6c8cff', 'Blue'], ['#ff5d5d', 'Red'], ['#e8e8e8', 'White']];
 function applyLook() {
   document.body.dataset.look = look.style;
-  const root = document.documentElement.style, set = (name, v) => (v ? root.setProperty(name, v) : root.removeProperty(name));
-  set('--accent', look.accent); set('--accent-text', look.accent); set('--dash-ground', look.ground); set('--dash-line', look.line);
+  // On the page itself, where charts read them, and on the body too: the app's own colour is
+  // painted on the page later, and would take the look's away.
+  const set = (name, v) => [document.documentElement.style, document.body.style].forEach((s) => (v ? s.setProperty(name, v) : s.removeProperty(name)));
+  set('--accent', look.accent); set('--accent-text', look.accent); set('--dash-ground', look.ground); set('--dash-line', look.line); set('--dash-label', look.label); set('--dash-data', look.data);
   // Charts draw in the colour themselves.
   if (pages.length) fill();
 }
@@ -1051,6 +1053,8 @@ stage.addEventListener('pointerup', (e) => {
   if (snap.cores) pushSnap(snap);
   pages = await invoke('dash_pages');
   try { look = await invoke('dash_look'); } catch { /* the look it starts with */ }
+  // Once more after the app's own colour has been painted (shared.js), which is asked for first.
+  invoke('colour_app').catch(() => {}).finally(() => setTimeout(applyLook, 0));
   applyLook();
   listen('dash-look', (e) => { look = e.payload; applyLook(); });
   build();
