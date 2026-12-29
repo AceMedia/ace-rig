@@ -1035,11 +1035,33 @@ mod os {
         crate::notify::wake();
     }
 
+    /// How a taskbar on its way in has waited for notifications to make room.
+    #[derive(Clone, Copy, Default)]
+    struct Wait {
+        /// Since when it waits now, if it does.
+        since: Option<u64>,
+        /// How long it waited the times before.
+        spent: u64,
+    }
+
     /// Whether a taskbar on its way in should wait another step, because a notification has not
-    /// left `to` yet. Its program may be slow, so not for long.
-    fn must_wait(held: &mut Option<u64>, now: u64, to: Rect) -> bool {
+    /// left `to` yet. Its program may be slow, so not for long: counted is the time it waits, over
+    /// the whole way in. Counted from the first wait on, a notification that fell behind later was
+    /// not waited for at all.
+    fn must_wait(held: &mut Option<Wait>, now: u64, to: Rect) -> bool {
         const LONGEST_MS: u64 = 60;
-        crate::notify::in_the_way(to) && now < *held.get_or_insert(now) + LONGEST_MS
+        if !crate::notify::in_the_way(to) {
+            // It has made room. What is left of the time is for the next wait.
+            if let Some(wait) = held {
+                if let Some(since) = wait.since.take() {
+                    wait.spent += now.saturating_sub(since);
+                }
+            }
+            return false;
+        }
+        let wait = held.get_or_insert_default();
+        let since = *wait.since.get_or_insert(now);
+        wait.spent + now.saturating_sub(since) < LONGEST_MS
     }
 
     /// It has arrived, so its window says where it is.
@@ -1175,8 +1197,8 @@ mod os {
         done: f32,
         stepped: u64,
         slide: Option<Slide>,
-        /// Since when it has waited for a notification to make room.
-        held: Option<u64>,
+        /// Its waits for a notification to make room, since the first.
+        held: Option<Wait>,
         /// Slides in a row that Explorer spoiled, and until when not to try another.
         spoiled: u32,
         plain_until: u64,
