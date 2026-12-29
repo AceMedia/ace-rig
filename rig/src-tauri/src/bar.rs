@@ -127,6 +127,64 @@ impl Bar {
         self.hide || self.tucked
     }
 
+    /// How it looks, as it may leave this PC in a setup: sizes, alignment, shape and how fast it
+    /// comes and goes. Not whether it hides, and nothing of the part inside Explorer: those are
+    /// for each PC to say yes to.
+    pub fn shared(&self) -> serde_json::Value {
+        serde_json::json!({ "size_side": self.size_side, "size_flat": self.size_flat, "align": self.align, "look": self.look, "reveal_ms": self.reveal_ms, "linger_ms": self.linger_ms, "slide_ms": self.slide_ms })
+    }
+
+    /// Takes a look from elsewhere, value by value. It is saved whatever the taskbar does now,
+    /// and `config` decides as ever what of it Explorer is given. False for what is not a look.
+    pub fn take(&mut self, v: &serde_json::Value) -> bool {
+        if !v.is_object() {
+            return false;
+        }
+        let number = |v: &serde_json::Value, key: &str| v[key].as_f64().filter(|n| n.is_finite()).map(|n| n as i64);
+        if let Some(n) = number(v, "size_side") {
+            self.size_side = thickness(n);
+        }
+        if let Some(n) = number(v, "size_flat") {
+            self.size_flat = thickness(n);
+        }
+        if let Ok(a) = serde_json::from_value::<Align>(v["align"].clone()) {
+            self.align = a;
+        }
+        let look = &v["look"];
+        if let Ok(s) = serde_json::from_value::<Shape>(look["shape"].clone()) {
+            self.look.shape = s;
+        }
+        if let Some(n) = number(look, "gap") {
+            self.look.gap = within(n, 0, 40);
+        }
+        if let Some(n) = number(look, "radius") {
+            self.look.radius = within(n, 0, 40);
+        }
+        if let Some(n) = number(look, "magnify") {
+            self.look.magnify = within(n, 100, 200);
+        }
+        // null is Windows' own background, which is not the same as nothing said.
+        match look.get("opacity") {
+            Some(serde_json::Value::Null) => self.look.opacity = None,
+            Some(_) => {
+                if let Some(n) = number(look, "opacity") {
+                    self.look.opacity = Some(within(n, 0, 100));
+                }
+            }
+            None => {}
+        }
+        if let Some(n) = number(v, "reveal_ms") {
+            self.reveal_ms = within(n, 0, 2000);
+        }
+        if let Some(n) = number(v, "linger_ms") {
+            self.linger_ms = within(n, 0, 5000);
+        }
+        if let Some(n) = number(v, "slide_ms") {
+            self.slide_ms = within(n, 0, 600);
+        }
+        true
+    }
+
     fn hide_options(&self) -> HideOptions {
         HideOptions { reveal_ms: self.reveal_ms, linger_ms: self.linger_ms, slide_ms: self.slide_ms }
     }
@@ -680,6 +738,16 @@ fn change(app: &AppHandle, c: Change) -> Result<BarState, String> {
         }
         s
     })
+}
+
+/// After the saved choices were changed from elsewhere, as when a whole setup is taken: the
+/// taskbar follows them as far as it may now. It may wait for Explorer, so not on a thread that
+/// must answer.
+pub fn refresh(app: &AppHandle) {
+    fit(app);
+    apply_hide(app);
+    dock::times_changed(app);
+    announce(app);
 }
 
 /// Hides or shows the taskbar, for the quick switch.

@@ -54,6 +54,19 @@ impl Kept {
         Ok(())
     }
 
+    /// Adds colours from elsewhere to the saved ones, as far as there is room, and says how
+    /// many. What is not a colour is passed over.
+    fn add(&mut self, list: &Value) -> usize {
+        let mut added = 0;
+        for f in list.as_array().into_iter().flatten().filter_map(Fill::read) {
+            if self.saved.len() < MOST_SAVED && !self.saved.contains(&f) {
+                self.saved.push(f);
+                added += 1;
+            }
+        }
+        added
+    }
+
     fn used(&mut self, v: &Value) -> Result<(), String> {
         let f = Fill::read(v).ok_or("That is not a colour.")?;
         self.recent.retain(|r| *r != f);
@@ -507,6 +520,35 @@ fn keep(path: &Path, f: impl FnOnce(&mut Kept) -> Result<(), String>) -> Result<
     f(&mut k)?;
     write_saved(path, &k)?;
     Ok(k)
+}
+
+/// The saved colours, as they go into a setup. The recent ones are a history and stay.
+pub fn shared() -> Result<Vec<Value>, String> {
+    let _one = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+    Ok(read_saved::<Kept>(&file())?.saved.iter().map(Fill::write).collect())
+}
+
+/// How many of the colours in `list` are not among `now`, counting only what there is room for.
+pub fn adds(now: &[Value], list: &Value) -> usize {
+    let mut k = Kept::default();
+    k.add(&Value::Array(now.to_vec()));
+    k.add(list)
+}
+
+/// Adds the colours of a setup to the saved ones. None is taken away.
+pub fn take(list: &Value) -> Result<(), String> {
+    let _one = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+    keep(&file(), |k| {
+        k.add(list);
+        Ok(())
+    })
+    .map(|_| ())
+}
+
+/// Makes the saved colours this list again, for undoing `take`.
+pub fn put_back(list: &[Value]) -> Result<(), String> {
+    let _one = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+    keep(&file(), |k| k.save(list)).map(|_| ())
 }
 
 #[tauri::command]
