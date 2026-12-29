@@ -56,6 +56,9 @@ body.dash .pixel.label { font-size: 11px; flex: none; }
 .dash-tile .cassette-aperture { display: flex; }
 body.dash .dash-tile .ace-cassette > .cassette-aperture > .btn { --key: clamp(52px, 44cqh, 64px); --u: 1px; --d: 3px; --arc-face-h: var(--key); --arc-shift: 2px; flex: 1 1 0; min-width: 0; box-sizing: border-box; height: var(--key); min-height: var(--key); min-block-size: var(--key); margin: 0; justify-content: center; }
 @container (max-height: 96px) { .dash-tile.kind-power > .label, .dash-tile.kind-mode > .label, .dash-tile .why { display: none; } }
+/* The plans have a row of their own where the tile is tall enough for two rows of keys. */
+@container (max-height: 215px) { .dash-tile.kind-power > .plan-row { display: none; } }
+.kind-power .plan-row .btn { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* A key that cannot be pressed now stays solid, with its words dimmed: see-through, the well's
    outline showed through it. */
 body.dash .dash-tile .ace-cassette > .cassette-aperture > .btn:is(:disabled, [aria-disabled=true]) { opacity: 1; filter: brightness(.72); }
