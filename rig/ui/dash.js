@@ -72,11 +72,17 @@ const TILES = {
       return [el('div', { class: 'metric-head' }, el('span', { class: 'pixel label' }, dashWslOnly(t) ? 'WSL ' + m.title.toLowerCase() : m.title), el('span', { class: 'part', 'data-part': '' })),
         el('div', { class: 'big' }, el('span', { 'data-big': '' }, '--'), ' ', el('small', { 'data-unit': '' })),
         el('div', { class: 'sub', 'data-sub': '' }),
+        el('div', { class: 'bar meter', 'aria-hidden': 'true' }, el('i')),
         chartBox({ 'aria-label': m.title + ' history' })];
     },
     fill(box, t) {
       const s = snap, id = dashOption(t, 'metric'), m = METRICS[id], wsl = dashOption(t, 'wsl');
       if (!s) return;
+      // How full, where the reading has a whole to be a part of. The network has none.
+      const full = id === 'net' ? null : (dashWslOnly(t) ? m.wsl(s) : m.host(s)) / m.max(s), meter = $('.meter', box);
+      meter.hidden = !(full >= 0);
+      meter.classList.toggle('high', full > 0.9);
+      $('i', meter).style.width = `${Math.min(100, Math.round((full || 0) * 100))}%`;
       if (dashWslOnly(t)) {
         // WSL's own share, on its own scale. Its disks are there whether it runs or not.
         const none = !hasWsl(s), idle = !s.wsl_running && id !== 'disk', n = runningDistros(s).length;
@@ -328,7 +334,7 @@ function build() {
   const p = pages[at];
   if (!p) { stage.replaceChildren(); return; }
   const grid = el('div', { class: 'dash-grid', style: `grid-template-columns:repeat(${p.columns},minmax(0,1fr));grid-template-rows:repeat(${p.rows},minmax(0,1fr))` },
-    tilesNow().map((t) => el('section', { class: `dash-tile kind-${t.kind}${t.kind === 'chart' ? ' card metric' : ''}${TILES[t.kind].keys ? ' chooser' : ''}`, 'data-tile': t.id, 'aria-label': dashTileName(t), style: `grid-column:${t.x + 1} / span ${t.w};grid-row:${t.y + 1} / span ${t.h}` },
+    tilesNow().map((t) => el('section', { class: `dash-tile card kind-${t.kind}${t.kind === 'chart' ? ' metric' : ''}${TILES[t.kind].keys ? ' chooser' : ''}`, 'data-tile': t.id, 'aria-label': dashTileName(t), style: `grid-column:${t.x + 1} / span ${t.w};grid-row:${t.y + 1} / span ${t.h}` },
       TILES[t.kind].keys ? [] : TILES[t.kind].make(t))));
   stage.classList.toggle('arranging', arranging);
   if (arranging) {
