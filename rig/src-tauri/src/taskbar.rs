@@ -487,38 +487,114 @@ const GUARD_ARG: &str = "--taskbar-guard";
 /// leaves the taskbar hidden until Ace Rig is started again. It also watches how Explorer
 /// gets on when the part inside it leaves without an Ace Rig to see that.
 pub fn start_guard() -> std::io::Result<()> {
-    static STARTED: Mutex<Option<std::process::Child>> = Mutex::new(None);
-    let mut started = STARTED.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(child) = started.as_mut() {
-        if matches!(child.try_wait(), Ok(None)) {
+    static GUARD: Guard = Guard::new(GUARD_ARG, "taskbar guard");
+    GUARD.start()
+}
+
+/// One guard: a windowless Ace Rig started with `arg` and the number of this one, which it waits
+/// for. The taskbar has one, and the look of windows another.
+pub struct Guard {
+    arg: &'static str,
+    /// What the log calls it.
+    name: &'static str,
+    child: Mutex<Option<std::process::Child>>,
+    /// Its last start failed, so the log is owed a line when it runs after all.
+    failed: AtomicBool,
+}
+
+impl Guard {
+    pub const fn new(arg: &'static str, name: &'static str) -> Guard {
+        Guard { arg, name, child: Mutex::new(None), failed: AtomicBool::new(false) }
+    }
+
+    /// Does nothing while the one started here is alive. No other counts: a guard left by the
+    /// version before watches the Ace Rig before, and is no program of this one.
+    pub fn start(&self) -> std::io::Result<()> {
+        let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        if child.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None))) {
             return Ok(());
         }
+        let pid = std::process::id().to_string();
+        let run = |program: &std::path::Path| std::process::Command::new(program).arg(self.arg).arg(&pid).spawn();
+        let started = std::env::current_exe().and_then(|own| match std::env::var_os("LOCALAPPDATA") {
+            Some(base) => started_from(&own, &std::path::PathBuf::from(base).join("AceRig"), run, std::thread::sleep),
+            None => run(&own).map(|c| (c, None)),
+        });
+        let (new, earlier) = started.inspect_err(|_| self.failed.store(true, Ordering::SeqCst))?;
+        *child = Some(new);
+        // What did not work at first is worth a line, but it is no failure.
+        match (earlier, self.failed.swap(false, Ordering::SeqCst)) {
+            (Some(e), _) => guard_note(&format!("the {} needed another attempt to start: {e}", self.name)),
+            (None, true) => guard_note(&format!("the {} started after all", self.name)),
+            (None, false) => {}
+        }
+        Ok(())
     }
-    let child = std::process::Command::new(guard_program()?).arg(GUARD_ARG).arg(std::process::id().to_string()).spawn()?;
-    *started = Some(child);
-    Ok(())
+
+    /// Ends it: nothing is left for it to put back.
+    pub fn stop(&self) {
+        if let Some(mut c) = self.child.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
 }
 
-/// The guard runs from a copy under its own name. Whatever ends every `ace-rig.exe`, such as
-/// an installer closing a hung one, then leaves it alone.
-pub fn guard_program() -> std::io::Result<std::path::PathBuf> {
-    let own = std::env::current_exe()?;
-    let Some(base) = std::env::var_os("LOCALAPPDATA") else { return Ok(own) };
-    guard_copy(&own, &std::path::PathBuf::from(base).join("AceRig"))
+/// Adds a line to Ace Rig's log. Tests keep out of the real one.
+fn guard_note(text: &str) {
+    if !cfg!(test) {
+        crate::game::log(&crate::data_dir(), &format!("guard: {text}"));
+    }
 }
 
-/// A copy of `own` in `folder` that can be run. A name whose file is still in use, by an earlier
-/// guard that is finishing, will do if it is the same program; otherwise there is a second name.
+/// How long to wait before each further attempt, in milliseconds. What is in the way is gone in a
+/// moment, another Ace Rig at the same file or a scanner reading the new copy, and whoever asks
+/// must not be held up.
+const GUARD_WAITS_MS: [u64; 3] = [40, 80, 160];
+
+/// Both guards run from the one copy. Started together, one wrote the file the other was
+/// starting, or cleared it away: so one at a time, from the copy to the start.
+static GUARD_FILE: Mutex<()> = Mutex::new(());
+
+/// Starts a guard from its copy in `folder`. With what was started comes the failure of the
+/// attempt before, if it took more than one.
+fn started_from<T>(own: &std::path::Path, folder: &std::path::Path, start: impl FnMut(&std::path::Path) -> std::io::Result<T>, wait: impl FnMut(Duration)) -> std::io::Result<(T, Option<std::io::Error>)> {
+    let _one = GUARD_FILE.lock().unwrap_or_else(|e| e.into_inner());
+    start_from_copy(|| guard_copy(own, folder), start, wait)
+}
+
+/// Makes the copy and starts it, and does both again after a wait if either fails: a copy that
+/// was there may be gone by the time it is started.
+fn start_from_copy<T>(mut copy: impl FnMut() -> std::io::Result<std::path::PathBuf>, mut start: impl FnMut(&std::path::Path) -> std::io::Result<T>, mut wait: impl FnMut(Duration)) -> std::io::Result<(T, Option<std::io::Error>)> {
+    let (mut earlier, mut waits) = (None, GUARD_WAITS_MS.iter());
+    loop {
+        match copy().and_then(|program| start(&program)) {
+            Ok(started) => return Ok((started, earlier)),
+            Err(e) => match waits.next() {
+                Some(ms) => {
+                    earlier = Some(e);
+                    wait(Duration::from_millis(*ms));
+                }
+                None => return Err(e),
+            },
+        }
+    }
+}
+
+/// A copy of `own` in `folder` that can be run, under a name of its own: whatever ends every
+/// `ace-rig.exe`, such as an installer closing a hung one, then leaves the guard alone. A file
+/// that is the same program already is left as it is, in use or not. One that is another version
+/// and still in use, by an earlier guard that is finishing, leaves the second name.
 /// Never `own` itself: that guard would end together with Ace Rig when it matters.
 fn guard_copy(own: &std::path::Path, folder: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
     const NAMES: [&str; 2] = ["taskbar-guard.exe", "taskbar-guard-2.exe"];
     std::fs::create_dir_all(folder)?;
+    let ours = std::fs::read(own)?;
+    let same = |copy: &std::path::Path| copy.metadata().is_ok_and(|m| m.len() == ours.len() as u64) && std::fs::read(copy).is_ok_and(|b| b == ours);
     let mut result = Err(std::io::ErrorKind::NotFound.into());
     for copy in NAMES.map(|n| folder.join(n)) {
-        result = std::fs::copy(own, &copy).map(|_| copy.clone()).or_else(|e| match (std::fs::read(own), std::fs::read(&copy)) {
-            (Ok(a), Ok(b)) if a == b => Ok(copy),
-            _ => Err(e),
-        });
+        // Not written again when it need not be: a guard may run from it.
+        result = if same(&copy) { Ok(copy) } else { std::fs::copy(own, &copy).map(|_| copy) };
         if result.is_ok() {
             break;
         }
@@ -3110,6 +3186,148 @@ mod tests {
         assert_eq!(guard_copy(&own, &folder).unwrap(), first);
         assert!(!second.exists(), "cleaned up");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A folder for one test with Ace Rig's program in it, and where its guards go.
+    #[cfg(windows)]
+    fn guard_place(test: &str, program: &[u8]) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("ace-guard-{test}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let own = dir.join("ace-rig.exe");
+        std::fs::write(&own, program).unwrap();
+        (dir.clone(), own, dir.join("AceRig"))
+    }
+
+    /// Starts a program as far as its file goes: it must be there, and nobody may be writing it.
+    /// While it runs it can be read, but neither written nor deleted.
+    #[cfg(windows)]
+    fn run_guard(p: &std::path::Path) -> std::io::Result<(std::path::PathBuf, std::fs::File)> {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().read(true).share_mode(1).open(p).map(|f| (p.to_path_buf(), f))
+    }
+
+    #[cfg(windows)]
+    const IN_USE: Option<i32> = Some(32);
+
+    #[cfg(windows)]
+    #[test]
+    fn a_guard_starts_at_once_beside_one_of_the_version_before_and_with_one_of_its_own() {
+        let (dir, own, folder) = guard_place("beside", b"one");
+        let (first, second) = (folder.join("taskbar-guard.exe"), folder.join("taskbar-guard-2.exe"));
+        let never = |_| panic!("nothing to wait for");
+        // A clean start: not even the folder is there.
+        let (old, earlier) = started_from(&own, &folder, run_guard, never).unwrap();
+        assert!(old.0 == first && earlier.is_none());
+        // The installer has put a new Ace Rig there, and the old guard has not ended yet.
+        std::fs::write(&own, "two").unwrap();
+        let (taskbar, earlier) = started_from(&own, &folder, run_guard, never).unwrap();
+        assert!(taskbar.0 == second && earlier.is_none());
+        assert_eq!(std::fs::read(&second).unwrap(), b"two", "the guard is the program that asked for it");
+        // The other guard of the new one runs from the same file, which is in use by now.
+        let (style, earlier) = started_from(&own, &folder, run_guard, never).unwrap();
+        assert!(style.0 == second && earlier.is_none());
+        drop((old, taskbar, style));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn with_both_names_in_use_it_tries_a_few_times_and_fails_only_if_none_gets_free() {
+        let (dir, own, folder) = guard_place("both", b"one");
+        let (first, second) = (folder.join("taskbar-guard.exe"), folder.join("taskbar-guard-2.exe"));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(&first, "older").unwrap();
+        std::fs::write(&second, "old").unwrap();
+        let (older, old) = (run_guard(&first).unwrap(), run_guard(&second).unwrap());
+        let waited = std::cell::RefCell::new(Vec::new());
+        let failed = started_from(&own, &folder, run_guard, |d| waited.borrow_mut().push(d.as_millis() as u64)).unwrap_err();
+        assert_eq!(failed.raw_os_error(), IN_USE);
+        assert_eq!(*waited.borrow(), GUARD_WAITS_MS, "and it does not wait for long");
+        assert!(GUARD_WAITS_MS.iter().sum::<u64>() <= 300);
+        // The older one ends during the first wait.
+        let mut older = Some(older);
+        let (new, earlier) = started_from(&own, &folder, run_guard, |_| drop(older.take())).unwrap();
+        assert_eq!(new.0, first);
+        assert_eq!(earlier.unwrap().raw_os_error(), IN_USE, "what was in the way, for the log");
+        assert_eq!(std::fs::read(&first).unwrap(), b"one");
+        drop((old, new));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_copy_that_is_gone_when_it_is_to_start_is_made_again() {
+        let (dir, own, folder) = guard_place("gone", b"one");
+        let first = folder.join("taskbar-guard.exe");
+        // Another Ace Rig tidies it away between the copy and the start, once.
+        let mut tidied = false;
+        let start = |p: &std::path::Path| {
+            if !std::mem::replace(&mut tidied, true) {
+                std::fs::remove_file(p).unwrap();
+            }
+            run_guard(p)
+        };
+        let mut waits = 0;
+        let (new, earlier) = started_from(&own, &folder, start, |_| waits += 1).unwrap();
+        assert_eq!(earlier.unwrap().kind(), std::io::ErrorKind::NotFound);
+        assert!(new.0 == first && waits == 1 && std::fs::read(&first).unwrap() == b"one");
+        drop(new);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn two_guards_started_in_the_same_moment_both_run_from_the_one_copy() {
+        // Large enough that writing it takes a while, as the real one does.
+        let program: Vec<u8> = (0..4_000_000u32).map(|n| (n % 251) as u8).collect();
+        let (dir, own, folder) = guard_place("pair", &program);
+        let first = folder.join("taskbar-guard.exe");
+        for round in 0..20 {
+            let _ = std::fs::remove_dir_all(&folder);
+            let go = std::sync::Barrier::new(2);
+            let start = || {
+                go.wait();
+                started_from(&own, &folder, run_guard, |_| panic!("neither is in the other's way"))
+            };
+            let (a, b) = std::thread::scope(|s| {
+                let (a, b) = (s.spawn(start), s.spawn(start));
+                (a.join().unwrap(), b.join().unwrap())
+            });
+            for (guard, earlier) in [a.unwrap(), b.unwrap()] {
+                assert!(guard.0 == first && earlier.is_none(), "round {round}");
+            }
+            assert_eq!(std::fs::read(&first).unwrap(), program, "round {round}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_start_that_fails_is_tried_again_from_the_copy_and_the_last_failure_is_the_answer() {
+        use std::io::{Error, ErrorKind};
+        // Whether the copy and the start work, attempt by attempt.
+        let run = |copies: &[bool], starts: &[bool]| {
+            let (mut copies, mut starts) = (copies.iter(), starts.iter());
+            let (mut copied, mut waits) = (0, Vec::new());
+            let copy = || {
+                copied += 1;
+                if *copies.next().unwrap() { Ok(std::path::PathBuf::from("guard")) } else { Err(Error::new(ErrorKind::PermissionDenied, format!("copy {copied}"))) }
+            };
+            let mut began = 0;
+            let start = |_: &std::path::Path| {
+                began += 1;
+                if *starts.next().unwrap() { Ok(began) } else { Err(Error::new(ErrorKind::NotFound, format!("start {began}"))) }
+            };
+            let done = start_from_copy(copy, start, |d| waits.push(d.as_millis() as u64));
+            (done.map(|(n, e)| (n, e.map(|e| e.to_string()))).map_err(|e| e.to_string()), copied, waits)
+        };
+        assert_eq!(run(&[true], &[true]), (Ok((1, None)), 1, vec![]));
+        // In use at first, and free a moment later.
+        assert_eq!(run(&[false, true], &[true]), (Ok((1, Some("copy 1".into()))), 2, vec![40]));
+        // Copied, gone before it started, and copied again.
+        assert_eq!(run(&[true, true, true], &[false, false, true]), (Ok((3, Some("start 2".into()))), 3, vec![40, 80]));
+        assert_eq!(run(&[false, true, false, true], &[false, false]), (Err("start 2".into()), 4, vec![40, 80, 160]));
+        assert_eq!(run(&[false; 4], &[]), (Err("copy 4".into()), 4, vec![40, 80, 160]));
     }
     /// A second monitor to the left and higher up, at another scaling.
     const FAR: Rect = (-3840, -500, 0, 1660);
