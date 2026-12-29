@@ -60,6 +60,7 @@ body.dash .dash-tile .ace-cassette > .cassette-aperture > .btn { --key: clamp(52
 @container (max-height: 150px) { .dash-tile.kind-power > .plan-row { display: none; } }
 /* With both rows in a tile of two grid rows there is no room for the reason as well: the lit plan says it. */
 @container (max-height: 300px) { .dash-tile.kind-power > .plan-row ~ .why { display: none; } }
+@container (max-height: 380px) { .dash-tile.kind-power > .plan-two ~ .why { display: none; } }
 /* Two rows of plans and the power mode's row in a tile of two grid rows: the headings go, and
    the keys are the mixer's height. Where the plan in force leaves the power mode without a
    use, its dead keys go as well and the plans keep their heading. */
@@ -264,13 +265,14 @@ body.dash .dash-arrange-bar .ace-cassette > .cassette-aperture > .btn { min-heig
 body.dash[data-look="plain"] .dash-tile.card { background: var(--dash-ground, var(--bg-2)); border-color: var(--dash-line, var(--hairline)); }
 body.dash[data-look="dither"] { --dash-cut: polygon(12px 0, 100% 0, 100% calc(100% - 12px), calc(100% - 12px) 100%, 0 100%, 0 12px); --dash-cut-in: polygon(11px 0, 100% 0, 100% calc(100% - 11px), calc(100% - 11px) 100%, 0 100%, 0 11px); --dash-dither: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='56'%3E%3Cpath d='M0 0h2v2h-2zM2 0h2v2h-2zM4 0h2v2h-2zM6 0h2v2h-2zM2 2h2v2h-2zM6 2h2v2h-2zM0 4h2v2h-2zM2 4h2v2h-2zM4 4h2v2h-2zM6 4h2v2h-2zM2 6h2v2h-2zM6 6h2v2h-2zM0 8h2v2h-2zM2 8h2v2h-2zM4 8h2v2h-2zM2 10h2v2h-2zM6 10h2v2h-2zM0 12h2v2h-2zM4 12h2v2h-2zM6 12h2v2h-2zM2 14h2v2h-2zM6 14h2v2h-2zM0 16h2v2h-2zM4 16h2v2h-2zM2 18h2v2h-2zM6 18h2v2h-2zM0 20h2v2h-2zM4 20h2v2h-2zM2 22h2v2h-2zM6 22h2v2h-2zM0 24h2v2h-2zM4 24h2v2h-2zM2 26h2v2h-2zM0 28h2v2h-2zM4 28h2v2h-2zM6 30h2v2h-2zM0 32h2v2h-2zM4 32h2v2h-2zM0 36h2v2h-2zM4 36h2v2h-2zM0 40h2v2h-2zM4 44h2v2h-2zM0 48h2v2h-2z'/%3E%3C/svg%3E"); }
 body.dash[data-look="dither"] .dash-tile.card { position: relative; isolation: isolate; border: 0; border-radius: 0; box-shadow: none; background: var(--dash-line, var(--hairline)); clip-path: var(--dash-cut); }
-body.dash[data-look="dither"] .dash-tile.card::before { content: ""; position: absolute; inset: 2px; z-index: -2; background: linear-gradient(var(--dash-label, #ff7a45) 0 0) right 18px top 0 / 28px 4px no-repeat, var(--dash-ground, var(--bg-2)); clip-path: var(--dash-cut-in); pointer-events: none; }
+body.dash[data-look="dither"] .dash-tile.card::before { content: ""; position: absolute; inset: 2px; z-index: -2; background: var(--dash-ground, var(--bg-2)); clip-path: var(--dash-cut-in); pointer-events: none; }
 /* The shading: thick at the top of a tile and thinning out below. */
-body.dash[data-look="dither"] .dash-tile.card::after { content: ""; position: absolute; inset: 2px 2px auto 2px; height: 56px; z-index: -1; background: var(--accent); opacity: .34; -webkit-mask: var(--dash-dither) 0 0 / 8px 56px repeat-x; mask: var(--dash-dither) 0 0 / 8px 56px repeat-x; clip-path: polygon(11px 0, calc(100% - 50px) 0, calc(100% - 50px) 6px, calc(100% - 14px) 6px, calc(100% - 14px) 0, 100% 0, 100% 100%, 0 100%, 0 11px); pointer-events: none; }
+/* The band runs the whole width, and the tick is part of the same layer, so that it lies on the band whole. */
+body.dash[data-look="dither"] .dash-tile.card::after { content: ""; position: absolute; inset: 2px 2px auto 2px; height: 56px; z-index: -1; background: linear-gradient(var(--dash-label, #ff7a45) 0 0) right 18px top 0 / 28px 4px no-repeat, color-mix(in srgb, var(--accent) 34%, transparent); -webkit-mask: linear-gradient(#000 0 0) right 18px top 0 / 28px 4px no-repeat, var(--dash-dither) 0 0 / 8px 56px repeat-x; mask: linear-gradient(#000 0 0) right 18px top 0 / 28px 4px no-repeat, var(--dash-dither) 0 0 / 8px 56px repeat-x; clip-path: polygon(11px 0, 100% 0, 100% 100%, 0 100%, 0 11px); pointer-events: none; }
 body.dash[data-look="dither"] .dash-tile .pixel.label, body.dash[data-look="dither"] .dash-tile .metric-head .label, body.dash[data-look="dither"] .kind-chart .chart-words .label { color: var(--dash-label, #ff7a45); }
 body.dash[data-look="dither"] .kind-chart .big, body.dash[data-look="dither"] .dash-tile .screen-line > b, body.dash[data-look="dither"] .wx-now strong, body.dash[data-look="dither"] .timer-time { color: var(--dash-data, #3fe0d0); }
 /* The backing of a chart's words leaves the tick on the edge in view. */
-body.dash[data-look="dither"] .kind-chart .chart-words { clip-path: polygon(0 0, calc(100% - 52px) 0, calc(100% - 52px) 6px, 100% 6px, 100% 100%, 0 100%); }
+body.dash[data-look="dither"] .kind-chart .chart-words { background: linear-gradient(to bottom, transparent 6px, color-mix(in srgb, var(--dash-ground, var(--bg-2)) 86%, transparent) 6px, color-mix(in srgb, var(--dash-ground, var(--bg-2)) 86%, transparent) 62%, transparent); }
 body.dash[data-look="dither"] .kind-chart .big small { color: var(--muted); }
 body.dash[data-look="dither"] .dash-tile .screen-line.dragging > b { color: var(--ink); }
 body.dash[data-look="plain"] .dash-tile > .pixel.label { color: var(--dash-label, var(--muted)); }
