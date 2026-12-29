@@ -85,7 +85,7 @@ fn seen(e: &Engine, w: Win) -> (i32, i32, Vec<u32>) {
 fn covers_what_it_is_sure_of_and_leaves_the_rest() {
     private(|| {
         let mut other = Other::new();
-        let [plain, own_frame, dialog, popup, tool, stuck] = ["plain", "own-frame", "dialog", "popup", "tool", "stuck-for-good"].map(|k| other.open(k));
+        let [plain, own_frame, dialog, popup, tool, stuck] = ["plain", "own-frame", "dialog", "popup", "tool", "stuck-until-told"].map(|k| other.open(k));
         let no_max = Own::new(0, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, (900, 200, 1400, 500), true);
         let grey = Own::new(0, WS_OVERLAPPEDWINDOW, (900, 520, 1400, 800), true);
         unsafe { EnableMenuItem(GetSystemMenu(grey.w as HWND, 0), SC_CLOSE, MF_BYCOMMAND | MF_GRAYED) };
@@ -97,11 +97,16 @@ fn covers_what_it_is_sure_of_and_leaves_the_rest() {
 
         // One thread asks about one window at a time, in no order, and the stuck one holds it for
         // most of a second. So every answer that counts below is waited for, however late a slow
-        // PC makes it: the stuck one stays stuck, and no answer about it can change.
+        // PC makes it: the stuck one stays stuck, and no answer about it can change. A program
+        // that was too slow for both looks is left for a minute, so it is looked at again.
         let sure = [("plain", plain), ("dialog", dialog), ("no maximise", no_max.w), ("grey close", grey.w)];
         let answered = |e: &Engine, w: Win| e.style.covers.all.get(&w).is_some_and(|c| c.looks > 0 && !c.asked);
         let until = Instant::now() + Duration::from_secs(20);
         while Instant::now() < until && !(sure.iter().all(|s| covered(&e, s.1)) && cover(&e, own_frame).left.is_some() && answered(&e, stuck)) {
+            let unsure = |c: &Cover| c.left == Some(NOT_SURE) && !c.asked && c.soon == 0;
+            if sure.iter().any(|s| unsure(cover(&e, s.1))) && e.style.covers.all.values().all(|c| !c.asked) {
+                e.style.covers.look_again();
+            }
             live_on(&mut e, 100, plain);
         }
         println!("all covered {:?} after the look began", t.elapsed());
@@ -144,6 +149,14 @@ fn covers_what_it_is_sure_of_and_leaves_the_rest() {
         e.undo_all();
         assert!(overlays.iter().all(|o| !alive(*o)) && e.hooks.is_empty() && e.timer == 0 && e.style.covers.timer == 0);
         assert!(e.style.covers.left().is_empty());
+        // The question to the stuck one still holds a thread, and that counts for the next test
+        // too. Ended while stuck, its program can keep the thread waiting for a long time, so it
+        // answers first.
+        other.open("wake");
+        let until = Instant::now() + Duration::from_secs(10);
+        while !OPEN.lock().unwrap().is_empty() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
     });
 }
 
@@ -477,11 +490,20 @@ fn be_an_ace_rig_with_buttons() {
     let mut e = rig();
     put_on(&mut e, dress(Kind::Cassette), 0);
     // The window is the test's own, and in a full run that program has much else to do before it
-    // answers. So the buttons are waited for, however long they take on a busy PC.
+    // answers. So the buttons are waited for, however long they take on a busy PC. After two
+    // looks that came to nothing Ace Rig leaves a window be for a minute, so it is looked at again.
     let on = |e: &Engine| e.style.covers.all.values().find(|c| shown(c.overlay.0) && c.alpha > 0.0).map(|c| c.overlay.0);
     let until = Instant::now() + Duration::from_secs(20);
     while on(&e).is_none() && Instant::now() < until {
+        if e.style.covers.all.values().all(|c| !c.asked && c.soon == 0) {
+            e.style.covers.look_again();
+        }
         live_on(&mut e, 100, 0);
+    }
+    // A look makes the window draw itself anew. None is under way when the test hears of the
+    // overlay, or the picture it takes of the window next could catch it half drawn.
+    while e.style.covers.all.values().any(|c| c.asked) && Instant::now() < until {
+        live_on(&mut e, 50, 0);
     }
     let overlay = on(&e).unwrap_or(0);
     println!("\nwindow {overlay}");
@@ -500,7 +522,10 @@ fn a_crash_takes_the_overlays_along() {
         drop(rig);
         assert!(soon(|| !alive(overlay)), "the real buttons are there again");
         println!("gone within {:?}", t.elapsed());
-        assert_eq!(whole(own.w).2, before.2);
+        let after = whole(own.w);
+        let other: Vec<usize> = (0..before.2.len().min(after.2.len())).filter(|i| before.2[*i] != after.2[*i]).collect();
+        let at = |i: &usize| (*i as i32 % before.0, *i as i32 / before.0);
+        assert!(after.2 == before.2, "{} pixels of {:?} are not as before, from {:?} to {:?}", other.len(), (before.0, before.1), other.first().map(at), other.last().map(at));
     });
 }
 

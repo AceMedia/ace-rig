@@ -60,6 +60,9 @@ pub fn private(test: impl FnOnce() + Send + 'static) {
     }
 }
 
+/// Lets the windows that are stuck until told answer again.
+pub static WAKE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// A window with a thread of its own, as another program's would have.
 pub struct Own {
     pub w: Win,
@@ -73,14 +76,14 @@ impl Own {
     /// One of a certain class, which belongs to `behind` if that is not 0, and is seen only
     /// after `late` milliseconds.
     pub fn of(class: &str, behind: Win, late: u64, ex: u32, st: u32, r: Rect, pump: bool) -> Own {
-        Own::made(class, behind, late, ex, st, r, Duration::from_secs(if pump { 0 } else { 4 }))
+        Own::made(class, behind, late, ex, st, r, Duration::from_secs(if pump { 0 } else { 4 }), false)
     }
-    /// One that answers nothing for as long as it is there, where four seconds would be a race
-    /// with what is asked of it.
-    pub fn stuck_for_good(st: u32, r: Rect) -> Own {
-        Own::made("AceRigToolsTest", 0, 0, 0, st, r, Duration::from_secs(3600))
+    /// One that answers nothing until `WAKE` says so, where four seconds would be a race with
+    /// what is asked of it.
+    pub fn stuck_until_told(st: u32, r: Rect) -> Own {
+        Own::made("AceRigToolsTest", 0, 0, 0, st, r, Duration::ZERO, true)
     }
-    fn made(class: &str, behind: Win, late: u64, ex: u32, st: u32, r: Rect, stuck: Duration) -> Own {
+    fn made(class: &str, behind: Win, late: u64, ex: u32, st: u32, r: Rect, stuck: Duration, until_told: bool) -> Own {
         let class = class.to_string();
         let (tell, told) = channel();
         std::thread::spawn(move || unsafe {
@@ -112,6 +115,9 @@ impl Own {
                 ShowWindow(w, SW_SHOWNOACTIVATE);
             }
             std::thread::sleep(stuck);
+            while until_told && !WAKE.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
             let mut m: MSG = std::mem::zeroed();
             while GetMessageW(&mut m, std::ptr::null_mut(), 0, 0) > 0 {
                 DispatchMessageW(&m);
