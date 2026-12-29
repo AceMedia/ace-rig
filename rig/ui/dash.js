@@ -351,13 +351,28 @@ function weatherParts(w, town, t) {
 }
 
 // ---------- timers ----------
-// A count is this window's own: `counting` holds one for each timer tile, by its page and id, and
-// is kept between two runs, so a timer that was going still ends when it should. `opt` is the
-// minutes the tile was set to when the count began.
+// A count is this window's own: `counting` holds one for each timer tile and is kept between
+// two runs, so a timer that was going still ends when it should. `opt` is the minutes the tile
+// was set to when the count began. A count goes by an id of the tile's own, kept with the tile
+// as its `key`, so that removing a page or another tile never hands it to a different timer.
 try { counting = JSON.parse(localStorage.getItem('timers')) || {}; } catch { counting = {}; }
 const timersKeep = () => { try { localStorage.setItem('timers', JSON.stringify(counting)); } catch { /* it lasts as long as the window then */ } };
+const timerTiles = () => pages.flatMap((p, i) => p.tiles.filter((t) => t.kind === 'timer').map((t) => [t, i]));
+// The tile's own id, given when it is first met. A count from before there were such ids, kept
+// by page and tile, comes along.
+function timerKey(t, p = at) {
+  const taken = timerTiles().filter(([o]) => o !== t).map(([o]) => o.options?.key);
+  let k = t.options?.key;
+  if (typeof k === 'string' && k && !taken.includes(k)) return k;
+  do { k = 'k' + Math.random().toString(36).slice(2, 10); } while (taken.includes(k) || counting[k]);
+  t.options = { ...t.options, key: k };
+  const old = `${p}:${t.id}`;
+  if (counting[old]) { counting[k] = counting[old]; delete counting[old]; timersKeep(); }
+  save();
+  return k;
+}
 function timerOf(t, p = at) {
-  const up = dashOption(t, 'counts') === 'up', opt = up ? 0 : Number(dashOption(t, 'minutes')) || 5, id = `${p}:${t.id}`;
+  const up = dashOption(t, 'counts') === 'up', opt = up ? 0 : Number(dashOption(t, 'minutes')) || 5, id = timerKey(t, p);
   let s = counting[id];
   // One that stands still follows the tile when it is set to count another way or from another number.
   if (!s || s.up !== up || (!s.at && s.opt !== opt)) s = counting[id] = { up, opt, ms: opt * 60000, at: 0 };
@@ -370,7 +385,7 @@ function timerGo(t) {
   else { if (s.done || (!s.up && s.ms <= 0)) { s.ms = s.opt * 60000; s.done = false; } s.at = now; }
   timersKeep(); timersDraw();
 }
-function timerReset(t) { delete counting[`${at}:${t.id}`]; timersKeep(); timersDraw(); }
+function timerReset(t) { delete counting[timerKey(t)]; timersKeep(); timersDraw(); }
 // A minute more or less, also while it runs. Never under a minute by hand, nor over ten hours.
 function timerStep(t, by) {
   const s = timerOf(t), now = Date.now(), left = dashTimerNow(s, now);
@@ -384,8 +399,10 @@ function timerStep(t, by) {
 function timersTick() {
   const now = Date.now();
   let changed = false;
+  // Each timer has its id by now, and a count that came by page and tile has moved to it.
+  const all = timerTiles().map(([t, p]) => [arranging ? t.options?.key : timerKey(t, p), t, p]);
   for (const [id, s] of Object.entries(counting)) {
-    const cut = id.indexOf(':'), p = Number(id.slice(0, cut)), t = pages[p]?.tiles.find((x) => x.id === id.slice(cut + 1) && x.kind === 'timer');
+    const [, t, p] = all.find(([k]) => k === id) || [];
     if (!t) { if (pages.length && !arranging) { delete counting[id]; changed = true; } continue; }
     if (!s.up && s.at && now - s.at >= s.ms) {
       s.ms = 0; s.at = 0; s.done = true; changed = true;
