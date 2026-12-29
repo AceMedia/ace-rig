@@ -114,9 +114,11 @@ mod tests {
     fn an_answer_that_does_not_come_is_not_waited_for_and_not_asked_again() {
         static ASKED: AtomicUsize = AtomicUsize::new(0);
         let (free, held) = mpsc::channel::<()>();
+        let (began, begins) = mpsc::channel();
         let a = Asker::new("test-asker", move || {
             let n = ASKED.fetch_add(1, Ordering::SeqCst);
             if n == 1 {
+                began.send(()).unwrap();
                 held.recv().unwrap();
             }
             n
@@ -129,10 +131,17 @@ mod tests {
             assert_eq!(a.get(short, Duration::ZERO), None);
         }
         assert!(begun.elapsed() < Duration::from_secs(4));
+        // Its thread may be late to the question on a busy PC: counted once it has got there.
+        begins.recv_timeout(long).unwrap();
         assert_eq!(ASKED.load(Ordering::SeqCst), 2);
         free.send(()).unwrap();
-        // The late answer counts, and then it goes on.
-        assert_eq!(a.get(long, long), Some(1));
+        // The late answer counts. Seen where it is kept: to ask here would be a race with the
+        // asker's thread, and get this answer or already the next.
+        let heard = a.heard.0.lock().unwrap();
+        let (heard, _) = a.heard.1.wait_timeout_while(heard, long, |h| h.asking).unwrap();
+        assert_eq!(heard.last.as_ref().map(|l| l.0), Some(1));
+        drop(heard);
+        // And then it goes on.
         assert_eq!(a.get(long, long), Some(2));
     }
 }

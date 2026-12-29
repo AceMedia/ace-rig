@@ -147,26 +147,17 @@ fn recover(file: &Path, by: Option<u32>) -> Option<&'static str> {
 // ---------- the guard ----------
 
 const GUARD: &str = "--style-guard";
-static GUARDING: Mutex<Option<std::process::Child>> = Mutex::new(None);
+static GUARDING: crate::taskbar::Guard = crate::taskbar::Guard::new(GUARD, "guard that puts windows back");
 
 /// Starts a second, windowless Ace Rig that waits for this one to end, however it ends, and
 /// then puts windows back. It is the program the taskbar's guard uses.
 fn start_guard() -> Result<(), String> {
-    let mut held = GUARDING.lock().unwrap_or_else(|e| e.into_inner());
-    if held.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None))) {
-        return Ok(());
-    }
-    let child = crate::taskbar::guard_program().and_then(|p| std::process::Command::new(p).arg(GUARD).arg(std::process::id().to_string()).spawn());
-    *held = Some(child.map_err(|e| format!("The guard that puts windows back after a crash did not start: {e}"))?);
-    Ok(())
+    GUARDING.start().map_err(|e| format!("The guard that puts windows back after a crash did not start: {e}"))
 }
 
 /// Nothing is left to put back.
 fn stop_guard() {
-    if let Some(mut c) = GUARDING.lock().unwrap_or_else(|e| e.into_inner()).take() {
-        let _ = c.kill();
-        let _ = c.wait();
-    }
+    GUARDING.stop();
 }
 
 fn guard(pid: u32, file: &Path) {
