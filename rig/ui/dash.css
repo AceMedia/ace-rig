@@ -207,6 +207,9 @@ body.dash .kind-mixer .sound-row .ace-cassette > .cassette-aperture > .btn { --k
 .note-write :is(input, textarea) { box-sizing: border-box; width: 100%; padding: 10px 12px; background: var(--bg); color: var(--ink); border: 1px solid var(--hairline); border-radius: 0; font: inherit; font-size: 17px; line-height: 1.35; outline: none; }
 .note-write :is(input, textarea):focus { border-color: var(--accent); }
 .note-write textarea { height: min(330px, 46vh); resize: none; }
+.note-write > .why { -webkit-line-clamp: 6; }
+.town-found { display: grid; gap: 8px; max-height: min(260px, 36vh); overflow-y: auto; touch-action: pan-y; }
+body.dash .note-write .town-found .btn.btn { min-height: 56px; justify-content: flex-start; text-align: left; }
 /* A terminal: always light letters on a dark ground, whatever the theme. Its edge lights while
    it has the keyboard. */
 .dash-tile > .term-screen { flex: 1 1 0; min-height: 0; }
