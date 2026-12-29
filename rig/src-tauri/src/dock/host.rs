@@ -9,6 +9,7 @@
 //! take a second.
 
 use super::apps::{self, Act, App, Press, Window};
+use super::click::Way;
 use super::grow::{Swell, Times};
 use super::ink::{self, Ink, Layer};
 use super::keys::{self, Key, Stop};
@@ -20,6 +21,7 @@ use super::paint::{Canvas, Painter};
 use super::pc::{self, Do, Known, Pc};
 use super::pieces::{self, Facts, Tap, Target, Then, Tray};
 use super::pixels::{Pixels, WIDEST};
+use super::press::Sink;
 use super::preview::{tile_at, Preview};
 use super::reader::{self, Board};
 use super::scene::{self, beside, item, plate, Cell, Face, Node, Plate, What};
@@ -69,6 +71,9 @@ pub enum Ask {
     Pin(Pin),
     Unpin(String),
     Problem(String),
+    /// The sound of an item that the user presses or lets go. The drawing thread asks for it, so
+    /// the answer must not wait.
+    Click(Way),
 }
 
 /// What the host is told from outside.
@@ -254,7 +259,7 @@ impl Host {
         let (s, w) = (shared.clone(), work.clone());
         let a = ask.clone();
         let drawing = named("dock").spawn(move || {
-            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&s, &w, &tray, &tell, &up, &news)));
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&s, &w, &tray, &tell, &up, &news, &*a)));
             let _ = (w.send(Job::Stop), tray.send(TrayJob::Stop), tell.send(Tell::Stop));
             s.usable.store(false, Ordering::SeqCst);
             super::set_parts(Vec::new());
@@ -700,6 +705,18 @@ fn real_pointer() -> (i32, i32) {
     (p.x, p.y)
 }
 
+/// Whether the main button of the mouse is down now, whichever window that is told to. For Windows'
+/// question a mouse with its buttons swapped still has them where they are.
+fn left_down() -> bool {
+    // The tests press by message only.
+    #[cfg(test)]
+    return true;
+    #[cfg(not(test))]
+    unsafe {
+        GetAsyncKeyState(if GetSystemMetrics(SM_SWAPBUTTON) != 0 { VK_RBUTTON } else { VK_LBUTTON } as i32) < 0
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Button {
     Left,
@@ -946,6 +963,10 @@ struct Desk<'a> {
     /// Windows that flash, and since when.
     attention: Vec<(isize, u64)>,
     pressed: Option<(Button, Spot)>,
+    /// The item that is down under a press, or on its way up again.
+    sink: Option<(Spot, Sink)>,
+    /// The way down was heard and the way up not yet.
+    owed: bool,
     hover: Option<(Spot, u64)>,
     /// Pressed, so its preview does not come up again until the pointer has been elsewhere.
     quiet: Option<Spot>,
@@ -966,12 +987,13 @@ struct Desk<'a> {
     tell: &'a Sender<Tell>,
     shared: &'a Shared,
     news: &'a dyn Fn(),
+    ask: &'a dyn Fn(Ask),
     /// When the full-screen windows were last looked for, and the screen the one in front fills.
     looked_full: u64,
     filled: Option<Rect>,
 }
 
-fn run(shared: &Shared, work: &Sender<Job>, tray: &Sender<TrayJob>, tell: &Sender<Tell>, up: &Sender<Result<(), String>>, news: &dyn Fn()) -> Result<(), String> {
+fn run(shared: &Shared, work: &Sender<Job>, tray: &Sender<TrayJob>, tell: &Sender<Tell>, up: &Sender<Result<(), String>>, news: &dyn Fn(), ask: &dyn Fn(Ask)) -> Result<(), String> {
     #[cfg(test)]
     tests::enter();
     // start reports this one, so the thread does not.
@@ -1016,6 +1038,8 @@ fn run(shared: &Shared, work: &Sender<Job>, tray: &Sender<TrayJob>, tell: &Sende
         screens: shell::screens(),
         attention: Vec::new(),
         pressed: None,
+        sink: None,
+        owed: false,
         hover: None,
         quiet: None,
         open: None,
@@ -1032,6 +1056,7 @@ fn run(shared: &Shared, work: &Sender<Job>, tray: &Sender<TrayJob>, tell: &Sende
         tell,
         shared,
         news,
+        ask,
         looked_full: 0,
         filled: None,
     };
@@ -1214,7 +1239,7 @@ impl Desk<'_> {
         let was: HashMap<String, (Part, f32)> = self.strips.iter().flat_map(|s| &s.groups).map(|g| (g.id.clone(), (g.part, g.far))).collect();
         self.strips.clear();
         self.close_preview();
-        (self.hover, self.pressed) = (None, None);
+        (self.hover, self.pressed, self.sink) = (None, None, None);
         // Its windows go, and the one that had the keyboard with them.
         self.leave(true);
         self.animate = shell::animations();
@@ -1433,6 +1458,11 @@ impl Desk<'_> {
         }
         self.jumps.retain(|j| j.height(now).is_some());
         let mut needs = 0;
+        // Let go beside the dock, and no window of ours is told of it.
+        let pressing = self.pressed.as_ref().filter(|p| p.0 == Button::Left && left_down()).map(|p| p.1.clone());
+        if pressing.is_none() {
+            self.let_go();
+        }
         // A look round the corner and not more: the mark on the icon stays.
         let news = self.attention.iter().any(|a| now < a.1 + PEEK_MS);
         let visits: Vec<Rect> = if taskbar::visiting() { taskbar::bars_now().into_iter().filter_map(|b| b.rect).collect() } else { Vec::new() };
@@ -1449,6 +1479,19 @@ impl Desk<'_> {
                 let shown = if g.now.is_empty() { rest } else { &g.now };
                 let hit = if here && g.far > 0.0 { s.strip.hit(shown, at) } else { None };
                 let held = hit.is_some() || self.open.as_ref().is_some_and(|(o, _)| o.strip == sn && o.group == gn) || self.pressed.as_ref().is_some_and(|(_, p)| p.strip == sn && p.group == gn);
+                // Off it with the button still down it comes up, as letting go there does nothing.
+                let mut press = None;
+                if let Some((p, sink)) = self.sink.as_mut().filter(|(p, _)| p.strip == sn && p.group == gn) {
+                    let on = pressing.as_ref() == Some(p) && hit == Some(p.hit);
+                    let far = sink.step(on, now, self.animate);
+                    busy |= far.is_some() && sink.moves(on);
+                    if let (Hit::Item(n), Some(far)) = (p.hit, far) {
+                        press = Some((n, far));
+                    }
+                    if far.is_none() && pressing.is_none() {
+                        self.sink = None;
+                    }
+                }
                 let around = Around {
                     touching: here && (whole || (across <= EDGE && s.zones[gn].is_some_and(|z| along >= z.0 && along <= z.1))) && !rest.is_empty(),
                     held,
@@ -1485,7 +1528,7 @@ impl Desk<'_> {
                     let lifts: Vec<f32> = if self.jumps.is_empty() { Vec::new() } else { g.cells.iter().map(|c| jump(c).map_or(0.0, |h| h * scene::JUMP * s.strip.icon)).collect() };
                     busy |= !self.jumps.is_empty() && g.cells.iter().any(|c| jump(c).is_some());
                     let chosen = self.keys.as_ref().and_then(|k| k.at.as_ref()).filter(|at| at.0 == g.id).and_then(|at| g.cells.iter().position(|c| key_of(c) == at.1));
-                    scene::Group { id: &g.id, strip: &s.strip, laid: &g.now, cells: &cells, plate: g.plate.as_ref(), pieces: &g.pieces, far: g.far, scale: s.scale, text_size: s.text, ink: g.ink, inks: &g.inks, accent: self.accent, lifts: &lifts, chosen, moving: self.animate }.nodes(s.halo, &mut nodes);
+                    scene::Group { id: &g.id, strip: &s.strip, laid: &g.now, cells: &cells, plate: g.plate.as_ref(), pieces: &g.pieces, far: g.far, scale: s.scale, text_size: s.text, ink: g.ink, inks: &g.inks, accent: self.accent, lifts: &lifts, press, chosen, moving: self.animate }.nodes(s.halo, &mut nodes);
                     needs |= g.needs;
                 }
                 // The part that takes the pointer. Pushed against the edge it still counts.
@@ -1762,7 +1805,13 @@ impl Desk<'_> {
                 // The pictures of windows are for the pointer. The menu has them as lines.
                 let many = matches!(self.cell(&spot), Some((_, Target::App(id), _)) if self.app(id).is_some_and(|a| a.windows.len() > 1));
                 self.leave(true);
-                self.press_at(&spot, if key == Key::Menu || many { Button::Right } else { Button::Left }, shared);
+                let b = if key == Key::Menu || many { Button::Right } else { Button::Left };
+                if b == Button::Left {
+                    // Enter is a press of the user's too. The dock goes with it, so it is only heard.
+                    (self.ask)(Ask::Click(Way::Down));
+                    (self.ask)(Ask::Click(Way::Up));
+                }
+                self.press_at(&spot, b, shared);
             }
             _ => {
                 let all: Vec<Stop> = stops.iter().map(|s| s.0.clone()).collect();
@@ -1770,6 +1819,22 @@ impl Desk<'_> {
                     self.go_to(to, &stops, now_ms());
                 }
             }
+        }
+    }
+
+    /// The left button went down on something that can be pressed.
+    fn goes_down(&mut self, spot: &Spot) {
+        if self.cell(spot).is_some_and(|c| c.1 != Target::None) {
+            self.sink = Some((spot.clone(), Sink::new(now_ms())));
+            self.owed = true;
+            (self.ask)(Ask::Click(Way::Down));
+        }
+    }
+
+    /// And up again, wherever that was. Heard once for each way down.
+    fn let_go(&mut self) {
+        if std::mem::take(&mut self.owed) {
+            (self.ask)(Ask::Click(Way::Up));
         }
     }
 
@@ -1817,6 +1882,13 @@ impl Desk<'_> {
     /// keyboard gets it back, unless what was chosen opens something.
     fn menu(&mut self, owner: HWND, lines: &[&str], at: (i32, i32), opens: impl Fn(usize) -> bool, shared: &Shared) -> Option<usize> {
         self.close_preview();
+        // Nothing is drawn while a menu is open, so what was pressed for it is put back up first.
+        // If that goes wrong, the next round finds it too.
+        if self.sink.take().is_some() {
+            let _ = self.frame(now_ms());
+        }
+        // And its way up is heard now, not when the menu closes.
+        self.let_go();
         shared.menu.store(true, Ordering::SeqCst);
         let (chosen, front) = show_menu(owner, lines, at);
         shared.beat.store(now_ms(), Ordering::SeqCst);
@@ -1916,9 +1988,14 @@ impl Desk<'_> {
             Event::Down(b, at) => {
                 self.leave(true);
                 self.pressed = self.spot_of(window, at).map(|s| (b, s));
+                if let Some((Button::Left, s)) = self.pressed.clone() {
+                    self.goes_down(&s);
+                }
             }
             Event::Up(b, at) => {
                 let was = self.pressed.take();
+                // Before anything is opened by it, which may be a menu that stays.
+                self.let_go();
                 let Some(spot) = self.spot_of(window, at) else { return Ok(()) };
                 // As with any button: let go somewhere else and nothing happens.
                 if was.is_some_and(|(with, s)| with == b && s == spot) {
@@ -2202,6 +2279,14 @@ pub(super) mod tests {
         }
     }
     static TRAYED: Mutex<Vec<(String, TrayAction)>> = Mutex::new(Vec::new());
+    /// The clicks that were asked for. None is played.
+    static HEARD: Mutex<Vec<Way>> = Mutex::new(Vec::new());
+
+    fn heard(a: Ask) {
+        if let Ask::Click(way) = a {
+            locked(&HEARD).push(way);
+        }
+    }
 
     const TIMES: HideOptions = HideOptions { reveal_ms: 0, linger_ms: 100, slide_ms: 120 };
 
@@ -2228,9 +2313,10 @@ pub(super) mod tests {
             let screen = shell::screens().into_iter().find(|s| s.1).unwrap().0;
             point_at(((screen.0 + screen.2) / 2, (screen.1 + screen.3) / 2));
             locked(&TRAYED).clear();
+            locked(&HEARD).clear();
             let ended = Arc::new(AtomicBool::new(false));
             let e = ended.clone();
-            let host = Host::start(Orders { dock, times: TIMES }, Arc::new(FakeTray), Arc::new(FakePc), |_| {}, move || e.store(true, Ordering::SeqCst), || NEWS.store(NEWS.load(Ordering::SeqCst) + 1, Ordering::SeqCst)).unwrap();
+            let host = Host::start(Orders { dock, times: TIMES }, Arc::new(FakeTray), Arc::new(FakePc), heard, move || e.store(true, Ordering::SeqCst), || NEWS.store(NEWS.load(Ordering::SeqCst) + 1, Ordering::SeqCst)).unwrap();
             Run { host: Some(host), ended, screen }
         }
         fn beats(&self) -> bool {
@@ -2419,6 +2505,34 @@ pub(super) mod tests {
         });
     }
 
+    #[test]
+    fn a_press_on_an_item_is_heard_going_down_and_coming_up() {
+        with_dock("dock-click", |all| {
+            let run = Run::start(all, side(Show::Always, Show::Always));
+            soon("it stands", || shown(TOUCH_CLASS).len() == 2);
+            let (tray, r) = shown(TOUCH_CLASS).into_iter().max_by_key(|t| t.1 .1).unwrap();
+            let one = ((r.0 + r.2) / 2, r.1 + 30);
+            point_at(one);
+            std::thread::sleep(Duration::from_millis(300));
+            click(tray, one, WM_MOUSEWHEEL, WM_NULL);
+            click(tray, one, WM_MBUTTONDOWN, WM_MBUTTONUP);
+            soon("the tray hears the middle button", || locked(&TRAYED).iter().any(|t| t.1 == TrayAction::MiddleClick));
+            assert!(locked(&HEARD).is_empty(), "neither the pointer, the wheel nor another button");
+            click(tray, one, WM_LBUTTONDOWN, WM_NULL);
+            soon("down", || locked(&HEARD).as_slice() == [Way::Down]);
+            std::thread::sleep(Duration::from_millis(200));
+            assert_eq!(locked(&HEARD).as_slice(), [Way::Down], "not before it is let go");
+            click(tray, one, WM_NULL, WM_LBUTTONUP);
+            soon("and up", || locked(&HEARD).as_slice() == [Way::Down, Way::Up]);
+            // At the end of the group, which has grown meanwhile, there is nothing to press.
+            let r = shown(TOUCH_CLASS).into_iter().find(|t| t.0 == tray).unwrap().1;
+            click(tray, (one.0, r.1 + 2), WM_LBUTTONDOWN, WM_LBUTTONUP);
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(locked(&HEARD).len(), 2);
+            run.stop();
+        });
+    }
+
     /// A volume control in the middle that hides, and nothing else.
     fn only_volume(show: Show) -> Dock {
         let mut dock = side(show, show);
@@ -2472,6 +2586,7 @@ pub(super) mod tests {
             std::thread::sleep(Duration::from_millis(100));
             key(0x0d);
             soon("Enter presses it", || locked(&TRAYED).as_slice() == [("one".to_string(), TrayAction::LeftClick)]);
+            assert_eq!(locked(&HEARD).as_slice(), [Way::Down, Way::Up]);
             soon("and all of it goes again", || shown(TOUCH_CLASS).is_empty() && shown(PREVIEW_CLASS).is_empty());
             call();
             soon("once more", || shown(TOUCH_CLASS).len() == 2);
