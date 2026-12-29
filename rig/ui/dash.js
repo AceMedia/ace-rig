@@ -435,7 +435,9 @@ const TILES = {
       // balanced plan uses: with another plan picked, the mode's keys are plainly off.
       // Three to a row, so that a name has room: a PC with AMD's plans has six.
       const names = p.plans.map((x) => [x.guid, x.name.replace(/^AMD Ryzen\S*\s+/i, 'Ryzen ')]), plans = [];
-      if (names.length > 1) for (let i = 0; i < names.length; i += 3) plans.push(...chooser('plan', 'Power plan', names.slice(i, i + 3), p.plans.find((x) => x.active)?.guid ?? null, (v) => quickDo('quick_power_plan', { guid: v }), !!p.plan_off || wait).slice(i ? 1 : 0));
+      // More than three share one recess, three to a row, like the keys of a keyboard.
+      if (names.length > 1) plans.push(...chooser('plan', 'Power plan', names, p.plans.find((x) => x.active)?.guid ?? null, (v) => quickDo('quick_power_plan', { guid: v }), !!p.plan_off || wait));
+      if (names.length > 3) plans.at(-1).classList.add('plan-grid');
       plans.forEach((n) => { n.classList.add('plan-row'); n.classList.toggle('plan-two', names.length > 3); });
       const dead = !!p.mode_off;
       const active = names.find(([guid]) => guid === p.plans.find((x) => x.active)?.guid)?.[1];
