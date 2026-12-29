@@ -85,7 +85,8 @@ function part(p, kind, more = {}) {
     localName: { box: 'input', slider: 'input', text: 'input', list: 'select', tile: 'button', label: 'label' }[kind],
     getAttribute: (n) => (n === 'aria-disabled' ? more.off || null : null),
     matches: (s) => (kind === 'box' ? s.includes('checkbox') : kind === 'tile' ? s.includes('[role="radio"]') && !s.includes('input') : false),
-    closest: (s) => (s === '[role="radiogroup"]' ? group : e),
+    // Not one of the kit's keys, which the page would give a click of its own a moment later.
+    closest: (s) => (s === '[role="radiogroup"]' ? group : s === '.btn' ? null : e),
   }, more.disabled ? { disabled: true } : {}, more.control ? { control: more.control } : {});
 }
 const settled = () => new Promise((r) => setTimeout(r, 0));
