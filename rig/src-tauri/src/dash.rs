@@ -162,6 +162,76 @@ pub fn pages(v: &serde_json::Value) -> Option<Vec<Page>> {
     Some(v.as_array()?.iter().filter_map(page).collect())
 }
 
+/// How the dashboard looks: its style, and colours of the user's own. An empty colour is the
+/// theme's.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct Look {
+    /// One of `STYLES`.
+    pub style: String,
+    /// What is lit and drawn in colour.
+    pub accent: String,
+    /// The ground of a tile.
+    pub ground: String,
+    /// The line around a tile.
+    pub line: String,
+}
+
+/// "dither" has cut corners and dithered shading; "plain" is the look from before there were two.
+pub const STYLES: [&str; 2] = ["dither", "plain"];
+
+impl Default for Look {
+    fn default() -> Look {
+        Look { style: STYLES[0].into(), accent: String::new(), ground: String::new(), line: String::new() }
+    }
+}
+
+impl Look {
+    /// A style there is, and colours that are colours and nothing else a page could be handed.
+    pub fn tidy(mut self) -> Look {
+        if !STYLES.contains(&self.style.as_str()) {
+            self.style = STYLES[0].into();
+        }
+        for c in [&mut self.accent, &mut self.ground, &mut self.line] {
+            *c = c.to_ascii_lowercase();
+            if !(c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|d| d.is_ascii_hexdigit())) {
+                c.clear();
+            }
+        }
+        self
+    }
+}
+
+pub fn look_lenient<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Look, D::Error> {
+    Ok(serde_json::from_value::<Look>(serde_json::Value::deserialize(d)?).unwrap_or_default().tidy())
+}
+
+#[tauri::command]
+pub fn dash_look(app: AppHandle) -> Look {
+    app.state::<AppState>().settings.lock().unwrap().dash_look.clone()
+}
+
+/// The look, from the Dashboard page or from the dashboard's own menu. Both hear it as the
+/// event "dash-look".
+#[tauri::command(async)]
+pub fn dash_look_set(app: AppHandle, window: WebviewWindow, look: Look) -> Result<Look, String> {
+    if window.label() != LABEL {
+        crate::only_main(&window)?;
+    }
+    let look = look.tidy();
+    {
+        let st = app.state::<AppState>();
+        let mut s = st.settings.lock().unwrap();
+        let before = std::mem::replace(&mut s.dash_look, look.clone());
+        if let Err(e) = crate::store_settings(&s) {
+            s.dash_look = before;
+            return Err(e);
+        }
+    }
+    let _ = app.emit("dash-look", &look);
+    Ok(look)
+}
+
 static UP: AtomicBool = AtomicBool::new(false);
 
 /// The dashboard is on a screen now, so somebody may be reading it.
@@ -448,6 +518,18 @@ pub fn dash_timer_done(app: AppHandle, window: WebviewWindow) -> Result<(), Stri
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_look_is_a_style_there_is_and_colours_that_are_colours() {
+        assert_eq!(Look::default().style, "dither");
+        let l = Look { style: "neon".into(), accent: "#FF4FD8".into(), ground: "red".into(), line: "#12345g".into() }.tidy();
+        assert_eq!(l, Look { style: "dither".into(), accent: "#ff4fd8".into(), ground: String::new(), line: String::new() });
+        assert_eq!(Look { style: "plain".into(), ..Look::default() }.tidy().style, "plain");
+        // A colour is never a way to hand a page anything else.
+        assert_eq!(Look { accent: "#fff;x".into(), ..Look::default() }.tidy().accent, "");
+        let read = |v: serde_json::Value| look_lenient(v).unwrap();
+        assert_eq!(read(serde_json::json!("nonsense")), Look::default());
+        assert_eq!(read(serde_json::json!({ "style": "plain", "accent": "#00ff00" })), Look { style: "plain".into(), accent: "#00ff00".into(), ..Look::default() });
+    }
     fn place(id: &str, rect: Rect, work: Rect) -> Place {
         Place { id: id.into(), name: "Screen".into(), rect, work, main: false }
     }

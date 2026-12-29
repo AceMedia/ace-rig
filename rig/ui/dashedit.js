@@ -283,11 +283,36 @@ function dashDraw() {
       plan,
       el('p', { class: 'muted dash-plan-help' }, p.tiles.length ? 'Press a tile to choose it. Drag it to move it, and its lower right corner to resize it. On the dashboard itself, right-click, or hold a finger still for a moment, for a menu: on a tile for what it shows and its size, elsewhere for adding tiles and arranging.' : 'This page is empty. Add a tile below.'),
       el('div', { class: 'field stack' }, el('div', {}, el('div', { class: 'name' }, 'Add a tile'), el('div', { class: 'help' }, 'It goes where there is room, and can be moved from there.')), el('div', { class: 'actions dash-adders' }, adders))),
+    ...lookRows(),
     ...(picked ? dashOptions(picked) : []),
     ...deckRows(),
     ...noteRows(),
     ...assistRows(),
     el('p', { class: 'muted' }, 'On a touchscreen, Windows sends touches to the main screen until it knows which screen is the touchscreen: in Control Panel, open Tablet PC Settings and press Setup. The dashboard works by mouse all the same.')].filter(Boolean));
+}
+
+// How the dashboard looks: its style and colours of the user's own.
+let dashLook = null;
+async function lookSave(change) {
+  try { dashLook = await invoke('dash_look_set', { look: { ...dashLook, ...change } }); } catch (e) { toast(e, true); }
+  dashRedraw();
+}
+function lookRows() {
+  if (!dashLook) return [];
+  const style = el('div', { class: 'chooser' }, cassette([['dither', 'Dithered'], ['plain', 'Plain']].map(([v, text]) => { const b = key(text, () => lookSave({ style: v })); b.setAttribute('aria-pressed', String(dashLook.style === v)); return b; })));
+  const colour = (name, label, help) => {
+    const input = el('input', { type: 'color', 'aria-label': label });
+    input.value = dashLook[name] || '#808080';
+    input.addEventListener('change', () => lookSave({ [name]: input.value }));
+    return el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, label), el('div', { class: 'help' }, help + (dashLook[name] ? '' : ' Now the theme\u2019s own.'))),
+      el('div', { class: 'actions end' }, input, dashLook[name] ? cassette(key('Theme\u2019s own', () => lookSave({ [name]: '' }), 'btn-ghost')) : null));
+  };
+  return [el('h2', { class: 'group' }, 'Look'),
+    el('div', { class: 'card' },
+      el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, 'Style'), el('div', { class: 'help' }, 'Dithered has cut corners and dithered shading, like Ace Kit. Plain is the look the dashboard had before.')), style),
+      colour('accent', 'Colour', 'What is lit and drawn in colour: chosen keys, charts and the dithering.'),
+      colour('ground', 'Panels', 'The ground of each tile.'),
+      colour('line', 'Edges', 'The line around each tile.'))];
 }
 
 // The layout was changed on the dashboard itself.
@@ -300,6 +325,10 @@ function dashListen() {
     dashEdit.st.pages = e.payload;
     dashRedraw();
   });
+  // The look, which the dashboard's own menu sets too.
+  const looked = (l) => { dashLook = l; if (tab === 'dash' && dashEdit.st) dashRedraw(); };
+  invoke('dash_look').then(looked).catch(() => {});
+  listen('dash-look', (e) => looked(e.payload));
   // A line was ticked on the dashboard. What is being typed here is left alone.
   listen('notes', (e) => {
     dashEdit.notes = e.payload;
