@@ -60,6 +60,14 @@ body.dash .dash-tile .ace-cassette > .cassette-aperture > .btn { --key: clamp(52
 @container (max-height: 150px) { .dash-tile.kind-power > .plan-row { display: none; } }
 /* With both rows in a tile of two grid rows there is no room for the reason as well: the lit plan says it. */
 @container (max-height: 300px) { .dash-tile.kind-power > .plan-row ~ .why { display: none; } }
+/* Two rows of plans and the power mode's row in a tile of two grid rows: the headings go, and
+   the keys are the mixer's height. Where the plan in force leaves the power mode without a
+   use, its dead keys go as well and the plans keep their heading. */
+@container (max-height: 300px) {
+  .dash-tile.kind-power > .pixel.label.plan-two, .dash-tile.kind-power > .plan-two ~ .pixel.label.mode-row, .dash-tile.kind-power > .plan-two ~ .mode-dead { display: none; }
+  .dash-tile.kind-power:has(> .plan-two.ace-cassette ~ .mode-dead) > .pixel.label.plan-two { display: block; }
+  body.dash .dash-tile.kind-power:has(> .plan-two) .ace-cassette > .cassette-aperture > .btn { --key: 52px; }
+}
 body.dash .kind-power .plan-row .btn.btn { padding-inline: 4px; font-size: 13px; }
 .kind-power .plan-row .btn, .kind-power .plan-row .btn * { white-space: normal; line-height: 1.1; }
 /* A key that cannot be pressed now stays solid, with its words dimmed: see-through, the well's
@@ -152,6 +160,8 @@ body.dash .media-card .ace-cassette > .cassette-aperture > .btn { --key: 56px; m
 /* In a narrow tile the days go under each other, each on a line: the day, the two
    temperatures and the words, as many as there is height for. */
 @container (max-width: 430px) { .wx-days { grid-auto-flow: row; grid-auto-columns: auto; gap: 4px; } .wx-day { grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 0 8px; padding: 3px 6px; font-size: 14px; } .wx-day > :nth-child(3) { grid-column: 1 / -1; } .wx-now { flex-wrap: wrap; gap: 4px 12px; } .wx-now .wx-words { flex: 1 1 100%; } }
+/* Only whole days: a day that does not fit goes to a column of its own, out of view. */
+@container (max-width: 430px) { .wx { display: flex; flex-direction: column; } .wx-days { flex: 1 1 0; min-height: 0; display: flex; flex-flow: column wrap; align-content: flex-start; gap: 4px 60px; overflow: hidden; } .wx-day { flex: none; width: 100%; box-sizing: border-box; } .wx-credit { flex: none; } }
 .wx-day > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @container (max-height: 150px) { .wx-days, .wx-credit { display: none; } }
 /* The calendar: this month, with today lit. */
@@ -256,7 +266,7 @@ body.dash[data-look="dither"] { --dash-cut: polygon(12px 0, 100% 0, 100% calc(10
 body.dash[data-look="dither"] .dash-tile.card { position: relative; isolation: isolate; border: 0; border-radius: 0; box-shadow: none; background: var(--dash-line, var(--hairline)); clip-path: var(--dash-cut); }
 body.dash[data-look="dither"] .dash-tile.card::before { content: ""; position: absolute; inset: 2px; z-index: -2; background: linear-gradient(var(--dash-label, #ff7a45) 0 0) right 18px top 0 / 28px 4px no-repeat, var(--dash-ground, var(--bg-2)); clip-path: var(--dash-cut-in); pointer-events: none; }
 /* The shading: thick at the top of a tile and thinning out below. */
-body.dash[data-look="dither"] .dash-tile.card::after { content: ""; position: absolute; inset: 2px 2px auto 2px; height: 56px; z-index: -1; background: var(--accent); opacity: .34; -webkit-mask: var(--dash-dither) 0 0 / 8px 56px repeat-x; mask: var(--dash-dither) 0 0 / 8px 56px repeat-x; clip-path: polygon(11px 0, calc(100% - 50px) 0, calc(100% - 50px) 100%, 0 100%, 0 11px); pointer-events: none; }
+body.dash[data-look="dither"] .dash-tile.card::after { content: ""; position: absolute; inset: 2px 2px auto 2px; height: 56px; z-index: -1; background: var(--accent); opacity: .34; -webkit-mask: var(--dash-dither) 0 0 / 8px 56px repeat-x; mask: var(--dash-dither) 0 0 / 8px 56px repeat-x; clip-path: polygon(11px 0, calc(100% - 50px) 0, calc(100% - 50px) 6px, calc(100% - 14px) 6px, calc(100% - 14px) 0, 100% 0, 100% 100%, 0 100%, 0 11px); pointer-events: none; }
 body.dash[data-look="dither"] .dash-tile .pixel.label, body.dash[data-look="dither"] .dash-tile .metric-head .label, body.dash[data-look="dither"] .kind-chart .chart-words .label { color: var(--dash-label, #ff7a45); }
 body.dash[data-look="dither"] .kind-chart .big, body.dash[data-look="dither"] .dash-tile .screen-line > b, body.dash[data-look="dither"] .wx-now strong, body.dash[data-look="dither"] .timer-time { color: var(--dash-data, #3fe0d0); }
 /* The backing of a chart's words leaves the tick on the edge in view. */

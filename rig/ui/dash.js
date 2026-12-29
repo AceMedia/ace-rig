@@ -321,9 +321,12 @@ const TILES = {
       const p = quick.power;
       // The plans of this PC on a row of their own, over Windows' power mode, which only a
       // balanced plan uses: with another plan picked, the mode's keys are plainly off.
-      const plans = p.plans.length > 1 ? chooser('plan', 'Power plan', p.plans.map((x) => [x.guid, x.name.replace(/^AMD Ryzen\S*\s+/i, 'Ryzen ')]), p.plans.find((x) => x.active)?.guid ?? null, (v) => quickDo('quick_power_plan', { guid: v }), !!p.plan_off || wait) : [];
-      plans.forEach((n) => n.classList.add('plan-row'));
-      return [...plans, ...chooser('power', p.battery ? 'Power mode on battery' : 'Power mode', [['efficiency', 'Efficiency', 'Best power efficiency'], ['balanced', 'Balanced'], ['performance', 'Performance', 'Best performance']], p.mode_off ? null : p.mode, (v) => quickDo('quick_power_mode', { mode: v }), !!p.mode_off || wait),
+      // Three to a row, so that a name has room: a PC with AMD's plans has six.
+      const names = p.plans.map((x) => [x.guid, x.name.replace(/^AMD Ryzen\S*\s+/i, 'Ryzen ')]), plans = [];
+      if (names.length > 1) for (let i = 0; i < names.length; i += 3) plans.push(...chooser('plan', 'Power plan', names.slice(i, i + 3), p.plans.find((x) => x.active)?.guid ?? null, (v) => quickDo('quick_power_plan', { guid: v }), !!p.plan_off || wait).slice(i ? 1 : 0));
+      plans.forEach((n) => { n.classList.add('plan-row'); n.classList.toggle('plan-two', names.length > 3); });
+      const dead = !!p.mode_off;
+      return [...plans, ...chooser('power', p.battery ? 'Power mode on battery' : 'Power mode', [['efficiency', 'Efficiency', 'Best power efficiency'], ['balanced', 'Balanced'], ['performance', 'Performance', 'Best performance']], p.mode_off ? null : p.mode, (v) => quickDo('quick_power_mode', { mode: v }), !!p.mode_off || wait).map((n) => { n.classList.add('mode-row'); n.classList.toggle('mode-dead', dead && plans.length > 0); return n; }),
         p.mode_off ? el('p', { class: 'why' }, p.mode_off) : null];
     },
   },
