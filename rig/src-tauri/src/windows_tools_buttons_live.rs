@@ -470,7 +470,14 @@ fn be_an_ace_rig_with_buttons() {
     join_named(&desktop);
     let mut e = rig();
     put_on(&mut e, dress(Kind::Cassette), 0);
-    let overlay = e.style.covers.all.values().find(|c| shown(c.overlay.0)).map_or(0, |c| c.overlay.0);
+    // The window is the test's own, and in a full run that program has much else to do before it
+    // answers. So the buttons are waited for, however long they take on a busy PC.
+    let on = |e: &Engine| e.style.covers.all.values().find(|c| shown(c.overlay.0) && c.alpha > 0.0).map(|c| c.overlay.0);
+    let until = Instant::now() + Duration::from_secs(20);
+    while on(&e).is_none() && Instant::now() < until {
+        live_on(&mut e, 100, 0);
+    }
+    let overlay = on(&e).unwrap_or(0);
     println!("\nwindow {overlay}");
     std::thread::sleep(Duration::from_secs(60));
 }
@@ -482,7 +489,7 @@ fn a_crash_takes_the_overlays_along() {
         let before = whole(own.w);
         let mut rig = Other::run(again("buttons::live::be_an_ace_rig_with_buttons"));
         let overlay = rig.number();
-        assert!(overlay != 0 && shown(overlay) && below(overlay, own.w));
+        assert!(overlay != 0 && shown(overlay) && below(overlay, own.w), "overlay {overlay}, shown {}, above its window {}", shown(overlay), below(overlay, own.w));
         let t = Instant::now();
         drop(rig);
         assert!(soon(|| !alive(overlay)), "the real buttons are there again");
