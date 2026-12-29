@@ -7,6 +7,7 @@ use super::super::style::live::Other;
 use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 
 fn rig(tools: &[&str]) -> Engine {
@@ -72,6 +73,9 @@ impl Watch {
         let (mine, stop) = (shades.clone(), over.clone());
         let looker = std::thread::spawn(move || {
             join_desktop();
+            // It has to look all the time. On a busy PC a thread like any other waits its turn,
+            // and then it has looked too seldom to say what the shades did.
+            unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
             let (mut looks, mut least) = (0, 255);
             while !stop.load(Ordering::SeqCst) {
                 least = mine.iter().map(|w| alpha(*w)).fold(least, u8::min);
