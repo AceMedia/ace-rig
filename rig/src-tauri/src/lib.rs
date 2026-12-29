@@ -28,6 +28,7 @@ mod perf;
 mod power;
 mod quick;
 mod reg;
+mod setup;
 mod startup;
 mod buttons_art;
 mod style;
@@ -427,15 +428,20 @@ fn save_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> 
     debug_link::set(&app, s.debug_link);
     let _ = app.emit("settings", s);
     if wallpaper_changed {
-        let app = app.clone();
-        std::thread::spawn(move || {
-            if let Err(e) = wallpaper_sync(&app) {
-                game::log(&data_dir(), &format!("wallpaper: {e}"));
-                let _ = app.emit("wallpaper-error", e);
-            }
-        });
+        wallpaper_later(&app);
     }
     Ok(())
+}
+
+/// Makes the wallpaper follow its saved setting, without keeping the caller waiting.
+fn wallpaper_later(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        if let Err(e) = wallpaper_sync(&app) {
+            game::log(&data_dir(), &format!("wallpaper: {e}"));
+            let _ = app.emit("wallpaper-error", e);
+        }
+    });
 }
 
 // ---------- live wallpaper ----------
@@ -1926,6 +1932,11 @@ pub fn run() {
             dock::dock_layout,
             dock::dock_pins,
             dock::dock_with_start,
+            setup::setup_state,
+            setup::setup_save,
+            setup::setup_look,
+            setup::setup_take,
+            setup::setup_undo,
             dock::dock_export,
             dock::dock_import,
             notify::notify_state,

@@ -148,21 +148,18 @@ pub fn lenient<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Dash, D::Error>
 }
 
 fn read(v: &serde_json::Value) -> Dash {
+    Dash { on: v["on"].as_bool().unwrap_or(false), screen: v["screen"].as_str().unwrap_or_default().into(), pages: pages(&v["pages"]).unwrap_or_else(|| vec![Page::first()]) }.tidy()
+}
+
+/// The pages in a list, each read by itself and not yet tidied. None where there is no list.
+pub fn pages(v: &serde_json::Value) -> Option<Vec<Page>> {
     let page = |p: &serde_json::Value| {
         let o = p.as_object()?;
         let number = |k: &str, or: u32| o.get(k).and_then(|n| n.as_u64()).map_or(or, |n| n.min(1000) as u32);
         let tiles = o.get("tiles").and_then(|t| t.as_array()).map(|a| a.iter().filter_map(|t| serde_json::from_value::<Tile>(t.clone()).ok()).collect()).unwrap_or_default();
         Some(Page { name: o.get("name").and_then(|n| n.as_str()).unwrap_or_default().into(), columns: number("columns", 16), rows: number("rows", 6), tiles })
     };
-    Dash {
-        on: v["on"].as_bool().unwrap_or(false),
-        screen: v["screen"].as_str().unwrap_or_default().into(),
-        pages: match v.get("pages").and_then(|p| p.as_array()) {
-            Some(a) => a.iter().filter_map(page).collect(),
-            None => vec![Page::first()],
-        },
-    }
-    .tidy()
+    Some(v.as_array()?.iter().filter_map(page).collect())
 }
 
 static UP: AtomicBool = AtomicBool::new(false);

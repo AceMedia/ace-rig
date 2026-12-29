@@ -51,6 +51,37 @@ fn clean(m: Mode, like: &Mode) -> Mode {
     clean_with(m, like, pause::OFFERED)
 }
 
+/// The modes as they may leave this PC. What a mode does with WSL names a profile of this PC,
+/// so that stays.
+pub fn shared(modes: &[Mode]) -> Vec<Mode> {
+    modes.iter().cloned().map(|m| Mode { wsl: String::new(), profile: String::new(), ..m }).collect()
+}
+
+/// Takes what modes from elsewhere do, for the modes that are here. Each keeps its own say over
+/// WSL.
+pub fn take(now: &mut [Mode], from: &serde_json::Value) {
+    let from: Vec<Mode> = from.as_array().into_iter().flatten().filter_map(|m| serde_json::from_value(m.clone()).ok()).collect();
+    for slot in now.iter_mut() {
+        if let Some(m) = from.iter().find(|m| m.id == slot.id) {
+            *slot = clean(Mode { wsl: slot.wsl.clone(), profile: slot.profile.clone(), ..m.clone() }, slot);
+        }
+    }
+}
+
+/// After the saved modes were changed from elsewhere: the one in force takes it over. It may
+/// wait for WSL, so not on a thread that must answer.
+pub fn refresh(app: &AppHandle) {
+    let (active, by) = {
+        let j = locked(&JOURNAL);
+        (j.mode.clone(), j.by.clone())
+    };
+    if active.is_empty() {
+        let _ = app.emit("modes", ());
+    } else if let Err(e) = change(app, &active, &by, true) {
+        log(&e);
+    }
+}
+
 fn clean_with(mut m: Mode, like: &Mode, can_pause: bool) -> Mode {
     (m.id, m.name) = (like.id.clone(), like.name.clone());
     if !power::MODES.iter().any(|p| p.0 == m.power) {

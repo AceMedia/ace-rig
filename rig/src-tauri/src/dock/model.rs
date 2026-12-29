@@ -582,9 +582,30 @@ impl Dock {
 
     /// A layout as a file to share: only how it looks, never the apps on it.
     pub fn export(&self) -> Result<String, String> {
+        serde_json::to_string_pretty(&serde_json::json!({ "format": FORMAT, "version": VERSION, "strips": self.shared() })).map_err(|e| e.to_string())
+    }
+
+    /// The strips as they may leave this PC: without pictures, paths and towns.
+    pub fn shared(&self) -> Vec<Strip> {
         let mut strips = self.strips.clone();
         only_looks(&mut strips);
-        serde_json::to_string_pretty(&serde_json::json!({ "format": FORMAT, "version": VERSION, "strips": strips })).map_err(|e| e.to_string())
+        strips
+    }
+
+    /// Takes strips that came from elsewhere, as a list. Whether the dock is on and what is pinned
+    /// stay.
+    pub fn take(&mut self, strips: &Value) -> Result<(), String> {
+        let mut strips: Vec<Strip> = each(strips.clone()).map_err(|_| "These are not the strips of a dock.")?;
+        if strips.is_empty() {
+            return Err("There is nothing in this layout.".into());
+        }
+        clean_strips(&mut strips);
+        // Whoever wrote the file may not have left them out. Paths and towns are only ever chosen
+        // here.
+        only_looks(&mut strips);
+        self.strips = strips;
+        self.layout = "own".into();
+        Ok(())
     }
 
     /// Takes the strips of a shared layout. Whether the dock is on and what is pinned stay.
@@ -600,17 +621,7 @@ impl Dock {
         if v["version"].as_u64().unwrap_or(0) > VERSION as u64 {
             return Err("This layout was made by a later version of Ace Rig.".into());
         }
-        let mut strips: Vec<Strip> = each(v["strips"].clone()).map_err(|_| NOT_ONE)?;
-        if strips.is_empty() {
-            return Err("There is nothing in this layout.".into());
-        }
-        clean_strips(&mut strips);
-        // Whoever wrote the file may not have left them out. Paths and towns are only ever chosen
-        // here.
-        only_looks(&mut strips);
-        self.strips = strips;
-        self.layout = "own".into();
-        Ok(())
+        self.take(&v["strips"])
     }
 }
 

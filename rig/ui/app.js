@@ -27,6 +27,88 @@ function confirmBox(title, body, okLabel = 'OK', danger = false) {
   });
 }
 
+// A whole setup as a file: the card on the Options page. What a file may hold, and what taking
+// one may change, is decided in the core (setup.rs). The page only shows and asks.
+let setupState = null, setupOpen = null, setupNote = [];
+function setupCard() {
+  const card = el('div', { class: 'card' });
+  const say = (e) => toast(e?.message ?? e, true);
+  const row = (name, help, ...rest) => el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, name), el('div', { class: 'help' }, help)), ...rest);
+  const save = async (looksOnly) => {
+    const what = looksOnly ? 'theme' : 'setup';
+    const f = await formBox('Save a ' + what, (looksOnly ? 'It holds how Ace Rig looks.' : 'It holds how Ace Rig looks and behaves.') + ' Nothing that belongs to this PC goes into it: no pinned apps, shortcut keys, pictures, videos, towns or names of other computers.', [{ id: 'name', label: 'Name', value: '' }], 'Save');
+    if (!f) return;
+    try {
+      const parts = setupState.parts.filter(([, , look]) => look || !looksOnly).map(([id]) => id);
+      const { text, left_out: leftOut } = await invoke('setup_save', { name: f.name, parts });
+      const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+      el('a', { href: url, download: (f.name.replace(/[\\/:*?"<>|]/g, '').trim() || 'ace rig ' + what) + '.json' }).click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setupNote = leftOut;
+      draw();
+    } catch (e) { say(e); }
+  };
+  const open = () => {
+    const f = el('input', { type: 'file', accept: '.json,application/json' });
+    f.onchange = async () => {
+      const file = f.files[0];
+      if (!file) return;
+      if (file.size > 262144) { say('This is not a setup from Ace Rig.'); return; }
+      try {
+        const text = await file.text();
+        const told = await invoke('setup_look', { text });
+        setupOpen = { text, told, chosen: new Set(told.parts.map((p) => p.id)) };
+        setupNote = [];
+        draw();
+      } catch (e) { say(e); }
+    };
+    f.click();
+  };
+  const settled = async (next) => {
+    setupState = next;
+    setupOpen = null;
+    settings = await invoke('get_settings');
+    applyTheme(settings.theme);
+    applyCorners(settings.corners);
+    Backdrop.set(settings.backdrop);
+    pages.options();
+  };
+  const take = async () => {
+    try { await settled(await invoke('setup_take', { text: setupOpen.text, parts: [...setupOpen.chosen] })); toast('Taken. What was set before is kept, below.'); } catch (e) { say(e); }
+  };
+  const undo = async () => {
+    if (!(await confirmBox('Put back what was set before?', 'The parts that were taken go back to how they were. What you have changed since in the other parts stays.', 'Put it back'))) return;
+    try { await settled(await invoke('setup_undo')); } catch (e) { say(e); }
+  };
+  const part = (o, p) => {
+    const input = el('input', { type: 'checkbox', 'data-ace': 'switch', role: 'switch', 'aria-label': p.name });
+    input.checked = o.chosen.has(p.id);
+    input.onchange = () => { if (input.checked) o.chosen.add(p.id); else o.chosen.delete(p.id); };
+    return row(p.name, p.changes ? 'Different from what is set now.' : 'The same as what is set now.', el('label', {}, input));
+  };
+  const opened = (o) => [
+    row(o.told.name ? '\u201c' + o.told.name + '\u201d' : 'The file you opened', o.told.parts.length ? 'Choose what to take. It never turns the dock, the dashboard or anything else on, and what is set now is kept so you can put it back.' : 'There is nothing in it that this version of Ace Rig can use.'),
+    ...o.told.parts.map((p) => part(o, p)),
+    o.told.unreadable.length ? el('p', { class: 'muted small' }, 'Could not be used: ' + o.told.unreadable.join(', ') + '.') : null,
+    o.told.unknown.length ? el('p', { class: 'muted small' }, 'Not known to this version, and left alone: ' + o.told.unknown.join(', ') + '.') : null,
+    el('div', { class: 'actions' }, cassette(key('Cancel', () => { setupOpen = null; draw(); }, 'btn-ghost'), o.told.parts.length ? key('Take what is chosen', take) : null)),
+  ];
+  const draw = () => {
+    if (!setupState) return;
+    card.replaceChildren(...[
+      el('div', { class: 'field stack' },
+        el('div', {}, el('div', { class: 'name' }, 'Keep how Ace Rig is set, or hand it on'), el('div', { class: 'help' }, 'A theme holds the looks: Ace Rig\'s own, the dock layout, the wallpaper scene and the dashboard pages. A setup holds how Ace Rig behaves as well.')),
+        el('div', { class: 'actions' }, cassette(key('Save a theme', () => save(true), 'btn-ghost'), key('Save a setup', () => save(false), 'btn-ghost'), key('Open a file', open, 'btn-ghost')))),
+      setupNote.length ? row('Left out of the file', setupNote.join(' ')) : null,
+      ...(setupOpen ? opened(setupOpen) : []),
+      setupState.before !== null ? row('Before ' + (setupState.before ? '\u201c' + setupState.before + '\u201d' : 'the last setup you took'), 'What was set before you took it is kept on this PC.', key('Put it back', undo, 'btn-ghost')) : null,
+    ].filter(Boolean));
+  };
+  if (setupState) draw();
+  else invoke('setup_state').then((s) => { setupState = s; draw(); }).catch(() => {});
+  return card;
+}
+
 // A dialog with text fields. Resolves to { id: value } or null when cancelled.
 function formBox(title, body, fields, okLabel = 'OK') {
   return new Promise((resolve) => {
@@ -459,6 +541,8 @@ const pages = {
         sw('hover_open', 'Open the tray menu on hover', 'Resting the pointer on a tray icon opens the menu. Off: it opens on a click only.'),
         sw('match_taskbar', 'Tray menu matches the taskbar', 'The tray menu takes the taskbar\'s colour, transparency, corners and outline. Off: it uses the Ace Rig theme.'),
         sw('debug_link', 'Debug link', 'Lets a coding tool on this PC, such as Claude Code, look into Ace Rig while it runs: its state, its log, its settings and pictures of its own windows. It can show and hide Ace Rig\'s windows and change nothing else. Only programs running as you can reach it. Leave it off unless you are debugging.')),
+      el('h2', { class: 'group' }, 'Themes and setups'),
+      setupCard(),
       ...(hasWsl(snap) ? [
         el('h2', { class: 'group' }, 'Linux (WSL)'),
         el('div', { class: 'card' },
