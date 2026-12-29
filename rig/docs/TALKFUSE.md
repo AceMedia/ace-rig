@@ -236,9 +236,24 @@ Asked later the same day, as a question only. Nothing was changed on Talk Fuse.
 - **A lost answer.** If the answer to a refresh is lost on the way after the server has rotated, the next try with the old token counts as a replay and ends the sign-in. Rare, and the person signs in again.
 - **Lifetime.** A longer or sliding one for a single client is about ten lines. The session suggests sliding with a ceiling, for example 30 days unused and 180 days in all.
 
+## The `ace-rig` client as built
+
+The sign-on session reported on 30 December 2026 that the owner asked it for this client, and that it is built and committed (TalkFuse.com `b4d70bfea`), **not yet pushed and not live**. This is its report. The reference is the section "For a desktop app (Ace Rig)" in the plugin's README. It answers questions 1 and 10 below, and leaves question 2 as it was.
+
+- **Client.** `client_id` `ace-rig`, public, PKCE with S256, scope `profile` only.
+- **Return address.** `http://127.0.0.1:<port>/signin`, with any port from 1 to 65535. Only the port is free. Refused: `localhost`, https, any other path (also `/signin/`), a query or fragment, a user part, `[::1]`, other 127.x addresses, port 0 and a port with a leading zero. The exchange at `/token` has to repeat the exact address, port included.
+- **Always asked.** The approval screen shows at every sign-in and approval is never remembered for this client, whatever `prompt` says. `prompt=create` starts on Talk Fuse's sign-up page.
+- **The page.** It says "You will go back to the Ace Rig app on this computer", and lets its form post on to `http://127.0.0.1:*` for this client only.
+- **No web origin.** A `/token` request for `ace-rig` that carries any `Origin` header is answered 401 `invalid_client`. So `/token`, `/userinfo` and `/revoke` are called from Rust with no `Origin`, as this design already has it.
+- **What the listener gets.** A plain `GET /signin?code=...&state=...`, or `GET /signin?error=...&error_description=...&state=...`. The listener has to handle the second as well: check `state` first, then say on its page and on the Account page that the sign-in did not happen, and stop listening.
+- **Lifetimes** are the standard ones: access one hour, a rotating refresh token, 14 days from the start. So Ace Rig says "Signed out after 14 days, sign in again", as the Refreshing section has it.
+- **Tested there** with 111 checks of the provider and a run over HTTP on the local site. Not against a real Tauri listener.
+
+Whether it is live can be seen without signing in: `GET /authorize` with `client_id=ace-rig` answers with something other than the "Unknown app" page.
+
 ## What this design does not know
 
-- Whether the loopback change will be made as proposed. If the owner prefers a custom scheme, the sign-in section changes and the installer gains a registry entry.
+- When the `ace-rig` client goes live. Until then sign-in can only be written against a stand-in server.
 - Anything about the sync and market addresses beyond the proposal here. Talk Fuse has not designed them.
 - How the approval screen names scopes it has not met. `rig:sync` and `rig:publish` need sentences a member understands.
 - None of the flow has run against the real server, which is not live.
@@ -258,4 +273,6 @@ Asked later the same day, as a question only. Nothing was changed on Talk Fuse.
 
 ## Built so far
 
-Piece 1, a whole theme or setup as a file, is pull request 95 (`rig/src-tauri/src/setup.rs`). It holds Ace Rig's own look, the dock layout, the wallpaper scene, the dashboard pages and the behaviour. The window look, the kept colours and the taskbar's look are not in it yet.
+Piece 1, a whole theme or setup as a file, is merged and installed: pull requests 95 and 99 (`rig/src-tauri/src/setup.rs`). It holds Ace Rig's own look, the window look, the kept colours, the dock layout, the taskbar's size and shape, the wallpaper scene, the dashboard pages and the behaviour.
+
+Piece 3, the `ace-rig` client, is built on the Talk Fuse side and not live. Piece 4, sign-in in Ace Rig, is not started.
