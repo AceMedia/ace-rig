@@ -21,7 +21,7 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetCapture, RegisterHotKey, ReleaseCapture, SetCapture, UnregisterHotKey, MOD_NOREPEAT};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetCapture, RegisterHotKey, ReleaseCapture, SetCapture, TrackMouseEvent, UnregisterHotKey, MOD_NOREPEAT, TME_LEAVE, TRACKMOUSEEVENT};
 use windows_sys::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -38,7 +38,8 @@ const WM_WORK: u32 = WM_APP + 1;
 const WM_BUTTONS: u32 = WM_APP + 3;
 /// A window we follow moved, or another came to the front.
 const WM_SYNC: u32 = WM_APP + 2;
-/// The voice typing button was pressed (1), let go of on it (2) or let go of elsewhere (0).
+/// The voice typing button was pressed (1), let go of on it (2) or let go of elsewhere (0), or
+/// the pointer came over it (3) or left it (4).
 const WM_PRESSED: u32 = WM_APP + 4;
 const STUCK: &str = "That program is not responding, so its window was left alone.";
 const ADMIN: &str = "That window runs as administrator or is protected by Windows, so Ace Rig cannot change it.";
@@ -578,6 +579,17 @@ impl Overlay {
                 WM_SETCURSOR => {
                     SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_HAND));
                     1
+                }
+                WM_MOUSEMOVE => {
+                    let mut track = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: w, dwHoverTime: 0 };
+                    TrackMouseEvent(&mut track);
+                    tell(3);
+                    0
+                }
+                // WM_MOUSELEAVE
+                0x02A3 => {
+                    tell(4);
+                    0
                 }
                 WM_LBUTTONDOWN => {
                     // So that letting go is heard of wherever the pointer is by then.
