@@ -72,9 +72,12 @@ function setupCard() {
     applyCorners(settings.corners);
     Backdrop.set(settings.backdrop);
     pages.options();
+    // A part that could not be changed, such as the window look before the window tools are up.
+    if (next.trouble.length) toast('Not changed. ' + next.trouble.join(' '), true);
+    return !next.trouble.length;
   };
   const take = async () => {
-    try { await settled(await invoke('setup_take', { text: setupOpen.text, parts: [...setupOpen.chosen] })); toast('Taken. What was set before is kept, below.'); } catch (e) { say(e); }
+    try { if (await settled(await invoke('setup_take', { text: setupOpen.text, parts: [...setupOpen.chosen] }))) toast('Taken. What was set before is kept, below.'); } catch (e) { say(e); }
   };
   const undo = async () => {
     if (!(await confirmBox('Put back what was set before?', 'The parts that were taken go back to how they were. What you have changed since in the other parts stays.', 'Put it back'))) return;
@@ -97,7 +100,7 @@ function setupCard() {
     if (!setupState) return;
     card.replaceChildren(...[
       el('div', { class: 'field stack' },
-        el('div', {}, el('div', { class: 'name' }, 'Keep how Ace Rig is set, or hand it on'), el('div', { class: 'help' }, 'A theme holds the looks: Ace Rig\'s own, the dock layout, the wallpaper scene and the dashboard pages. A setup holds how Ace Rig behaves as well.')),
+        el('div', {}, el('div', { class: 'name' }, 'Keep how Ace Rig is set, or hand it on'), el('div', { class: 'help' }, 'A theme holds the looks: Ace Rig\'s own, the window look from the Style pages, your kept colours, the dock layout, the taskbar\'s size and shape, the wallpaper scene and the dashboard pages. A setup holds how Ace Rig behaves as well.')),
         el('div', { class: 'actions' }, cassette(key('Save a theme', () => save(true), 'btn-ghost'), key('Save a setup', () => save(false), 'btn-ghost'), key('Open a file', open, 'btn-ghost')))),
       setupNote.length ? row('Left out of the file', setupNote.join(' ')) : null,
       ...(setupOpen ? opened(setupOpen) : []),

@@ -638,6 +638,16 @@ impl Saved {
         Ok(())
     }
 
+    /// Takes a look from elsewhere as what is set now. Whether looks are on at all, the saved
+    /// mixes and the programs that are left alone stay as they are here.
+    fn take(&mut self, v: &Value) -> Result<(), String> {
+        if !is_one(v) {
+            return Err("That is not a look from Ace Rig.".into());
+        }
+        self.now = Look { name: self.now.name.clone(), ..Look::read(v).0 };
+        Ok(())
+    }
+
     /// Back to nothing changed. Saved looks and the programs left alone stay.
     fn reset(&mut self) {
         *self = Saved { mixes: std::mem::take(&mut self.mixes), skip: std::mem::take(&mut self.skip), ..Saved::default() };
@@ -791,6 +801,29 @@ pub fn start() {
 
 fn saved() -> Saved {
     SAVED.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default()
+}
+
+// ---------- for a whole setup ----------
+
+/// Whether this is a look as `shared` writes one.
+pub fn is_one(v: &Value) -> bool {
+    v["parts"].is_object()
+}
+
+/// What is set now, as it goes into a setup: the look and nothing else. None before the window
+/// tools have started.
+pub fn shared() -> Option<Value> {
+    SAVED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|s| Look { name: String::new(), ..s.now.clone() }.write())
+}
+
+/// Whether two looks set the same, whatever they are called.
+pub fn same(a: &Value, b: &Value) -> bool {
+    Look::read(a).0.values == Look::read(b).0.values
+}
+
+/// Takes the look of a setup as what is set now. It does not turn looks on.
+pub fn take(v: &Value) -> Result<(), String> {
+    change(|s| s.take(v))
 }
 
 fn state() -> State {
