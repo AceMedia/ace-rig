@@ -152,7 +152,13 @@ fn covers_what_it_is_sure_of_and_leaves_the_rest() {
 fn stuck_programs_do_not_pile_up_threads() {
     private(|| {
         let none_open = || OPEN.lock().unwrap().is_empty();
-        assert!(soon(none_open));
+        // A question of the test before may still be held: its stand-in program was ended with
+        // the test, and Windows takes a moment to tell the thread that waits for it.
+        let begun = Instant::now();
+        while !none_open() && begun.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(none_open());
         let mut other = Other::new();
         let stuck: Vec<Win> = (0..MOST_OPEN + 2).map(|_| other.open("stuck")).collect();
         let job = |w: Win| Job { window: w, key: key(w), active: false, touched: false, recipe: None };
