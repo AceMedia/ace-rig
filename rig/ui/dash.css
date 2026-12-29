@@ -312,3 +312,5 @@ body.dash .chat-foot .ace-cassette > .cassette-aperture > .btn { --key: 40px; fo
 /* A small tile keeps the words and the box to type in. */
 @container (max-height: 260px) { .chat-foot small { display: none; } }
 @container (max-height: 200px) { .dash-tile.kind-assist .chat-foot { display: none; } }
+.chat-from { color: var(--muted); font-size: 12px; }
+.chat-list > .ace-cassette { justify-self: start; }

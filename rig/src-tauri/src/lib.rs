@@ -1965,6 +1965,7 @@ pub fn run() {
             assist::assist_ask,
             chat::chat_state,
             chat::chat_read,
+            chat::chat_found,
             chat::chat_say,
             chat::chat_stop,
             chat::chat_forget,

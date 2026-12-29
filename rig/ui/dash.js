@@ -271,17 +271,21 @@ const TILES = {
       // Whether the app is open is asked for only while such a tile is in view.
       if (Date.now() - assistAt > 5000) loadAssist();
       if (!chats && !chatsAsked) { chatsAsked = true; loadChats(); }
-      const which = dashOption(t, 'app'), a = assist?.apps.find((x) => x.id === which), body = $('.assist-body', box);
-      if (!a) return;
+      const which = dashOption(t, 'app'), body = $('.assist-body', box);
+      if (!assist) return;
+      // `a` is the app that can be opened, which a local model has none of; `way` is how to chat.
       const way = chats?.ways.find((w) => w.id === which), view = chatOf.get(t.id);
+      const a = assist.apps.find((x) => x.id === which) ?? { id: which, name: way?.name ?? 'Local model', open: false, none: true };
+      const all = which === 'claude' && way?.there;
+      if (all && !found.asked) loadFound();
       const mine = assist.prompts.filter((p) => p.to === which), recent = chats?.chats.filter((c) => c.way === which) ?? [];
-      const sig = JSON.stringify([which, a.open, way?.there, mine, view ? [view.id, view.busy, view.error, view.turns.length] : recent]);
+      const sig = JSON.stringify([which, a.open, way?.there, way?.note, mine, view ? [view.id, view.resume, view.busy, view.error, view.turns.length] : [recent, all ? [found.rows.length, found.more, found.busy] : 0]]);
       box.classList.toggle('open', a.open);
       if (body.dataset.sig === sig) return;
       body.dataset.sig = sig;
       // The toggle: which assistant this tile is for.
-      $('.assist-ways', box).replaceChildren(cassette(assist.apps.map((x) => {
-        const b = key(x.name, () => { if (x.id === which) return; chatRest(); chatOf.delete(t.id); t.options = { ...t.options, app: x.id }; save(); fillAssist(); });
+      $('.assist-ways', box).replaceChildren(cassette((chats?.ways ?? assist.apps).map((x) => {
+        const b = key(x.short ?? x.name, () => { if (x.id === which) return; chatRest(); chatOf.delete(t.id); t.options = { ...t.options, app: x.id }; save(); fillAssist(); });
         b.dataset.k = 'assist-way-' + x.id; b.setAttribute('aria-pressed', String(x.id === which));
         return b;
       })));
@@ -289,22 +293,35 @@ const TILES = {
       const app = key(a.open ? 'Show the app' : 'Open the app', press('assist_open', { which }), 'btn-ghost');
       app.dataset.k = 'assist-open-' + which; app.title = a.open ? `Brings ${a.name} to the front` : `Opens ${a.name}`;
       if (view) return chatDraw(body, t, a, way, view);
+      const opens = a.none ? null : cassette(app);
       // The list: a new chat, the app, the prompts as quick starts, and the chats begun here.
-      const begin = (text) => { chatOf.set(t.id, { id: null, turns: [], busy: false, draft: text || '' }); fillAssist(); if (text) chatSay(t, which, text); else chatTake(box); };
+      const begin = (text, more) => { chatOf.set(t.id, { id: null, turns: [], busy: false, draft: text || '', ...more }); fillAssist(); if (text) chatSay(t, which, text); else chatTake(box); };
       const fresh = way?.there ? key('New chat', () => begin(''), 'btn-ghost') : null;
       if (fresh) fresh.dataset.k = 'chat-new-' + which;
       const rows = recent.map((c) => {
         const row = el('div', { class: 'chat-row', role: 'button', 'data-k': 'chat-' + c.id }, el('span', {}, c.title), el('small', {}, c.busy ? 'answering' : chatAge(c.at)));
-        tap(row, () => invoke('chat_read', { id: c.id }).then((whole) => { chatOf.set(t.id, { id: whole.id, turns: whole.turns, busy: c.busy, partial: '', draft: '' }); fillAssist(); }).catch((e) => { toast(e?.message ?? e, true); loadChats(); }));
+        tap(row, () => invoke('chat_read', { id: c.id }).then((whole) => { chatOf.set(t.id, { id: whole.id, turns: whole.turns, project: whole.project, busy: c.busy, partial: '', draft: '' }); fillAssist(); }).catch((e) => { toast(e?.message ?? e, true); loadChats(); }));
         return row;
       });
+      // Every chat of Claude Code's on this PC, a page at a time, under those begun here.
+      if (all) {
+        const mineToo = new Set(recent.map((c) => c.session));
+        for (const f of found.rows) {
+          if (mineToo.has(f.id)) continue;
+          const row = el('div', { class: 'chat-row', role: 'button', 'data-k': 'chat-found-' + f.id }, el('span', {}, f.title), el('small', {}, `${f.project} \u00b7 ${chatAge(f.at)}`));
+          tap(row, () => begin('', { resume: f.id, title: f.title, project: f.project }));
+          rows.push(row);
+        }
+        if (found.more) { const more = key(found.busy ? 'Looking...' : 'More', loadFound, 'btn-ghost'); more.dataset.k = 'chat-more'; more.disabled = found.busy; rows.push(cassette(more)); }
+      }
       redrawKeeping(body, () => body.replaceChildren(...[
-        el('div', { class: 'deck-keys' }, fresh ? cassette(fresh) : null, cassette(app), ...mine.map((p) => {
+        el('div', { class: 'deck-keys' }, fresh ? cassette(fresh) : null, opens, ...mine.map((p) => {
           const b = key(p.name || p.text.trim().split(/\s+/).slice(0, 3).join(' ') || 'Prompt', way?.there ? () => begin(p.text) : press('assist_ask', { id: p.id }), 'btn-ghost');
           b.dataset.k = 'assist-ask-' + p.id; b.title = p.text;
           return cassette(b);
         })),
         way && !way.there ? el('p', { class: 'why' }, way.why) : null,
+        way?.there && way.note ? el('p', { class: 'why' }, way.note) : null,
         rows.length ? el('div', { class: 'chat-list' }, rows) : way?.there ? el('p', { class: 'why' }, `No chats yet. ${way.sends}`) : null].filter(Boolean)));
     },
   },
@@ -511,6 +528,17 @@ function timersTick() {
 // chat each tile is showing, by the tile's id.
 let chats = null, chatsAsked = false;
 const chatOf = new Map();
+// Claude Code's own chats on this PC, as far as they have been asked for: only what the list
+// shows of each, and held nowhere but here.
+const found = { rows: [], next: 0, more: false, busy: false, asked: false };
+async function loadFound() {
+  if (found.busy) return;
+  found.busy = found.asked = true;
+  fillAssist();
+  try { const page = await invoke('chat_found', { from: found.next }); found.rows.push(...page.chats); found.next = page.next; found.more = page.more; } catch (e) { toast(e?.message ?? e, true); found.more = false; }
+  found.busy = false;
+  fillAssist();
+}
 async function loadChats() {
   try { chats = await invoke('chat_state'); } catch { return; }
   fillAssist();
@@ -531,8 +559,8 @@ async function chatSay(t, which, text) {
   text = text.trim();
   if (!view || !text || view.busy) return;
   try {
-    const c = await invoke('chat_say', { way: which, id: view.id, text });
-    Object.assign(view, { id: c.id, turns: c.turns, busy: true, partial: '', error: null, draft: '' });
+    const c = await invoke('chat_say', { way: which, id: view.id, text, resume: view.id ? null : view.resume ?? null });
+    Object.assign(view, { id: c.id, turns: c.turns, project: c.project, resume: null, busy: true, partial: '', error: null, draft: '' });
   } catch (e) { toast(e?.message ?? e, true); return; }
   fillAssist();
 }
@@ -542,7 +570,9 @@ function chatDraw(body, t, a, way, view) {
     view.turns.map((turn) => el('div', { class: 'chat-turn' + (turn.you ? ' you' : '') }, turn.text)),
     view.busy ? (view.live = el('div', { class: 'chat-turn live' }, view.partial || '...')) : null,
     view.error ? el('p', { class: 'why' }, view.error) : null,
+    view.resume && !view.turns.length ? el('p', { class: 'why' }, `This carries on \u201c${view.title}\u201d, a Claude Code chat from ${view.project}. Its earlier words are not shown here, but Claude has them. From this tile it can only talk: it has no tools.`) : null,
     !view.turns.length && way ? el('p', { class: 'why' }, way.sends) : null);
+  if (view.project && view.turns.length) log.prepend(el('small', { class: 'chat-from' }, `Claude Code chat from ${view.project}`));
   const input = el('textarea', { rows: '1', maxlength: '8000', placeholder: `Say something to ${a.name}`, 'aria-label': `Say something to ${a.name}`, spellcheck: 'false', 'data-k': 'chat-input' });
   input.value = view.draft || '';
   input.addEventListener('input', () => { view.draft = input.value; });
