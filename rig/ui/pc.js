@@ -172,7 +172,9 @@ function drawWallpaper() {
   const save = () => act(invoke('save_settings', { settings: s }));
   const use = (change) => { s.wallpaper = { ...s.wallpaper, ...change }; save(); drawWallpaper(); };
   const still = (cls, text) => el('span', { class: 'swatch backdrop-prev ' + cls }, text);
-  const opts = [['none', 'None', still('')], ...Backdrop.names().map(([v, t]) => ['scene:' + v, t, Backdrop.preview(v)])];
+  // The previews read the settings as they stand, so a slider shows in them while it moves.
+  const tuneOf = (name) => () => s.wallpaper.tune?.[name];
+  const opts = [['none', 'None', still('')], ...Backdrop.names().map(([v, t]) => ['scene:' + v, t, Backdrop.preview(v, tuneOf(v))])];
   if (wp.video) opts.push(['video', 'Video', still('video-prev', '▶')]);
   if ((wp.playlist || []).length) opts.push(['playlist', 'Playlist', still('video-prev', '↻')]);
   const path = el('input', { type: 'text', 'data-ace': true, value: wp.video || '', placeholder: 'D:\\Videos\\loop.mp4', 'aria-label': 'Video file', spellcheck: 'false' });
@@ -213,9 +215,48 @@ function drawWallpaper() {
   });
   const noneHere = picked.length && here.length && !here.some((p) => picked.includes(p.id))
     ? el('p', { class: 'muted', role: 'status' }, 'None of the screens you picked is connected now. The wallpaper comes back when one is.') : null;
+  // The settings of the scene on show. They are kept per scene, so a playlist uses them too.
+  const sceneRows = [];
+  const name = wp.kind === 'scene' ? wp.scene : '', knobs = Backdrop.knobs(name);
+  if (knobs.length) {
+    const title = Backdrop.names().find(([v]) => v === name)[1];
+    const mine = () => s.wallpaper.tune?.[name] || {};
+    // Set while a slider moves, kept when it is let go. A setting put back to the scene's own is left out.
+    const set = (knob, value, keep) => {
+      const next = { ...mine(), [knob]: value };
+      if (value === 1 || value === '') delete next[knob];
+      const tune = { ...(s.wallpaper.tune || {}), [name]: next };
+      if (!Object.keys(next).length) delete tune[name];
+      s.wallpaper = { ...s.wallpaper, tune };
+      if (keep) save();
+    };
+    const big = Backdrop.preview(name, tuneOf(name));
+    big.classList.add('scene-big');
+    sceneRows.push(stack(`${title} settings`, 'How this scene is drawn, on the desktop and in a playlist. The picture below moves as you change them.', big));
+    for (const [knob, label] of knobs) {
+      if (knob.startsWith('colour')) {
+        const own = knob === 'colour' ? 'the theme\u2019s accent' : name === 'stars' ? 'the theme\u2019s text colour' : 'the theme\u2019s second colour';
+        const input = el('input', { type: 'color', 'aria-label': label, 'data-k': `wallpaper-tune/${name}/${knob}` });
+        input.value = mine()[knob] || '#808080';
+        input.addEventListener('input', () => set(knob, input.value, false));
+        input.addEventListener('change', () => { set(knob, input.value, true); drawWallpaper(); });
+        sceneRows.push(el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, label), el('div', { class: 'help' }, mine()[knob] ? `Your own colour, in place of ${own}.` : `Now ${own}.`)),
+          el('div', { class: 'actions end' }, input, mine()[knob] ? cassette(key('Theme\u2019s own', () => { set(knob, '', true); drawWallpaper(); })) : null)));
+        continue;
+      }
+      const out = el('b'), input = el('input', { type: 'range', 'data-ace': true, min: 0.25, max: 3, step: 0.05, 'aria-label': label, 'data-k': `wallpaper-tune/${name}/${knob}` });
+      input.value = Backdrop.tuned(mine())[knob];
+      const words = () => { out.textContent = Math.round(Number(input.value) * 100) + '%'; input.setAttribute('aria-valuetext', out.textContent); };
+      input.oninput = () => { words(); set(knob, Number(input.value), false); };
+      input.onchange = () => { words(); set(knob, Number(input.value), true); };
+      words();
+      sceneRows.push(el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, label), el('div', { class: 'help' }, '100% is how the scene comes.')), el('div', { class: 'slide' }, out, input)));
+    }
+    sceneRows.push(el('div', { class: 'actions end' }, cassette(key(`Put ${title} back as it comes`, () => { const tune = { ...s.wallpaper.tune }; delete tune[name]; use({ tune }); }))));
+  }
   redrawKeeping(box, () => box.replaceChildren(
     pickTiles('wallpaper', 'Live wallpaper', 'A moving scene or a video behind your desktop icons, filling every screen or the ones you pick below. None puts the normal Windows wallpaper back, and so does quitting Ace Rig.', opts, wp.kind === 'scene' ? 'scene:' + wp.scene : wp.kind, (v) => use(v.startsWith('scene:') ? { kind: 'scene', scene: v.slice(6) } : { kind: v })),
-    ...screenRows, noneHere,
+    ...sceneRows, ...screenRows, noneHere,
     stack('Video file', 'The full path of an .mp4, .webm, .mkv, .mov or .m4v file. It plays muted, on a loop, filling the screen.', el('div', { class: 'row-input' }, path, cassette(key('Use this video', useVideo, 'btn-ghost')))),
     stack('Playlist', 'One per line, shown in turn: a scene name (' + Backdrop.names().map(([v]) => v).join(', ') + ') or the full path of a video.', list, el('div', { class: 'row-input' }, mins, cassette(key('Use this playlist', usePlaylist, 'btn-ghost')))),
     rule('pause_fullscreen', 'Pause for full-screen apps', 'Holds the wallpaper still on a screen while a game, a video or another app fills that screen and hides it. The other screens keep moving; a gaming mode can hold them all.'),

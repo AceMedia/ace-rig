@@ -402,6 +402,7 @@ fn copy(id: &str, from: &Settings, to: &mut Settings) {
         "wallpaper" => {
             let w = &from.wallpaper;
             (to.wallpaper.kind, to.wallpaper.scene, to.wallpaper.video, to.wallpaper.playlist, to.wallpaper.rotate_mins) = (w.kind.clone(), w.scene.clone(), w.video.clone(), w.playlist.clone(), w.rotate_mins);
+            to.wallpaper.tune = w.tune.clone();
         }
         "dashboard" => to.dashboard.pages = from.dashboard.pages.clone(),
         "behaviour" => {

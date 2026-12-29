@@ -13,17 +13,27 @@ function hold(on) {
   if (paused) video.pause(); else video.play().catch(() => {});
 }
 
+// The scene on show, and how each scene is set. A scene reads its settings on every frame, so
+// a change from the Wallpaper page shows without the scene starting again.
+let scene = 'none', tune = {};
+function setScene(name) {
+  if (name === scene) return;
+  scene = name;
+  Backdrop.set(name, () => tune[name]);
+}
+
 function show(wp) {
   const isVideo = wp.kind === 'video' && wp.video;
+  tune = wp.tune || {};
   video.hidden = !isVideo;
   if (isVideo) {
-    Backdrop.set('none');
+    setScene('none');
     const src = convertFileSrc(wp.video);
     if (video.dataset.path !== wp.video) { video.dataset.path = wp.video; video.src = src; }
     if (!paused) video.play().catch(() => {});
   } else {
     video.pause(); video.removeAttribute('src'); video.dataset.path = ''; video.load();
-    Backdrop.set(wp.kind === 'scene' ? wp.scene : 'none');
+    setScene(wp.kind === 'scene' && wp.scene ? wp.scene : 'none');
   }
 }
 

@@ -12,6 +12,7 @@
 
 use crate::monitors::Place;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Left, top, right and bottom on the desktop, in real pixels.
 pub type Rect = (i32, i32, i32, i32);
@@ -36,15 +37,68 @@ pub struct Wallpaper {
     /// The screens that show it, by the lasting ids `monitors::places` gives. Empty is every
     /// screen, also one that is plugged in later.
     pub screens: Vec<String>,
+    /// How each scene is set, by scene name. A scene with nothing here is drawn its own way.
+    pub tune: BTreeMap<String, Tune>,
+}
+
+/// One scene's settings. The numbers are times the scene's own: 1 is as the scene comes, and
+/// nothing is the same as 1. An empty colour is the theme's own.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct Tune {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speed: Option<f64>,
+    /// Brightness, or how strong the scene is drawn.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub strength: Option<f64>,
+    /// How many stars or waves.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub count: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<f64>,
+    /// `#rrggbb`, or empty for the theme's accent.
+    pub colour: String,
+    /// `#rrggbb`, or empty for the theme's second colour.
+    pub colour2: String,
+}
+
+/// The lowest and highest a scene's number goes. The page's sliders stay well inside this.
+pub const TUNE_RANGE: (f64, f64) = (0.1, 4.0);
+/// More scenes than the app has, so a settings file cannot grow without end.
+const MOST_TUNED: usize = 32;
+
+impl Tune {
+    /// Numbers kept in range, a number that says nothing dropped, and colours that are not
+    /// `#rrggbb` emptied.
+    pub fn tidy(&mut self) {
+        for n in [&mut self.speed, &mut self.strength, &mut self.count, &mut self.size] {
+            *n = n.filter(|v| v.is_finite() && *v > 0.0).map(|v| v.clamp(TUNE_RANGE.0, TUNE_RANGE.1)).filter(|v| (*v - 1.0).abs() > 0.001);
+        }
+        for c in [&mut self.colour, &mut self.colour2] {
+            let ok = c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|x| x.is_ascii_hexdigit());
+            *c = if ok { c.to_ascii_lowercase() } else { String::new() };
+        }
+    }
 }
 
 impl Default for Wallpaper {
     fn default() -> Self {
-        Self { kind: "none".into(), scene: String::new(), video: String::new(), playlist: Vec::new(), rotate_mins: 10, pause_fullscreen: true, pause_battery: true, screens: Vec::new() }
+        Self { kind: "none".into(), scene: String::new(), video: String::new(), playlist: Vec::new(), rotate_mins: 10, pause_fullscreen: true, pause_battery: true, screens: Vec::new(), tune: BTreeMap::new() }
     }
 }
 
 impl Wallpaper {
+    /// Scene settings checked before they are kept: each one tidied, and those that say
+    /// nothing, or sit under a name no scene could have, dropped.
+    pub fn tidy(&mut self) {
+        self.tune.values_mut().for_each(Tune::tidy);
+        let plain = |name: &str| !name.is_empty() && name.len() <= 24 && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+        self.tune.retain(|name, t| plain(name) && *t != Tune::default());
+        while self.tune.len() > MOST_TUNED {
+            self.tune.pop_last();
+        }
+    }
+
     pub fn active(&self) -> bool {
         (self.kind == "scene" && !self.scene.is_empty()) || (self.kind == "video" && !self.video.is_empty()) || (self.kind == "playlist" && !self.playlist.is_empty())
     }
@@ -418,6 +472,31 @@ mod tests {
         for other in ["main", "popup", "dash", "wallpaper-", "wallpaper-0", "wallpaper-01", "wallpaper-x", "wallpapers", ""] {
             assert_eq!(slot(other), None, "{other}");
         }
+    }
+
+    #[test]
+    fn scene_settings_are_kept_in_range_and_empty_ones_dropped() {
+        let mut wp: Wallpaper = serde_json::from_str(r##"{"kind":"scene","scene":"stars","tune":{
+            "stars":{"strength":99,"count":0.01,"speed":1,"size":-2,"colour":"#FF00aa","colour2":"red"},
+            "grid":{"speed":1.0,"colour":"nope"},
+            "Not A Scene":{"speed":2}}}"##).unwrap();
+        wp.tidy();
+        let stars = &wp.tune["stars"];
+        assert_eq!((stars.strength, stars.count, stars.speed, stars.size), (Some(TUNE_RANGE.1), Some(TUNE_RANGE.0), None, None));
+        assert_eq!((stars.colour.as_str(), stars.colour2.as_str()), ("#ff00aa", ""));
+        assert_eq!(wp.tune.len(), 1, "a scene set to nothing, and a name no scene has, are dropped");
+        // What is kept reads back the same, and a playlist's turn carries the settings along.
+        let back: Wallpaper = serde_json::from_str(&serde_json::to_string(&wp).unwrap()).unwrap();
+        assert_eq!(back, wp);
+        let list = Wallpaper { kind: "playlist".into(), playlist: vec!["stars".into()], tune: wp.tune.clone(), ..Default::default() };
+        assert_eq!(list.showing(0).tune, wp.tune);
+    }
+
+    #[test]
+    fn settings_from_before_have_every_scene_its_own_way() {
+        let old: Wallpaper = serde_json::from_str(r#"{"kind":"scene","scene":"stars"}"#).unwrap();
+        assert!(old.tune.is_empty());
+        assert!(!serde_json::to_string(&Tune::default()).unwrap().contains("speed"));
     }
 
     #[test]
