@@ -32,7 +32,10 @@ const dress = () => invoke('colour_app').then((c) => document.documentElement.st
 listen('settings', dress);
 dress();
 listen('wallpaper', (e) => show(e.payload));
-listen('wallpaper-pause', (e) => hold(e.payload));
-invoke('wallpaper_paused').then(hold);
+// Each screen's window is held on its own: a full-screen app holds only the screen it is on.
+// So the event only says that something changed, and this window asks for its own answer.
+const askHold = () => invoke('wallpaper_paused').then(hold).catch(() => {});
+listen('wallpaper-pause', askHold);
+askHold();
 listen('snapshot', (e) => Backdrop.setLoad(e.payload.host_cpu / 100));
 invoke('wallpaper_get').then(show);
