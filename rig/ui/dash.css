@@ -169,7 +169,7 @@ body.dash .media-card .ace-cassette > .cassette-aperture > .btn { --key: 56px; m
 .sound-row .sound-name { grid-column: 1 / -1; font-size: 14px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sound-row.sounding .sound-name { color: var(--accent); }
 .sound-row.muted .screen-line { opacity: .5; }
-.sound-row .chooser { min-width: 100px; }
+.sound-row .chooser { min-width: 84px; }
 body.dash .kind-mixer .sound-row .ace-range { min-block-size: 52px; }
 body.dash .kind-mixer .sound-row .ace-cassette > .cassette-aperture > .btn { --key: 52px; }
 @container (max-height: 84px) { .dash-tile.kind-volume > .label { display: none; } }
@@ -265,3 +265,7 @@ body.dash[data-look="dither"] .dash-tile .bar { background: repeating-conic-grad
 body.dash[data-look="dither"] .dash-tile .bar i { border-radius: 0; }
 body.dash[data-look="dither"] .dash-menu { border-radius: 0; clip-path: var(--dash-cut); }
 body.dash[data-look="dither"] .kind-chart .plot, body.dash[data-look="dither"] .kind-chart .plot canvas { background: transparent; }
+
+/* A speaker in pixels for the keys that mute, with a cross where the key is held down. */
+.mute-icon { display: block; width: 36px; height: 30px; background: currentColor; -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 10' shape-rendering='crispEdges'%3E%3Cpath d='M1 3h2v4h-2zM3 2h1v6h-1zM4 1h1v8h-1zM5 0h1v10h-1zM7 3h1v4h-1zM9 1h1v8h-1z'/%3E%3C/svg%3E") center / contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 10' shape-rendering='crispEdges'%3E%3Cpath d='M1 3h2v4h-2zM3 2h1v6h-1zM4 1h1v8h-1zM5 0h1v10h-1zM7 3h1v4h-1zM9 1h1v8h-1z'/%3E%3C/svg%3E") center / contain no-repeat; }
+.is-muted .mute-icon { -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 10' shape-rendering='crispEdges'%3E%3Cpath d='M1 3h2v4h-2zM3 2h1v6h-1zM4 1h1v8h-1zM5 0h1v10h-1zM7 3h1v1h-1zM8 4h1v1h-1zM9 5h1v1h-1zM10 6h1v1h-1zM10 3h1v1h-1zM9 4h1v1h-1zM8 5h1v1h-1zM7 6h1v1h-1z'/%3E%3C/svg%3E"); mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 10' shape-rendering='crispEdges'%3E%3Cpath d='M1 3h2v4h-2zM3 2h1v6h-1zM4 1h1v8h-1zM5 0h1v10h-1zM7 3h1v1h-1zM8 4h1v1h-1zM9 5h1v1h-1zM10 6h1v1h-1zM10 3h1v1h-1zM9 4h1v1h-1zM8 5h1v1h-1zM7 6h1v1h-1z'/%3E%3C/svg%3E"); }

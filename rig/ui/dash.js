@@ -350,7 +350,8 @@ const TILES = {
     keys: true,
     make(t) {
       if (!quick) return reading();
-      const mute = key('Mute', () => quickDo('quick_mute', { on: !quick.muted }));
+      const mute = key(muteIcon(), () => quickDo('quick_mute', { on: !quick.muted }));
+      mute.setAttribute('aria-label', quick.muted ? 'Sound is muted' : 'Mute all sound'); mute.classList.toggle('is-muted', !!quick.muted);
       mute.dataset.k = 'do-mute'; mute.disabled = quick.muted == null || wait; mute.setAttribute('aria-pressed', String(!!quick.muted));
       if (quick.muted == null) mute.title = 'Nothing here plays sound';
       const lock = key('Lock', () => invoke('quick_lock').catch((e) => toast(e, true)));
@@ -662,27 +663,52 @@ async function soundSet(id, change) {
   try { sound = await invoke('sound_set', { id, ...change }); } catch (e) { toast(e?.message ?? e, true); invoke('sound_state').then((s) => { sound = s; fillSound(); }).catch(() => {}); return; }
   fillSound();
 }
+// A speaker, drawn in pixels (dash.css): with a cross where its key is held down.
+const muteIcon = () => el('i', { class: 'mute-icon', 'aria-hidden': 'true' });
+// Where each knob was last drawn, so that a row built anew can slide from there.
+const knobAt = new Map();
 // One volume: the slider, with a key that mutes beside it. `id` null is the main volume.
+// A muted row's knob lies at nothing and slides back to its level when the mute is lifted:
+// Windows keeps the level while it is muted.
 function soundRow(id, name, level, withMute, named) {
   const input = el('input', { type: 'range', 'data-ace': true, min: 0, max: 100, step: 1, 'aria-label': id ? `Volume of ${name}` : 'Volume', 'data-k': `sound-${id ?? 'main'}` });
-  input.value = level.percent;
+  const rest = level.muted ? 0 : level.percent, was = knobAt.get(id ?? 'main');
+  input.value = was ?? rest;
   const out = el('b');
   const show = () => { out.textContent = input.value + '%'; input.setAttribute('aria-valuetext', input.value + ' percent'); };
-  let sent = String(level.percent), last = 0, timer = 0;
+  let sent = String(rest), last = 0, timer = 0;
   const send = () => {
     clearTimeout(timer);
     if (input.value === sent) return;
     sent = input.value; last = Date.now();
-    soundSet(id, { percent: Number(sent) });
+    knobAt.set(id ?? 'main', Number(sent));
+    // A knob that is moved is heard: moving it lifts the mute.
+    soundSet(id, level.muted ? { percent: Number(sent), muted: false } : { percent: Number(sent) });
   };
   input.oninput = () => { show(); clearTimeout(timer); const hold = last + 80 - Date.now(); if (hold <= 0) send(); else timer = setTimeout(send, hold); };
   input.onchange = send;
   show();
-  const mute = withMute ? key(level.muted ? 'Muted' : 'Mute', () => soundSet(id, { muted: !level.muted }), level.muted ? undefined : 'btn-ghost') : null;
-  if (mute) { mute.dataset.k = `sound-mute-${id ?? 'main'}`; mute.setAttribute('aria-pressed', String(level.muted)); mute.setAttribute('aria-label', `Mute ${id ? name : 'all sound'}`); }
+  const mute = withMute ? key(muteIcon(), () => soundSet(id, { muted: !level.muted }), level.muted ? undefined : 'btn-ghost') : null;
+  if (mute) { mute.dataset.k = `sound-mute-${id ?? 'main'}`; mute.setAttribute('aria-pressed', String(level.muted)); mute.setAttribute('aria-label', level.muted ? `${id ? name : 'All sound'} is muted` : `Mute ${id ? name : 'all sound'}`); mute.classList.toggle('is-muted', level.muted); }
+  const line = slider(el('label', { class: 'screen-line slim-row' }, el('span', {}, name), input, out));
+  knobAt.set(id ?? 'main', rest);
+  // The slide: from where the knob was to where it rests now, without telling Windows anything.
+  if (was != null && was !== rest) {
+    const from = was, began = performance.now(), took = 320;
+    const step = (now) => {
+      if (!line.isConnected && now - began > 50) return;
+      if (line.classList.contains('dragging')) return;
+      const f = Math.min(1, (now - began) / took), eased = 1 - (1 - f) ** 3;
+      input.value = String(Math.round(from + (rest - from) * eased));
+      line.style.setProperty('--v', String((from + (rest - from) * eased) / 100));
+      show();
+      if (f < 1) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  }
   return el('div', { class: 'sound-row' + (level.muted ? ' muted' : '') + (level.active ? ' sounding' : '') },
     named ? el('span', { class: 'sound-name' }, name) : null,
-    slider(el('label', { class: 'screen-line slim-row' }, el('span', {}, name), input, out)),
+    line,
     mute ? el('div', { class: 'chooser' }, cassette(mute)) : null);
 }
 function fillSound() { for (const t of tilesNow()) if ((t.kind === 'volume' || t.kind === 'mixer') && boxOf(t)) TILES[t.kind].fill(boxOf(t), t); }
