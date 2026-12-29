@@ -49,7 +49,7 @@ async function backFollow() {
   backScene = scene;
   // With the wallpaper's own settings for the scene, read on every frame, where this build of
   // the scenes has them; as the scene stands without.
-  if (!Backdrop.draw) return Backdrop.set(scene);
+  if (!Backdrop.draw) return Backdrop.set(scene, () => backTune[scene]);
   backStop?.(); backStop = null;
   const on = Backdrop.names().some(([name]) => name === scene);
   document.body.classList.toggle('has-backdrop', on);
