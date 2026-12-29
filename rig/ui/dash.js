@@ -109,39 +109,42 @@ const TILES = {
   chart: {
     make(t) {
       const m = METRICS[dashOption(t, 'metric')];
-      return [el('div', { class: 'metric-head' }, el('span', { class: 'pixel label' }, dashWslOnly(t) ? 'WSL ' + m.title.toLowerCase() : m.title), el('span', { class: 'part', 'data-part': '' })),
-        el('div', { class: 'big' }, el('span', { 'data-big': '' }, '--'), ' ', el('small', { 'data-unit': '' })),
-        el('div', { class: 'sub', 'data-sub': '' }),
-        el('div', { class: 'bar meter', 'aria-hidden': 'true' }, el('i')),
-        chartBox({ 'aria-label': m.title + ' history' })];
+      // The chart is the whole tile, and the words lie over it.
+      return [chartBox({ 'aria-label': m.title + ' history' }),
+        el('div', { class: 'chart-words' },
+          el('div', { class: 'metric-head' }, el('span', { class: 'pixel label' }, dashWslOnly(t) ? 'WSL ' + m.title.toLowerCase() : m.title), el('span', { class: 'part', 'data-part': '' })),
+          el('div', { class: 'big' }, el('span', { 'data-big': '' }, '--'), ' ', el('small', { 'data-unit': '' })),
+          el('div', { class: 'sub', 'data-sub': '' }))];
     },
     fill(box, t) {
-      const s = snap, id = dashOption(t, 'metric'), m = METRICS[id], wsl = dashOption(t, 'wsl');
+      const s = snap, id = dashOption(t, 'metric'), m = METRICS[id], wsl = dashOption(t, 'wsl'), canvas = $('canvas', box);
       if (!s) return;
       // How full, where the reading has a whole to be a part of. The network has none.
-      const full = id === 'net' ? null : (dashWslOnly(t) ? m.wsl(s) : m.host(s)) / m.max(s), meter = $('.meter', box);
-      meter.hidden = !(full >= 0);
-      meter.classList.toggle('high', full > 0.9);
-      $('i', meter).style.width = `${Math.min(100, Math.round((full || 0) * 100))}%`;
+      const full = id === 'net' ? null : (dashWslOnly(t) ? m.wsl(s) : m.host(s)) / m.max(s);
+      const percent = dashOption(t, 'percent') && full >= 0 ? `${Math.round(full * 100)}%` : null;
+      box.dataset.words = dashOption(t, 'words');
+      canvas.dataset.grid = dashOption(t, 'grid') ? 'on' : 'off';
+      // The scale in the reading's own measure, or in hundredths of the whole.
+      canvas.scale = !dashOption(t, 'scale') ? null : percent != null ? (f) => `${Math.round(f * 100)}%` : (f, max) => m.fmt(f * max);
       if (dashWslOnly(t)) {
         // WSL's own share, on its own scale. Its disks are there whether it runs or not.
         const none = !hasWsl(s), idle = !s.wsl_running && id !== 'disk', n = runningDistros(s).length;
         box.classList.toggle('none', none || idle);
-        $('[data-big]', box).textContent = none ? 'None' : idle ? 'Off' : m.fmt(m.wsl(s));
+        $('[data-big]', box).textContent = none ? 'None' : idle ? 'Off' : percent ?? m.fmt(m.wsl(s));
         $('[data-unit]', box).textContent = none || idle ? '' : id === 'cpu' ? 'of the PC' : id === 'mem' ? 'in use' : id === 'disk' ? 'on disk' : 'in and out';
         $('[data-part]', box).textContent = '';
         $('[data-sub]', box).textContent = none ? 'WSL is not set up here.' : idle ? 'WSL is not running.' : id === 'net' ? `${fmtRate(s.wsl_net_rx)} down, ${fmtRate(s.wsl_net_tx)} up` : n ? `${n} ${n === 1 ? 'distro' : 'distros'} running` : '';
-        if (!none && !idle) drawChart($('canvas', box), id, 'wsl');
+        if (!none && !idle) drawChart(canvas, id, 'wsl');
         return;
       }
       const gone = !!m.seen && !m.seen(s);
       box.classList.toggle('none', gone);
-      $('[data-big]', box).textContent = gone ? 'None' : m.big(s);
-      $('[data-unit]', box).textContent = gone ? '' : unitOf(m, s);
+      $('[data-big]', box).textContent = gone ? 'None' : percent ?? m.big(s);
+      $('[data-unit]', box).textContent = gone ? '' : percent && id !== 'cpu' && id !== 'gpu' ? 'used' : unitOf(m, s);
       $('[data-part]', box).textContent = gone || wsl === 'off' ? '' : wslPart(m, s);
       // The tile is too narrow for the long form of the disk's line.
       $('[data-sub]', box).textContent = gone ? 'Windows reports no graphics card.' : (id === 'gpu' && cardSays(s)) || m.sub(s).replace(' on the Windows drive', '');
-      if (!gone) drawChart($('canvas', box), id, wsl === 'off' ? 'pc' : undefined);
+      if (!gone) drawChart(canvas, id, wsl === 'off' ? 'pc' : undefined);
     },
   },
   host: {
