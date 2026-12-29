@@ -56,6 +56,41 @@ async function backFollow() {
   if (on) backStop = Backdrop.draw(document.getElementById('backdrop'), scene, () => backTune[scene]);
 }
 const setLook = (change) => invoke('dash_look_set', { look: { ...look, ...change } }).then((l) => { look = l; applyLook(); }).catch((e) => toast(e?.message ?? e, true));
+// Every colour of the look, chosen on the dashboard itself: first which part, then its colour
+// from a row of swatches or one of the user's own. The page behind the tiles comes first.
+const PARTS = [['page', 'Page'], ['ground', 'Tiles'], ['line', 'Edges'], ['accent', 'Lit'], ['label', 'Labels'], ['data', 'Values'], ['ink', 'Text'], ['tint', 'Dither'], ['key', 'Keys']];
+const DARKS = ['#000000', '#0d0e10', '#1a1b1e', '#10182b', '#1d1026', '#0f1f17', '#2a1410', '#2a2b30', '#e8e8e8'];
+let colourPart = 'page';
+function coloursMenu(x, y) {
+  const again = () => coloursMenu(x, y), part = colourPart;
+  const chip = (v) => {
+    const b = key(el('span', { class: 'chip', style: `background:${v}` }), () => setLook({ [part]: v }).then(again));
+    b.classList.add('chip-key'); b.dataset.k = 'colour-' + v.slice(1);
+    b.setAttribute('aria-label', v); b.setAttribute('aria-pressed', String(look[part] === v));
+    return b;
+  };
+  const own = menuKey('Theme\u2019s own', () => setLook({ [part]: '' }).then(again), !look[part]);
+  // A colour of the user's own is shown as it is dragged about, and kept when it is chosen.
+  const custom = el('input', { type: 'color', 'aria-label': 'A colour of your own', 'data-k': 'colour-custom' });
+  custom.value = look[part] || '#808080';
+  custom.addEventListener('input', () => { look = { ...look, [part]: custom.value }; applyLook(); });
+  custom.addEventListener('change', () => setLook({ [part]: custom.value }).then(again));
+  const swatches = ['page', 'ground', 'line', 'key'].includes(part) ? DARKS : COLOURS.slice(1).map(([v]) => v);
+  openMenu(x, y, 'Colours', [
+    menuRow('Part', PARTS.map(([v, text]) => menuKey(text, () => { colourPart = v; again(); }, part === v))),
+    el('div', { class: 'dash-menu-row chooser' }, el('span', { class: 'pixel label' }, 'Colour'), cassette([own, ...swatches.map(chip)]), el('label', { class: 'colour-own' }, custom, el('span', {}, 'Your own'))),
+    menuRow(null, [menuKey('Back', () => boardMenu(x, y))])]);
+  menuOf = { x, y };
+}
+// The plans, from the one key a power tile of one grid row has room for.
+function planMenu() {
+  const p = quick?.power, r = document.querySelector('.dash-tile.kind-power')?.getBoundingClientRect();
+  if (!p || !r) return;
+  const keys = p.plans.map((pl) => menuKey(pl.name.replace(/^AMD Ryzen\S*\s+/i, 'Ryzen '), () => { closeMenu(); quickDo('quick_power_plan', { guid: pl.guid }); }, pl.active));
+  const rows = [];
+  for (let i = 0; i < keys.length; i += 3) rows.push(menuRow(i ? null : 'Plan', keys.slice(i, i + 3)));
+  openMenu(r.left, r.bottom, 'Power plan', rows);
+}
 const terms = {};       // each Terminal tile's screen, by the tile's own key
 let typing = null;     // the key of the terminal that has the keyboard
 let notes = null;     // the notes written on the Dashboard page
@@ -308,20 +343,30 @@ const TILES = {
       const all = which === 'claude' && way?.there;
       if (all && !found.asked) loadFound();
       const mine = assist.prompts.filter((p) => p.to === which), recent = chats?.chats.filter((c) => c.way === which) ?? [];
-      const sig = JSON.stringify([which, a.open, way?.there, way?.note, mine, view ? [view.id, view.resume, view.busy, view.error, view.turns.length] : [recent, all ? [found.rows.length, found.more, found.busy] : 0]]);
+      // A tile of one grid row has room for one row of keys and no more.
+      const small = !view && box.clientHeight < 170;
+      const sig = JSON.stringify([small, which, a.open, way?.there, way?.note, mine, view ? [view.id, view.resume, view.busy, view.error, view.turns.length] : [recent, all ? [found.rows.length, found.more, found.busy] : 0]]);
       box.classList.toggle('open', a.open);
       if (body.dataset.sig === sig) return;
       body.dataset.sig = sig;
       // The toggle: which assistant this tile is for.
-      $('.assist-ways', box).replaceChildren(cassette((chats?.ways ?? assist.apps).map((x) => {
+      const toggle = () => cassette((chats?.ways ?? assist.apps).map((x) => {
         const b = key(x.short ?? x.name, () => { if (x.id === which) return; chatRest(); chatOf.delete(t.id); t.options = { ...t.options, app: x.id }; save(); fillAssist(); });
         b.dataset.k = 'assist-way-' + x.id; b.setAttribute('aria-pressed', String(x.id === which));
         return b;
-      })));
+      }));
+      $('.assist-ways', box).replaceChildren(small ? '' : toggle());
+      box.classList.toggle('small', small);
       const press = (cmd, args) => () => invoke(cmd, args).then(() => setTimeout(loadAssist, 1500)).catch((e) => toast(e?.message ?? e, true));
       const app = key(a.open ? 'Show the app' : 'Open the app', press('assist_open', { which }), 'btn-ghost');
       app.dataset.k = 'assist-open-' + which; app.title = a.open ? `Brings ${a.name} to the front` : `Opens ${a.name}`;
       if (view) return chatDraw(body, t, a, way, view);
+      if (small) {
+        // The chat itself needs more room than this, and the key says how much.
+        const chat = way?.there ? key('New chat', () => toast('A chat needs a taller tile: three rows or more. Hold the tile, or right-click it, and choose Taller.'), 'btn-ghost') : app;
+        if (way?.there) chat.dataset.k = 'chat-new-' + which;
+        return redrawKeeping(body, () => body.replaceChildren(el('div', { class: 'assist-small chooser' }, a.none && !way?.there ? el('p', { class: 'why' }, way?.why ?? '') : cassette(chat), toggle())));
+      }
       const opens = a.none ? null : cassette(app);
       // The list: a new chat, the app, the prompts as quick starts, and the chats begun here.
       const begin = (text, more) => { chatOf.set(t.id, { id: null, turns: [], busy: false, draft: text || '', ...more }); fillAssist(); if (text) chatSay(t, which, text); else chatTake(box); };
@@ -393,7 +438,13 @@ const TILES = {
       if (names.length > 1) for (let i = 0; i < names.length; i += 3) plans.push(...chooser('plan', 'Power plan', names.slice(i, i + 3), p.plans.find((x) => x.active)?.guid ?? null, (v) => quickDo('quick_power_plan', { guid: v }), !!p.plan_off || wait).slice(i ? 1 : 0));
       plans.forEach((n) => { n.classList.add('plan-row'); n.classList.toggle('plan-two', names.length > 3); });
       const dead = !!p.mode_off;
-      return [...plans, ...chooser('power', p.battery ? 'Power mode on battery' : 'Power mode', [['efficiency', 'Efficiency', 'Best power efficiency'], ['balanced', 'Balanced'], ['performance', 'Performance', 'Best performance']], p.mode_off ? null : p.mode, (v) => quickDo('quick_power_mode', { mode: v }), !!p.mode_off || wait).map((n) => { n.classList.add('mode-row'); n.classList.toggle('mode-dead', dead && plans.length > 0); return n; }),
+      const active = names.find(([guid]) => guid === p.plans.find((x) => x.active)?.guid)?.[1];
+      const now = plans.length && active ? key(active, planMenu) : null;
+      if (now) { now.dataset.k = 'plan-now'; now.disabled = !!p.plan_off || wait; now.title = 'The power plan in force. Press for the others.'; }
+      const one = now ? cassette(now) : null;
+      one?.classList.add('plan-now');
+      one?.classList.toggle('plan-only', dead);
+      return [...plans, one, ...chooser('power', p.battery ? 'Power mode on battery' : 'Power mode', [['efficiency', 'Efficiency', 'Best power efficiency'], ['balanced', 'Balanced'], ['performance', 'Performance', 'Best performance']], p.mode_off ? null : p.mode, (v) => quickDo('quick_power_mode', { mode: v }), !!p.mode_off || wait).map((n) => { n.classList.add('mode-row'); n.classList.toggle('mode-dead', dead && plans.length > 0); return n; }),
         p.mode_off ? el('p', { class: 'why' }, p.mode_off) : null];
     },
   },
@@ -1129,10 +1180,9 @@ function boardMenu(x, y) {
     menuRow('Add', DASH_ADDS.filter(([k]) => k !== 'chart').map(add)),
     pages.length > 1 ? menuRow('Page', pages.map((pg, i) => menuKey(pg.name, () => turn(i), i === at))) : null,
     menuRow('Look', LOOKS.map(([v, text]) => menuKey(text, () => setLook({ style: v }).then(() => boardMenu(x, y)), look.style === v))),
-    menuRow('Colour', COLOURS.map(([v, text]) => menuKey(text, () => setLook({ accent: v }).then(() => boardMenu(x, y)), look.accent === v))),
     menuRow('Behind', BACKS.filter(([v]) => v !== 'picture' || look.picture).map(([v, text]) => menuKey(text, () => setLook({ back: v }).then(() => boardMenu(x, y)), look.back === v))),
     themes.length ? menuRow('Theme', themes.map((t) => menuKey(t.name, () => setLook(t.look).then(() => boardMenu(x, y)), JSON.stringify(t.look) === JSON.stringify(look)))) : null,
-    menuRow(null, [game ? menuKey('Game view', () => { gameView = true; build(); loadGpu(); }) : null, menuKey('Arrange', () => arrange(true)), menuKey('Dashboard page', () => { closeMenu(); invoke('show_main', { tab: 'dash' }).catch((e) => toast(e, true)); })])]);
+    menuRow(null, [menuKey('Colours', () => coloursMenu(x, y)), game ? menuKey('Game view', () => { gameView = true; build(); loadGpu(); }) : null, menuKey('Arrange', () => arrange(true)), menuKey('Dashboard page', () => { closeMenu(); invoke('show_main', { tab: 'dash' }).catch((e) => toast(e, true)); })])]);
   menuOf = { x, y };
 }
 function menuAt(e) {

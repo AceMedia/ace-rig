@@ -268,6 +268,7 @@ function dashDraw() {
   page.replaceChildren(...[
     el('header', {}, el('div', {}, el('h1', {}, 'Dashboard'), el('p', {}, 'Pages of tiles that you arrange, over a spare screen.'))),
     st.note ? el('div', { class: 'banner', role: 'status' }, el('span', {}, st.note)) : null,
+    el('div', { class: 'actions dash-jumps' }, el('span', { class: 'muted' }, 'On this page:'), cassette([['Colours and look', 'dash-look'], ['Background', 'dash-behind'], ['Themes', 'dash-themes']].map(([text, id]) => { const b = key(text, () => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 'btn-ghost'); b.dataset.k = 'jump-' + id; return b; }))),
     el('div', { class: 'card' },
       el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, 'Show the dashboard'), el('div', { class: 'help' }, 'It lies under your windows, like a desktop, and leaves the taskbar its room. A click or a touch on it does not take the keyboard from a game.')), el('label', {}, on)),
       el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, 'Screen'), el('div', { class: 'help' }, 'It stays on this screen. If the screen is unplugged the dashboard closes, and it comes back with the screen.')), pick)),
@@ -322,9 +323,10 @@ function lookRows() {
   const themeSet = (name, remove) => invoke('dash_theme_set', { name, remove }).then((t) => { dashThemes = t; dashRedraw(); }).catch((e) => toast(e?.message ?? e, true));
   const keep = key('Save as a theme', async () => { const f = await formBox('Save a theme', 'It keeps every colour and the background as they are now, to pick again here or from the dashboard\u2019s own menu. Saving under a name there is replaces that theme.', [{ id: 'name', label: 'Name', value: now?.name ?? '' }], 'Save'); if (f?.name?.trim()) themeSet(f.name.trim(), false); });
   const drop = now ? key('Remove ' + now.name, () => themeSet(now.name, true), 'btn-ghost') : null;
-  return [el('h2', { class: 'group' }, 'Look'),
+  return [el('h2', { class: 'group', id: 'dash-look' }, 'Look'),
     el('div', { class: 'card' },
       el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, 'Style'), el('div', { class: 'help' }, 'Dithered has cut corners and dithered shading, like Ace Kit. Plain is the look the dashboard had before.')), style),
+      el('p', { class: 'muted' }, 'These are on the dashboard itself too: right-click it, or hold a finger still on it, and press Colours.'),
       colour('accent', 'Colour', 'What is lit and drawn in colour: chosen keys, charts and the dithering.'),
       colour('ground', 'Panels', 'The ground of each tile.'),
       colour('line', 'Edges', 'The line around each tile.'),
@@ -333,13 +335,13 @@ function lookRows() {
       colour('ink', 'Text', 'The words and numbers that are not live.'),
       colour('tint', 'Shading', 'The dithered shading at the top of each tile. It follows Colour until you choose.'),
       colour('key', 'Keys', 'The faces of the keys.')),
-    el('h2', { class: 'group' }, 'Behind the tiles'),
+    el('h2', { class: 'group', id: 'dash-behind' }, 'Behind the tiles'),
     el('div', { class: 'card' },
       el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, 'Background'), el('div', { class: 'help' }, 'A colour, a picture from this PC, or the scene the live wallpaper shows now, drawn again behind the tiles. A wallpaper that is a video is not played a second time: the colour stands in for it.')), back),
       colour('page', 'Page colour', 'The page behind the tiles, and around a picture that does not fill it.'),
       el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, 'Picture'), el('div', { class: 'help' }, 'The full path of a .png, .jpg, .webp, .bmp or .gif file, 12 MB at most. Press Enter to use it. It is read from the disk and goes nowhere.')), file),
       el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, 'See-through tiles'), el('div', { class: 'help' }, 'How much of the background shows through each tile. None at the left.')), glass)),
-    el('h2', { class: 'group' }, 'Themes'),
+    el('h2', { class: 'group', id: 'dash-themes' }, 'Themes'),
     el('div', { class: 'card' },
       el('div', { class: 'field stack' }, el('div', {}, el('div', { class: 'name' }, 'Saved themes'), el('div', { class: 'help' }, saved.length ? 'Press one to use it. They are in the dashboard\u2019s own menu too.' : 'None yet. Set the colours and the background as you like them, then save them under a name.')),
         el('div', { class: 'actions' }, saved.length ? cassette(saved) : null, cassette(keep, drop))))];
