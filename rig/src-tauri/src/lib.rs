@@ -127,6 +127,8 @@ pub struct Settings {
     match_taskbar: bool,
     /// The controls click when they are pressed.
     click_sounds: bool,
+    /// How loud that click is, as a percentage of the controls' own level.
+    click_volume: u32,
     /// The animated background behind the window's pages: a scene name, or "none".
     backdrop: String,
     /// How the corners in Ace Rig's own windows are shaped: "round" or "squircle".
@@ -193,6 +195,7 @@ impl Default for Settings {
             hover_open: true,
             match_taskbar: true,
             click_sounds: true,
+            click_volume: 100,
             backdrop: "none".into(),
             corners: "round".into(),
             wallpaper: wallpaper::Wallpaper::default(),
@@ -324,6 +327,7 @@ fn load_settings() -> Settings {
         ];
     }
     s.sample_ms = s.sample_ms.clamp(500, 10_000);
+    s.click_volume = s.click_volume.clamp(25, 400);
     s
 }
 
@@ -426,6 +430,7 @@ fn get_settings(state: State<AppState>) -> Settings {
 fn save_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> Result<(), String> {
     let mut s = settings;
     s.sample_ms = s.sample_ms.clamp(500, 10_000);
+    s.click_volume = s.click_volume.clamp(25, 400);
     s.accent = colours::tidy(&s.accent);
     s.wallpaper.tidy();
     if s.corners != "squircle" {

@@ -301,6 +301,8 @@ function rimLight(box) {
   const draw = () => {
     const n = box.getBoundingClientRect();
     if (!n.width || !n.height) return;
+    // The rim is drawn on a layer that starts a little below the top of the box.
+    const shell = parseFloat(getComputedStyle(box).getPropertyValue('--cassette-shell-top')) || 0;
     const lit = [], keys = [...box.querySelectorAll('.cassette-aperture > .btn')], rects = keys.map((k) => k.getBoundingClientRect());
     // The edges the keys lie against are those of the block they make together.
     const edge = { left: Math.min(...rects.map((r) => r.left)), right: Math.max(...rects.map((r) => r.right)), top: Math.min(...rects.map((r) => r.top)), bottom: Math.max(...rects.map((r) => r.bottom)) };
@@ -314,7 +316,7 @@ function rimLight(box) {
       const band = (c) => `linear-gradient(to right,transparent ${from}%,${c} ${left ? from : from + soft}% ${right ? to : to - soft}%,transparent ${to}%)`;
       if (bottom) lit.push(band(colour) + ' bottom / 100% var(--cassette-rim) no-repeat');
       if (down && top) lit.push(band('var(--rim-top)') + ' top / 100% var(--cassette-rim) no-repeat');
-      if (down && (left || right)) lit.push(`linear-gradient(var(--rim-side),var(--rim-side)) ${left ? 'left' : 'right'} ${100 * (s.top - n.top) / n.height}% / 12px ${100 * s.height / n.height}% no-repeat`);
+      if (down && (left || right)) lit.push(`linear-gradient(var(--rim-side),var(--rim-side)) ${left ? '0' : '100%'} ${s.top - n.top - shell}px / 12px ${s.height}px no-repeat`);
     }
     box.style.setProperty('--local-rim', lit.join(',') || 'linear-gradient(transparent,transparent)');
   };

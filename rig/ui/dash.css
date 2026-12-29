@@ -54,7 +54,7 @@ body.dash .pixel.label { font-size: 11px; flex: none; }
    keys; taller where the tile has the room. */
 .dash-tile .ace-cassette, .dash-tile .cassette-aperture { width: 100%; }
 .dash-tile .cassette-aperture { display: flex; }
-body.dash .dash-tile .ace-cassette > .cassette-aperture > .btn { --key: clamp(52px, 44cqh, 64px); --u: 1px; --d: 5px; --arc-face-h: var(--key); --arc-shift: 7px; flex: 1 1 0; min-width: 0; box-sizing: border-box; height: var(--key); min-height: var(--key); min-block-size: var(--key); margin: 0; justify-content: center; }
+body.dash .dash-tile .ace-cassette > .cassette-aperture > .btn { --key: clamp(52px, 44cqh, 64px); --u: 1px; --d: 3px; --arc-face-h: var(--key); --arc-shift: 5px; flex: 1 1 0; min-width: 0; box-sizing: border-box; height: var(--key); min-height: var(--key); min-block-size: var(--key); margin: 0; justify-content: center; }
 @container (max-height: 96px) { .dash-tile.kind-power > .label, .dash-tile.kind-mode > .label, .dash-tile:is(.kind-power, .kind-mode) .why { display: none; } }
 /* The plans have a row of their own where the tile is tall enough for two rows of keys. */
 @container (max-height: 150px) { .dash-tile.kind-power > .plan-row { display: none; } }
@@ -363,5 +363,3 @@ body.dash .plan-grid > .cassette-aperture > .btn:nth-child(3n+1):nth-last-child(
 body.dash .plan-grid > .cassette-aperture > .btn:nth-child(3n):last-child { --cut: var(--cut-br); }
 body.dash .plan-grid > .cassette-aperture > .btn::before, body.dash .plan-grid > .cassette-aperture > .btn::after, body.dash .plan-grid > .cassette-aperture > .btn > :is(.arc-cap-glow, .arc-cap-sheen) { clip-path: var(--cut) !important; }
 @container (max-height: 300px) { body.dash[data-look="dither"] .dash-tile.kind-power:has(> .plan-two):not(:has(> .mode-dead)).card::after { height: 8px; } }
-/* A recess deep enough for a key to be seen going down into it. */
-body.dash :is(.dash-tile, .dash-menu) .ace-cassette { --ace-cassette-depth: .5 !important; }
