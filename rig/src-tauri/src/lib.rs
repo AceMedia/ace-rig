@@ -159,6 +159,9 @@ pub struct Settings {
     /// How the dashboard looks.
     #[serde(deserialize_with = "dash::look_lenient")]
     dash_look: dash::Look,
+    /// Looks saved under names.
+    #[serde(deserialize_with = "dash::themes_lenient")]
+    dash_themes: Vec<dash::Theme>,
     /// Notes for the dashboard.
     #[serde(deserialize_with = "notes::lenient")]
     notes: Vec<notes::Note>,
@@ -203,6 +206,7 @@ impl Default for Settings {
             dictate: dictate::Dictate::default(),
             notes: Vec::new(),
             dash_look: dash::Look::default(),
+            dash_themes: Vec::new(),
             assist: assist::Assist::default(),
             remote: remote::Remote::default(),
         }
@@ -1976,6 +1980,9 @@ pub fn run() {
             dash::dash_keyboard,
             dash::dash_look,
             dash::dash_look_set,
+            dash::dash_picture,
+            dash::dash_themes,
+            dash::dash_theme_set,
             dash::dash_timer_done,
             sound::sound_state,
             sound::sound_set,

@@ -292,7 +292,7 @@ function dashDraw() {
 }
 
 // How the dashboard looks: its style and colours of the user's own.
-let dashLook = null;
+let dashLook = null, dashThemes = [];
 async function lookSave(change) {
   try { dashLook = await invoke('dash_look_set', { look: { ...dashLook, ...change } }); } catch (e) { toast(e, true); }
   dashRedraw();
@@ -307,6 +307,21 @@ function lookRows() {
     return el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, label), el('div', { class: 'help' }, help + (dashLook[name] ? '' : ' Now the theme\u2019s own.'))),
       el('div', { class: 'actions end' }, input, dashLook[name] ? cassette(key('Theme\u2019s own', () => lookSave({ [name]: '' }), 'btn-ghost')) : null));
   };
+  const back = el('div', { class: 'chooser' }, cassette([['', 'Colour'], ['picture', 'Picture'], ['wallpaper', 'Wallpaper']].map(([v, text]) => {
+    const b = key(text, () => { if (v === 'picture' && !file.value.trim()) { toast('Type the full path of a picture first.', true); return; } lookSave(v === 'picture' ? { back: v, picture: file.value.trim() } : { back: v }); });
+    b.setAttribute('aria-pressed', String((dashLook.back || '') === v));
+    return b;
+  })));
+  const file = el('input', { type: 'text', 'data-ace': true, value: dashLook.picture || '', placeholder: 'D:\\Pictures\\sky.jpg', 'aria-label': 'Picture file', spellcheck: 'false', 'data-k': 'look-picture' });
+  const usePicture = () => { if (file.value.trim()) lookSave({ back: 'picture', picture: file.value.trim() }).then(() => { if (dashLook.back !== 'picture') toast('That is not a picture Ace Rig can show (.png, .jpg, .webp, .bmp or .gif).', true); }); };
+  file.onkeydown = (e) => { if (e.key === 'Enter') usePicture(); };
+  const glass = el('input', { type: 'range', 'data-ace': true, min: '0', max: '80', step: '5', value: String(dashLook.glass || 0), 'aria-label': 'How see-through the tiles are', 'data-k': 'look-glass' });
+  glass.addEventListener('change', () => lookSave({ glass: Number(glass.value) }));
+  const saved = dashThemes.map((t) => { const b = key(t.name, () => lookSave(t.look)); b.setAttribute('aria-pressed', String(JSON.stringify(t.look) === JSON.stringify(dashLook))); return b; });
+  const now = dashThemes.find((t) => JSON.stringify(t.look) === JSON.stringify(dashLook));
+  const themeSet = (name, remove) => invoke('dash_theme_set', { name, remove }).then((t) => { dashThemes = t; dashRedraw(); }).catch((e) => toast(e?.message ?? e, true));
+  const keep = key('Save as a theme', async () => { const f = await formBox('Save a theme', 'It keeps every colour and the background as they are now, to pick again here or from the dashboard\u2019s own menu. Saving under a name there is replaces that theme.', [{ id: 'name', label: 'Name', value: now?.name ?? '' }], 'Save'); if (f?.name?.trim()) themeSet(f.name.trim(), false); });
+  const drop = now ? key('Remove ' + now.name, () => themeSet(now.name, true), 'btn-ghost') : null;
   return [el('h2', { class: 'group' }, 'Look'),
     el('div', { class: 'card' },
       el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, 'Style'), el('div', { class: 'help' }, 'Dithered has cut corners and dithered shading, like Ace Kit. Plain is the look the dashboard had before.')), style),
@@ -314,7 +329,20 @@ function lookRows() {
       colour('ground', 'Panels', 'The ground of each tile.'),
       colour('line', 'Edges', 'The line around each tile.'),
       colour('label', 'Headings', 'The name at the top of each tile, and the tick on its edge. Orange on the dithered look until you choose.'),
-      colour('data', 'Live numbers', 'The numbers that change: a chart\u2019s reading and a slider\u2019s. Cyan on the dithered look until you choose.'))];
+      colour('data', 'Live numbers', 'The numbers that change: a chart\u2019s reading and a slider\u2019s. Cyan on the dithered look until you choose.'),
+      colour('ink', 'Text', 'The words and numbers that are not live.'),
+      colour('tint', 'Shading', 'The dithered shading at the top of each tile. It follows Colour until you choose.'),
+      colour('key', 'Keys', 'The faces of the keys.')),
+    el('h2', { class: 'group' }, 'Behind the tiles'),
+    el('div', { class: 'card' },
+      el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, 'Background'), el('div', { class: 'help' }, 'A colour, a picture from this PC, or the scene the live wallpaper shows now, drawn again behind the tiles. A wallpaper that is a video is not played a second time: the colour stands in for it.')), back),
+      colour('page', 'Page colour', 'The page behind the tiles, and around a picture that does not fill it.'),
+      el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, 'Picture'), el('div', { class: 'help' }, 'The full path of a .png, .jpg, .webp, .bmp or .gif file, 12 MB at most. Press Enter to use it. It is read from the disk and goes nowhere.')), file),
+      el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, 'See-through tiles'), el('div', { class: 'help' }, 'How much of the background shows through each tile. None at the left.')), glass)),
+    el('h2', { class: 'group' }, 'Themes'),
+    el('div', { class: 'card' },
+      el('div', { class: 'field stack' }, el('div', {}, el('div', { class: 'name' }, 'Saved themes'), el('div', { class: 'help' }, saved.length ? 'Press one to use it. They are in the dashboard\u2019s own menu too.' : 'None yet. Set the colours and the background as you like them, then save them under a name.')),
+        el('div', { class: 'actions' }, saved.length ? cassette(saved) : null, cassette(keep, drop))))];
 }
 
 // The layout was changed on the dashboard itself.
@@ -331,6 +359,8 @@ function dashListen() {
   const looked = (l) => { dashLook = l; if (tab === 'dash' && dashEdit.st) dashRedraw(); };
   invoke('dash_look').then(looked).catch(() => {});
   listen('dash-look', (e) => looked(e.payload));
+  invoke('dash_themes').then((t) => { dashThemes = t; }).catch(() => {});
+  listen('dash-themes', (e) => { dashThemes = e.payload; if (tab === 'dash' && dashEdit.st) dashRedraw(); });
   // A line was ticked on the dashboard. What is being typed here is left alone.
   listen('notes', (e) => {
     dashEdit.notes = e.payload;

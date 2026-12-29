@@ -179,6 +179,72 @@ pub struct Look {
     pub label: String,
     /// The numbers that are live.
     pub data: String,
+    /// The page behind the tiles.
+    pub page: String,
+    /// The text.
+    pub ink: String,
+    /// The dithered shading, where it is not to be the lit colour.
+    pub tint: String,
+    /// The faces of the keys.
+    pub key: String,
+    /// What is behind the tiles: one of `BACKS`.
+    pub back: String,
+    /// The picture for the "picture" background: a file on this PC.
+    pub picture: String,
+    /// How see-through the tiles are, in percent, so that the background shows.
+    pub glass: u8,
+}
+
+/// Behind the tiles: the page's colour, a picture, or the scene the live wallpaper shows.
+pub const BACKS: [&str; 3] = ["", "picture", "wallpaper"];
+/// A tile is never so see-through that it cannot be read.
+pub const GLASS_MOST: u8 = 80;
+const PICTURES: [(&str, &str); 6] = [(".png", "image/png"), (".jpg", "image/jpeg"), (".jpeg", "image/jpeg"), (".webp", "image/webp"), (".bmp", "image/bmp"), (".gif", "image/gif")];
+const PICTURE_MOST: u64 = 12 * 1024 * 1024;
+pub const THEMES_MOST: usize = 12;
+const THEME_NAME: usize = 24;
+
+/// What kind of picture a file is by its name, for one the page can show.
+pub fn picture_kind(path: &str) -> Option<&'static str> {
+    let lower = path.to_ascii_lowercase();
+    PICTURES.iter().find(|(ext, _)| lower.ends_with(ext)).map(|p| p.1)
+}
+
+/// Bytes as base64, for a picture handed to the page as a data address.
+pub fn base64(bytes: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for three in bytes.chunks(3) {
+        let n = (three[0] as u32) << 16 | (*three.get(1).unwrap_or(&0) as u32) << 8 | *three.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            out.push(if i <= three.len() { ABC[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+        }
+    }
+    out
+}
+
+/// A look saved under a name, to be picked again.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct Theme {
+    pub name: String,
+    pub look: Look,
+}
+
+/// Themes with names, one of each name, and no more than there is room for.
+pub fn tidy_themes(all: Vec<Theme>) -> Vec<Theme> {
+    let mut out: Vec<Theme> = Vec::new();
+    for t in all {
+        let name: String = t.name.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(THEME_NAME).collect();
+        if !name.is_empty() && out.len() < THEMES_MOST && !out.iter().any(|o| o.name.eq_ignore_ascii_case(&name)) {
+            out.push(Theme { name, look: t.look.tidy() });
+        }
+    }
+    out
+}
+
+pub fn themes_lenient<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Theme>, D::Error> {
+    Ok(tidy_themes(serde_json::from_value::<Vec<Theme>>(serde_json::Value::deserialize(d)?).unwrap_or_default()))
 }
 
 /// "dither" has cut corners and dithered shading; "plain" is the look from before there were two.
@@ -186,7 +252,8 @@ pub const STYLES: [&str; 2] = ["dither", "plain"];
 
 impl Default for Look {
     fn default() -> Look {
-        Look { style: STYLES[0].into(), accent: String::new(), ground: String::new(), line: String::new(), label: String::new(), data: String::new() }
+        let none = String::new;
+        Look { style: STYLES[0].into(), accent: none(), ground: none(), line: none(), label: none(), data: none(), page: none(), ink: none(), tint: none(), key: none(), back: none(), picture: none(), glass: 0 }
     }
 }
 
@@ -196,12 +263,21 @@ impl Look {
         if !STYLES.contains(&self.style.as_str()) {
             self.style = STYLES[0].into();
         }
-        for c in [&mut self.accent, &mut self.ground, &mut self.line, &mut self.label, &mut self.data] {
+        for c in [&mut self.accent, &mut self.ground, &mut self.line, &mut self.label, &mut self.data, &mut self.page, &mut self.ink, &mut self.tint, &mut self.key] {
             *c = c.to_ascii_lowercase();
             if !(c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|d| d.is_ascii_hexdigit())) {
                 c.clear();
             }
         }
+        // A path and nothing else: the page never reads it, it only shows it in a text box.
+        self.picture = self.picture.trim().chars().take(400).collect();
+        if self.picture.chars().any(char::is_control) || picture_kind(&self.picture).is_none() {
+            self.picture.clear();
+        }
+        if !BACKS.contains(&self.back.as_str()) || (self.back == "picture" && self.picture.is_empty()) {
+            self.back.clear();
+        }
+        self.glass = self.glass.min(GLASS_MOST);
         self
     }
 }
@@ -234,6 +310,61 @@ pub fn dash_look_set(app: AppHandle, window: WebviewWindow, look: Look) -> Resul
     }
     let _ = app.emit("dash-look", &look);
     Ok(look)
+}
+
+/// The picture behind the tiles, as an address the page can show without being let into the
+/// disk. Only the file named in the look is read, only if it is a picture and not too big.
+#[tauri::command(async)]
+pub fn dash_picture(app: AppHandle, window: WebviewWindow) -> Result<Option<String>, String> {
+    if window.label() != LABEL {
+        crate::only_main(&window)?;
+    }
+    let path = app.state::<AppState>().settings.lock().unwrap().dash_look.picture.clone();
+    let Some(kind) = picture_kind(&path) else { return Ok(None) };
+    let size = std::fs::metadata(&path).map_err(|_| format!("{path} is not a file Ace Rig can find."))?.len();
+    if size > PICTURE_MOST {
+        return Err(format!("{path} is too big for a background: 12 MB at most."));
+    }
+    let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+    Ok(Some(format!("data:{kind};base64,{}", base64(&bytes))))
+}
+
+#[tauri::command]
+pub fn dash_themes(app: AppHandle) -> Vec<Theme> {
+    app.state::<AppState>().settings.lock().unwrap().dash_themes.clone()
+}
+
+/// Keeps the look as it is now under `name`, or with `remove` takes that theme away. Both
+/// windows hear the themes as the event "dash-themes".
+#[tauri::command(async)]
+pub fn dash_theme_set(app: AppHandle, window: WebviewWindow, name: String, remove: bool) -> Result<Vec<Theme>, String> {
+    if window.label() != LABEL {
+        crate::only_main(&window)?;
+    }
+    let themes = {
+        let st = app.state::<AppState>();
+        let mut s = st.settings.lock().unwrap();
+        let before = s.dash_themes.clone();
+        let mut all: Vec<Theme> = before.iter().filter(|t| !t.name.eq_ignore_ascii_case(name.trim())).cloned().collect();
+        if !remove {
+            if all.len() >= THEMES_MOST {
+                return Err(format!("There is room for {THEMES_MOST} themes. Remove one first."));
+            }
+            all.insert(0, Theme { name: name.clone(), look: s.dash_look.clone() });
+            all = tidy_themes(all);
+            if !all.iter().any(|t| t.name.eq_ignore_ascii_case(name.trim())) && all.len() == before.len() {
+                return Err("A theme needs a name.".into());
+            }
+        }
+        s.dash_themes = all.clone();
+        if let Err(e) = crate::store_settings(&s) {
+            s.dash_themes = before;
+            return Err(e);
+        }
+        all
+    };
+    let _ = app.emit("dash-themes", &themes);
+    Ok(themes)
 }
 
 static UP: AtomicBool = AtomicBool::new(false);
@@ -525,9 +656,25 @@ mod tests {
     #[test]
     fn a_look_is_a_style_there_is_and_colours_that_are_colours() {
         assert_eq!(Look::default().style, "dither");
-        let l = Look { style: "neon".into(), accent: "#FF4FD8".into(), ground: "red".into(), line: "#12345g".into(), label: "#FF7A45".into(), data: "cyan".into() }.tidy();
+        let l = Look { style: "neon".into(), accent: "#FF4FD8".into(), ground: "red".into(), line: "#12345g".into(), label: "#FF7A45".into(), data: "cyan".into(), ..Look::default() }.tidy();
         assert_eq!(l, Look { style: "dither".into(), accent: "#ff4fd8".into(), label: "#ff7a45".into(), ..Look::default() });
         assert_eq!(Look { style: "plain".into(), ..Look::default() }.tidy().style, "plain");
+        // The background: a kind there is, a picture that is a picture, tiles that can still be read.
+        let l = Look { page: "#101014".into(), ink: "white".into(), tint: "#00FF00".into(), key: "#333".into(), back: "picture".into(), picture: "  D:\\Pictures\\Sky.JPG ".into(), glass: 200, ..Look::default() }.tidy();
+        assert_eq!((l.page.as_str(), l.ink.as_str(), l.tint.as_str(), l.key.as_str()), ("#101014", "", "#00ff00", ""));
+        assert_eq!((l.back.as_str(), l.picture.as_str(), l.glass), ("picture", "D:\\Pictures\\Sky.JPG", GLASS_MOST));
+        let l = Look { back: "picture".into(), picture: "D:\\run.exe".into(), ..Look::default() }.tidy();
+        assert_eq!((l.back.as_str(), l.picture.as_str()), ("", ""));
+        assert_eq!(Look { back: "video".into(), ..Look::default() }.tidy().back, "");
+        assert_eq!(Look { back: "wallpaper".into(), ..Look::default() }.tidy().back, "wallpaper");
+        assert_eq!((picture_kind("a.PNG"), picture_kind("a.png.exe"), picture_kind("a.webp")), (Some("image/png"), None, Some("image/webp")));
+        assert_eq!((base64(b""), base64(b"f"), base64(b"fo"), base64(b"foo"), base64(b"foob")), ("".into(), "Zg==".into(), "Zm8=".into(), "Zm9v".into(), "Zm9vYg==".to_string()));
+        // Themes: named, one of each name, their looks tidied, and no more than there is room for.
+        let named = |n: &str| Theme { name: n.into(), look: Look { accent: "RED".into(), ..Look::default() } };
+        let t = tidy_themes(vec![named("  Night   shift "), named("night shift"), named(""), named("Day")]);
+        assert_eq!(t.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["Night shift", "Day"]);
+        assert_eq!(t[0].look, Look::default());
+        assert_eq!(tidy_themes((0..40).map(|i| named(&format!("t{i}"))).collect()).len(), THEMES_MOST);
         // A colour is never a way to hand a page anything else.
         assert_eq!(Look { accent: "#fff;x".into(), ..Look::default() }.tidy().accent, "");
         let read = |v: serde_json::Value| look_lenient(v).unwrap();
