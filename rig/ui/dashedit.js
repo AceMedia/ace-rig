@@ -1,7 +1,7 @@
 // The Dashboard page of the main window: turns the dashboard on, chooses its screen, and
 // arranges its pages of tiles (src-tauri/src/dash.rs). The dashboard itself is dash.html. A
 // change is saved at once and the dashboard redraws as it is made.
-const dashEdit = { st: null, at: 0, sel: null, timer: 0, hosts: [], keys: [], towns: [], notes: [] };
+const dashEdit = { st: null, at: 0, sel: null, timer: 0, hosts: [], keys: [], towns: [], notes: [], assist: { apps: [], prompts: [] } };
 
 function dashSave() {
   clearTimeout(dashEdit.timer);
@@ -153,7 +153,57 @@ function noteRows() {
       el('div', { class: 'actions' }, cassette(add)))];
 }
 
-function dashDraw() {  const e = dashEdit, st = e.st;
+// ----- Claude and ChatGPT -----
+// A prompt written here becomes a key on that assistant's tile. Pressed, it opens a new chat
+// with those words, handed over in a link.
+async function assistSave() {
+  const a = dashEdit.assist, ways = (id) => { const x = a.apps.find((y) => y.id === id); return { open: x?.opens || '', ask: x?.asks || '' }; };
+  try { dashEdit.assist = await invoke('assist_set', { assist: { claude: ways('claude'), gpt: ways('gpt'), prompts: a.prompts } }); } catch (e) { toast(e, true); return false; }
+  return true;
+}
+function assistRows() {
+  const a = dashEdit.assist, prompts = a.prompts;
+  if (!a.apps.length) return [];
+  const again = async () => { try { dashEdit.assist = await invoke('assist_state'); } catch { /* keep what is shown */ } dashRedraw(); };
+  const rows = prompts.map((p, i) => {
+    const name = el('input', { type: 'text', 'data-ace': true, value: p.name, maxlength: 24, placeholder: 'Name on the key', 'aria-label': `Name of prompt ${i + 1}`, 'data-k': `assist-name-${p.id}`, spellcheck: 'false' });
+    const to = el('select', { 'data-ace': true, 'aria-label': `Who prompt ${i + 1} is for`, 'data-k': `assist-to-${p.id}` }, a.apps.map((x) => el('option', { value: x.id }, x.name)));
+    to.value = p.to;
+    const text = el('textarea', { 'data-ace': true, rows: '3', maxlength: 600, placeholder: 'What to ask', 'aria-label': `Words of ${p.name || 'prompt ' + (i + 1)}`, 'data-k': `assist-text-${p.id}` });
+    text.value = p.text;
+    const set = (prop, input) => async () => { const was = p[prop]; p[prop] = input.value; if (!(await assistSave())) { p[prop] = was; await again(); } else dashRedraw(); };
+    name.onchange = set('name', name); to.onchange = set('to', to); text.onchange = set('text', text);
+    const tryIt = key('Try', () => invoke('assist_ask', { id: p.id }).catch((e) => toast(e, true)), 'btn-ghost');
+    tryIt.dataset.k = `assist-try-${p.id}`; tryIt.disabled = !p.text.trim();
+    const gone = key('Remove', async () => { a.prompts = prompts.filter((x) => x !== p); if (!(await assistSave())) await again(); else dashRedraw(); }, 'close');
+    gone.dataset.k = `assist-remove-${p.id}`;
+    return el('div', { class: 'assist-row' }, name, to, cassette(tryIt, gone), text);
+  });
+  const add = key('Add a prompt', async () => {
+    let k = 1;
+    while (prompts.some((p) => p.id === 'p' + k)) k++;
+    a.prompts = [...prompts, { id: 'p' + k, name: '', to: 'claude', text: '' }];
+    if (!(await assistSave())) await again(); else dashRedraw();
+  }, 'btn-ghost');
+  add.dataset.k = 'assist-add'; add.disabled = prompts.length >= 24;
+  const ways = a.apps.flatMap((x) => {
+    const field = (prop, label, help, usual) => {
+      const input = el('input', { type: 'text', 'data-ace': true, value: x[prop], maxlength: 400, placeholder: usual, 'aria-label': `${label} for ${x.name}`, 'data-k': `assist-${prop}-${x.id}`, spellcheck: 'false' });
+      input.onchange = async () => { const was = x[prop]; x[prop] = input.value.trim(); if (!(await assistSave())) { x[prop] = was; await again(); } };
+      return el('div', { class: 'field stack' }, el('div', {}, el('div', { class: 'name' }, `${x.name}: ${label.toLowerCase()}`), el('div', { class: 'help' }, help)), input);
+    };
+    return [field('opens', 'Opens with', `What the tile's key opens while ${x.name} is not open: a link, a program or a shortcut. Empty for the usual, ${x.usual_opens}`, x.usual_opens),
+      field('asks', 'Prompt link', 'The link a prompt goes in, with {prompt} where its words belong. Empty for the usual, which opens a new chat in the browser.', x.usual_asks)];
+  });
+  return [el('h2', { class: 'group' }, 'Claude and ChatGPT'),
+    el('div', { class: 'card' },
+      el('div', { class: 'field stack' }, el('div', {}, el('div', { class: 'name' }, 'Prompts of your own'), el('div', { class: 'help' }, 'A Claude or ChatGPT tile shows whether the app is open, a key that opens it or brings it to the front, and a key for each prompt here. A prompt opens a new chat with its words, handed over in a link, so the words are in the address that your browser or the app is given. Ace Rig sends nothing itself and holds no account.')), rows.length ? el('div', { class: 'note-rows' }, rows) : null),
+      el('div', { class: 'actions' }, cassette(add)),
+      ways)];
+}
+
+function dashDraw() {
+  const e = dashEdit, st = e.st;
   e.at = Math.max(0, Math.min(e.at, st.pages.length - 1));
   const p = dashNow(), picked = dashPicked();
   // ----- on, and where -----
@@ -236,6 +286,7 @@ function dashDraw() {  const e = dashEdit, st = e.st;
     ...(picked ? dashOptions(picked) : []),
     ...deckRows(),
     ...noteRows(),
+    ...assistRows(),
     el('p', { class: 'muted' }, 'On a touchscreen, Windows sends touches to the main screen until it knows which screen is the touchscreen: in Control Panel, open Tablet PC Settings and press Setup. The dashboard works by mouse all the same.')].filter(Boolean));
 }
 
@@ -265,5 +316,6 @@ async function dashPage() {
   try { dashEdit.keys = await invoke('deck_state'); } catch { dashEdit.keys = []; }
   try { dashEdit.towns = await invoke('dash_towns'); } catch { dashEdit.towns = []; }
   try { dashEdit.notes = await invoke('notes_state'); } catch { dashEdit.notes = []; }
+  try { dashEdit.assist = await invoke('assist_state'); } catch { dashEdit.assist = { apps: [], prompts: [] }; }
   redrawKeeping(page, dashDraw);
 }
