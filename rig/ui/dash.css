@@ -3,8 +3,18 @@
 body.dash { overflow: hidden; }
 .dash-page { height: 100vh; display: flex; flex-direction: column; padding: 6px; touch-action: none; }
 .dash-grid { flex: 1 1 0; min-height: 0; display: grid; }
-.dash-tile { container-type: size; min-width: 0; min-height: 0; margin: 6px; overflow: hidden; display: flex; flex-direction: column; justify-content: center; gap: 5px; }
-.dash-tile.card + .dash-tile.card { margin-top: 6px; }
+/* Every tile is a panel of the same make, so the board reads as one grid: its name along the
+   top, and what it holds in the room below. Words are sized for a screen at arm's length. */
+.dash-tile { container-type: size; min-width: 0; min-height: 0; margin: 4px; padding: 12px 14px; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-start; gap: 8px; }
+body.dash .pixel.label { font-size: 11px; flex: none; }
+/* What fills the room under the name. */
+.dash-tile > :is(.sound-list, .media-list, .deck-keys, .wx, .cal, .remote-slot) { flex: 1 1 0; min-height: 0; }
+/* Keys and a slider sit in the middle of the room they have. */
+.dash-tile > :is(.ace-cassette, .screen-line) { margin-block: auto; flex: none; }
+.dash-tile.kind-clock { justify-content: center; gap: 0; padding-block: 4px; }
+.kind-host .remote-slot { display: grid; align-content: center; }
+@container (max-height: 96px) { .dash-tile > .pixel.label { font-size: 10px; } }
+.dash-tile.card + .dash-tile.card { margin-top: 4px; }
 
 /* Pages: one dot each, large enough for a finger. */
 .dash-dots { display: flex; justify-content: center; gap: 4px; padding-bottom: 2px; }
@@ -12,9 +22,8 @@ body.dash { overflow: hidden; }
 .dash-dots button::before { content: ""; width: 9px; height: 9px; background: var(--muted); opacity: .45; }
 .dash-dots button[aria-current]::before { background: var(--accent); opacity: 1; }
 
-.kind-clock { padding: 0 10px; }
 .kind-clock .time { font-size: min(52cqh, 30cqw); font-weight: 750; line-height: 1; white-space: nowrap; font-variant-numeric: tabular-nums; letter-spacing: -.02em; }
-.kind-clock .date { color: var(--muted); font-size: min(11cqh, 7.4cqw); margin-top: 4cqh; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kind-clock .date { color: var(--muted); font-size: max(13px, min(11cqh, 7.4cqw)); margin-top: 4cqh; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .kind-clock.secs .time { font-size: min(52cqh, 20cqw); }
 .kind-clock .date:empty { display: none; }
 
@@ -23,7 +32,15 @@ body.dash { overflow: hidden; }
 .kind-chart .label { color: var(--muted); }
 .kind-chart .big { font-size: 28px; font-weight: 750; line-height: 1.1; margin-top: 7px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .kind-chart .big small { font-size: 14px; font-weight: 500; color: var(--muted); }
-.kind-chart .sub { color: var(--muted); font-size: 13px; margin-top: 3px; min-height: 19px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kind-chart .metric-head .part { font-size: 14px; }
+.kind-chart .plot { margin-top: 8px; }
+/* How full, as a bar: only where the tile is too low for its chart. */
+.kind-chart .meter { display: none; height: 10px; margin-top: auto; }
+.kind-chart .meter i { display: block; height: 100%; background: var(--accent); }
+.kind-chart .meter.high i { background: var(--hot); }
+@container (max-height: 170px) { .kind-chart .meter:not([hidden]) { display: block; } }
+@container (max-height: 60px) { .kind-chart .meter:not([hidden]) { display: none; } }
+.kind-chart .sub { color: var(--muted); font-size: 14px; margin-top: 3px; min-height: 19px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .kind-chart .plot { flex: 1 1 0; min-height: 0; }
 .kind-chart.metric .plot canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .kind-chart.none .plot { visibility: hidden; }
@@ -31,9 +48,8 @@ body.dash { overflow: hidden; }
 @container (max-height: 170px) { .kind-chart .plot { display: none; } }
 @container (max-height: 96px) { .kind-chart .sub { display: none; } .kind-chart .big { margin-top: 3px; } }
 
-.dash-tile.chooser { padding: 0 6px; }
 .dash-tile > .label { color: var(--muted); }
-.dash-tile .why { color: var(--muted); font-size: 12.5px; margin: 0; }
+.dash-tile .why { color: var(--muted); font-size: 14px; line-height: 1.35; margin: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 /* Keys for a finger: the whole width. One height for the key and its face, as in the tray menu:
    without it a held-down first or last key sinks below the frame and its label is cut. Shallow
    keys; taller where the tile has the room. */
@@ -65,10 +81,12 @@ body.dash .dash-tile .ace-range::-webkit-slider-thumb { inline-size: var(--knob)
 .dash-arrange-bar .ace-cassette { margin: 0; }
 .dash-arrange-bar .ace-cassette:last-child { margin-left: auto; }
 /* A computer watched over SSH: the same rows as on the Computers page, sized by the tile. */
-.kind-host { padding: 0 10px; }
+.kind-host .remote-head .muted { font-size: 14px; }
+.kind-host .remote-meter { grid-template-columns: 46px minmax(40px, 1fr) auto; }
+.kind-host .remote-meter.net { grid-template-columns: 46px minmax(0, 1fr); }
 .kind-host .remote-host { gap: clamp(5px, 4cqh, 14px); }
 .kind-host .remote-head strong { font-size: clamp(15px, 9cqh, 22px); }
-.kind-host .remote-meter { font-size: clamp(12.5px, 6.5cqh, 16px); }
+.kind-host .remote-meter { font-size: clamp(14px, 6.5cqh, 17px); }
 .kind-host .remote-meter .bar { height: clamp(8px, 5cqh, 16px); }
 @container (max-height: 150px) { .kind-host .remote-meter.net, .kind-host .remote-head .muted { display: none; } }
 /* The menu a right-click or a held finger opens: rows of keys, where the pointer was. */
@@ -97,14 +115,14 @@ body.dash .dash-menu .ace-cassette > .cassette-aperture > .btn { min-height: 40p
 .dash-game-side .game-fps.none { color: var(--muted); max-width: 34ch; }
 
 /* ---------- what plays ---------- */
-.kind-media { padding: 0 10px; align-content: start; gap: 8px; overflow: hidden; }
+.kind-media { overflow: hidden; }
 .kind-media .media-list { display: grid; gap: 10px; align-content: start; min-height: 0; overflow-y: auto; touch-action: pan-y; }
 .media-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 12px; padding: 8px 10px; border: 1px solid var(--hairline); }
 .media-card.playing { border-color: var(--accent); }
 .media-words { display: grid; min-width: 0; }
 .media-words > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .media-words strong { font-size: clamp(15px, 9cqh, 22px); }
-.media-app, .media-by { color: var(--muted); font-size: 13px; }
+.media-app, .media-by { color: var(--muted); font-size: 14px; }
 .media-card .btn { min-height: 46px; }
 .media-bar { grid-column: 1 / -1; position: relative; height: 6px; background: var(--hairline); margin-bottom: 14px; }
 .media-bar i { position: absolute; inset: 0 auto 0 0; background: var(--accent); }
@@ -117,7 +135,7 @@ body.dash .dash-menu .ace-cassette > .cassette-aperture > .btn { min-height: 40p
 .wx-now strong { font-size: clamp(26px, 24cqh, 56px); line-height: 1; font-variant-numeric: tabular-nums; }
 .wx-words { display: grid; min-width: 0; }
 .wx-words > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.wx-words small, .wx-day small, .wx-credit { color: var(--muted); font-size: 12px; }
+.wx-words small, .wx-day small, .wx-credit { color: var(--muted); font-size: 13px; }
 .wx-days { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 6px; }
 .wx-day { display: grid; gap: 1px; padding: 5px 6px; border: 1px solid var(--hairline); min-width: 0; font-size: 13px; }
 .wx-day > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -135,10 +153,10 @@ body.dash .dash-menu .ace-cassette > .cassette-aperture > .btn { min-height: 40p
 .deck-keys .btn { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Volume and the mixer: a slider for each, with a key that mutes at its end. In the mixer the
    name sits over its slider, and an app that sounds now is marked. */
-.sound-list { display: grid; gap: 8px; align-content: start; min-height: 0; overflow-y: auto; touch-action: pan-y; }
+.sound-list { display: grid; gap: clamp(4px, 1.6cqh, 10px); align-content: start; min-height: 0; overflow-y: auto; touch-action: pan-y; }
 .kind-volume .sound-list { align-content: center; overflow: visible; }
 .sound-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 10px; }
-.sound-row .sound-name { grid-column: 1 / -1; font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sound-row .sound-name { grid-column: 1 / -1; font-size: 14px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sound-row.sounding .sound-name { color: var(--accent); }
 .sound-row.muted .screen-line { opacity: .5; }
 .sound-row .chooser { min-width: 92px; }
