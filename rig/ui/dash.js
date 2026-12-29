@@ -55,10 +55,37 @@ const reading = () => [el('p', { class: 'why' }, 'Reading Windows settings...')]
 
 // The usual slider, for a finger: its knob is wide enough to carry the number, which rides on
 // it, and a drag along it is the slider's and never a swipe (dash.css).
+// A pad lies over it and reads the pointer itself. A finger moves the knob by as far as it
+// moves, from where the knob was: a touch that lands beside the knob does not throw the value
+// there, and a tap changes nothing. A mouse or a pen sets it to where it points, as usual.
 function slider(line) {
   const input = $('input', line), place = () => line.style.setProperty('--v', String(input.value / 100));
   input.addEventListener('input', place);
   place();
+  const pad = el('i', { class: 'slide-pad', 'aria-hidden': 'true' });
+  let drag = null;
+  const tell = (what) => input.dispatchEvent(new Event(what, { bubbles: true }));
+  const move = (e) => {
+    const room = pad.getBoundingClientRect(), knob = parseFloat(getComputedStyle(line).fontSize) * 3.6, run = Math.max(1, room.width - knob);
+    if (drag.touch && !drag.going) { if (Math.abs(e.clientX - drag.x) < 6) return; drag.going = true; drag.x = e.clientX; }
+    const to = drag.touch ? drag.from + (e.clientX - drag.x) / run * 100 : (e.clientX - room.left - knob / 2) / run * 100;
+    const v = String(Math.round(Math.min(100, Math.max(0, to))));
+    if (v !== input.value) { input.value = v; tell('input'); }
+  };
+  const end = (e) => { if (!drag || e.pointerId !== drag.id) return; drag = null; line.classList.remove('dragging'); tell('change'); dispatchEvent(new Event('slid')); };
+  pad.addEventListener('pointerdown', (e) => {
+    if (drag || input.disabled || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    e.preventDefault();
+    drag = { id: e.pointerId, touch: e.pointerType === 'touch', x: e.clientX, from: Number(input.value), going: false };
+    line.classList.add('dragging');
+    try { pad.setPointerCapture(e.pointerId); } catch { /* the pointer is already gone */ }
+    if (!drag.touch) move(e);
+  });
+  pad.addEventListener('pointermove', (e) => { if (drag && e.pointerId === drag.id) move(e); });
+  pad.addEventListener('pointerup', end);
+  pad.addEventListener('pointercancel', end);
+  pad.addEventListener('click', (e) => e.preventDefault());
+  line.append(pad);
   return line;
 }
 const TILES = {
@@ -289,7 +316,7 @@ function weatherParts(w, town, t) {
 function soundFill(box, shows, rows) {
   const list = $('.sound-list', box), sig = JSON.stringify(shows);
   if (list.dataset.sig === sig) return;
-  if ($('input:active', list)) { addEventListener('pointerup', () => setTimeout(fillSound, 400), { once: true }); return; }
+  if ($('.dragging', list)) { addEventListener('slid', () => setTimeout(fillSound, 400), { once: true }); return; }
   list.dataset.sig = sig;
   redrawKeeping(list, () => list.replaceChildren(...rows()));
 }
@@ -538,7 +565,7 @@ function fill() {
 function drawKeys() {
   if (game && gameView) { gameDraw(); return; }
   // What is being dragged is newer than what the screen last said.
-  if ($('input:active', stage)) { addEventListener('pointerup', () => setTimeout(drawKeys, 700), { once: true }); return; }
+  if ($('.dragging', stage)) { addEventListener('slid', () => setTimeout(drawKeys, 700), { once: true }); return; }
   const sig = JSON.stringify([quick && { ...quick, paused: !!quick.paused?.on }, wait, screens, at]);
   if (sig === drawn) return;
   drawn = sig;
@@ -562,7 +589,7 @@ async function quickDo(cmd, args) {
 // Held still for a moment instead, it opens the menu, as a right-click does, and so does a tap
 // with two fingers. None of this waits for Windows' own word that a menu is wanted, which does
 // not always come: the touches themselves are read.
-let swipe = null, hold = 0, held = null, pair = null;
+let swipe = null, hold = 0, held = null, pair = null, downAt = 0;
 const fingers = new Set();
 stage.addEventListener('pointerdown', (e) => {
   clearTimeout(hold);
@@ -572,6 +599,7 @@ stage.addEventListener('pointerdown', (e) => {
     // A second finger: no swipe and no hold, but perhaps a tap with two.
     if (fingers.size === 2) { pair = { at: Date.now(), e: held || e }; swipe = null; held = null; return; }
   }
+  downAt = Date.now();
   swipe = arranging || (game && gameView) || e.target.closest('button, input, select, label, .dash-menu') ? null : [e.clientX, e.clientY];
   held = swipe ? e : null;
   if (swipe) hold = setTimeout(() => { swipe = null; held = null; menuAt(e); }, 450);
@@ -581,8 +609,9 @@ stage.addEventListener('pointercancel', (e) => {
   clearTimeout(hold);
   fingers.delete(e.pointerId);
   // The browser takes a finger held still for a long press of its own and stops telling of
-  // it. That is the hold.
-  const was = held;
+  // it. That is the hold. A list that starts to scroll under the finger ends the same way,
+  // but sooner, and is no hold.
+  const was = Date.now() - downAt > 350 ? held : null;
   swipe = null; held = null;
   if (!fingers.size) pair = null;
   else if (pair) return;
