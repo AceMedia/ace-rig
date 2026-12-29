@@ -16,6 +16,7 @@ mod deck;
 mod dictate;
 mod notes;
 mod assist;
+mod term;
 mod media;
 mod sound;
 mod gpu;
@@ -1956,6 +1957,11 @@ pub fn run() {
             assist::assist_set,
             assist::assist_open,
             assist::assist_ask,
+            term::term_attach,
+            term::term_write,
+            term::term_size,
+            term::term_close,
+            dash::dash_keyboard,
             dash::dash_timer_done,
             sound::sound_state,
             sound::sound_set,

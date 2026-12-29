@@ -68,7 +68,7 @@ pub struct Tile {
 
 /// What a tile can be. A kind that is not here is dropped when a layout is read, so a layout
 /// from a newer version loses those tiles and nothing else.
-pub const KINDS: [&str; 16] = ["clock", "chart", "power", "mode", "brightness", "keys", "host", "media", "volume", "mixer", "deck", "weather", "calendar", "timer", "note", "assist"];
+pub const KINDS: [&str; 17] = ["clock", "chart", "power", "mode", "brightness", "keys", "host", "media", "volume", "mixer", "deck", "weather", "calendar", "timer", "note", "assist", "term"];
 const METRICS: [&str; 5] = ["cpu", "mem", "gpu", "disk", "net"];
 const MOST_PAGES: usize = 8;
 const MOST_TILES: usize = 40;
@@ -269,6 +269,9 @@ pub fn dash_layout(app: AppHandle, window: WebviewWindow, pages: Vec<Page>) -> R
         }
         s.dashboard.pages.clone()
     };
+    // A Terminal tile that was removed takes its shell with it.
+    let keys: Vec<&str> = pages.iter().flat_map(|p| &p.tiles).filter(|t| t.kind == "term").filter_map(|t| t.options.get("key")?.as_str()).collect();
+    crate::term::only(&keys);
     let _ = app.emit("dash", &pages);
     Ok(state(&app))
 }
@@ -363,7 +366,8 @@ mod os {
     use tauri::WebviewWindow;
     use windows_sys::Win32::Foundation::{HWND, RECT};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongPtrW, GetWindowRect, IsWindowVisible, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_BOTTOM, SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOWNOACTIVATE, WS_EX_NOACTIVATE,
+        GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, IsWindowVisible, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_BOTTOM, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE,
+        WS_EX_NOACTIVATE,
         WS_EX_TOOLWINDOW,
     };
 
@@ -388,11 +392,48 @@ mod os {
             }
         }
     }
+
+    /// Lets the window take the keyboard and brings it to the front, or makes it again a window
+    /// that never takes it, below the others. Says whether it has the keyboard afterwards.
+    pub fn keyboard(w: &WebviewWindow, on: bool) -> bool {
+        let Ok(h) = w.hwnd() else { return false };
+        let h = h.0 as HWND;
+        unsafe {
+            let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+            if on {
+                SetWindowLongPtrW(h, GWL_EXSTYLE, ex & !(WS_EX_NOACTIVATE as isize));
+                SetForegroundWindow(h);
+                GetForegroundWindow() == h
+            } else {
+                SetWindowLongPtrW(h, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE as isize);
+                SetWindowPos(h, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
+                false
+            }
+        }
+    }
 }
 
 #[cfg(not(windows))]
 mod os {
     pub fn place(_w: &tauri::WebviewWindow, _r: super::Rect, _first: bool) {}
+    pub fn keyboard(_w: &tauri::WebviewWindow, _on: bool) -> bool {
+        false
+    }
+}
+
+/// The one time the dashboard takes the keyboard: while a Terminal tile is typed into. It asks
+/// for it when the tile is pressed and gives it up when anything else is, or when another
+/// window is clicked. Says whether it has the keyboard now.
+#[tauri::command(async)]
+pub fn dash_keyboard(window: WebviewWindow, on: bool) -> Result<bool, String> {
+    if window.label() != LABEL {
+        return Err("Only the dashboard asks for this.".into());
+    }
+    let has = os::keyboard(&window, on);
+    if has {
+        let _ = window.set_focus();
+    }
+    Ok(has)
 }
 
 /// A timer on the dashboard ran out, and Windows says so from Ace Rig's tray icon, with whatever

@@ -199,6 +199,19 @@ body.dash .kind-mixer .sound-row .ace-cassette > .cassette-aperture > .btn { --k
 .assist-head .part { font-size: 14px; color: var(--muted); white-space: nowrap; }
 .kind-assist.open .assist-head .part { color: var(--accent-text, var(--accent)); }
 @container (max-height: 96px) { .dash-tile.kind-assist > .assist-head { display: none; } }
+/* A terminal: always light letters on a dark ground, whatever the theme. Its edge lights while
+   it has the keyboard. */
+.dash-tile > .term-screen { flex: 1 1 0; min-height: 0; }
+.dash-tile > .term-keys { flex: none; }
+.term-screen { position: relative; background: #0b0c0e; color: #d9dde3; border: 1px solid var(--hairline); overflow: hidden; cursor: text; }
+.kind-term.typing .term-screen { border-color: var(--accent); }
+.kind-term.typing .assist-head .part { color: var(--accent-text, var(--accent)); }
+.term-lines { position: absolute; inset: 4px 6px; overflow-x: hidden; overflow-y: auto; touch-action: pan-y; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-gutter: stable; scrollbar-color: #636e7b transparent; font-family: "Cascadia Mono", "Cascadia Code", Consolas, "Courier New", monospace; font-variant-ligatures: none; white-space: pre; }
+.term-lines > div { height: 1lh; overflow: hidden; }
+.term-lines .cur { background: #d9dde3 !important; color: #0b0c0e !important; }
+.term-in { position: absolute; left: 0; bottom: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; resize: none; pointer-events: none; }
+@container (max-height: 200px) { .dash-tile.kind-term > .term-keys { display: none; } .dash-tile.kind-term.kind-term:not(.alive) > .term-keys { display: block; } }
+@container (max-width: 520px) { .term-keys [data-k^="term-esc"], .term-keys [data-k^="term-tab"], .term-keys [data-k^="term-enter"] { display: none; } }
 /* ---------- for a finger ---------- */
 /* The pad over a slider, which reads the pointer (dash.js). In a list that scrolls, a drag up
    or down on it still scrolls the list. */
