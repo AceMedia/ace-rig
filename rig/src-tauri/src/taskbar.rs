@@ -1826,6 +1826,9 @@ mod os {
                 let (tell, told) = mpsc::channel();
                 let thread = std::thread::spawn(move || unsafe {
                     assert!(SetThreadDesktop(desktop as _) != 0);
+                    // Like a program on a PC with time to spare, however busy this one is with other
+                    // tests: what is measured here is Ace Rig, not how long a stand-in waits its turn.
+                    prompt();
                     let _px = RealPixels::new();
                     let (name, module) = (wide(class), GetModuleHandleW(null()));
                     let mut c: WNDCLASSW = std::mem::zeroed();
@@ -1951,6 +1954,12 @@ mod os {
             fn nudge(&self) {
                 self.nudged.set(self.nudged.get() + 1);
             }
+        }
+
+        /// Lets this thread run when it wants to, ahead of the other tests' threads.
+        pub(crate) fn prompt() {
+            use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL};
+            unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
         }
 
         pub(crate) fn on_private_desktop(name: &str, test: impl FnOnce(&StandIns) + Send + 'static) {
@@ -3073,6 +3082,8 @@ mod os {
         fn a_notification_moves_with_the_bar_and_back() {
             use crate::notify::{followers, Choice};
             on_private_desktop("notify-slide", |all| {
+                // The watcher's steps come from this thread, and they are timed.
+                prompt();
                 let s = followers::main_screen().rect;
                 let mid = ((s.0 + s.2) / 2, (s.1 + s.3) / 2);
                 let mut wrong = Vec::new();

@@ -1014,6 +1014,9 @@ mod os {
             let sight = Still(sight, screens());
             let thread = std::thread::spawn(move || {
                 assert!(unsafe { SetThreadDesktop(desktop as _) } != 0);
+                // It gives a pop-up 32 ms to do as asked, and a taskbar waits 60 ms for it. Neither
+                // is meant to be spent waiting for a turn behind other tests.
+                crate::taskbar::stand_ins::prompt();
                 follow(&sight, &|| *theirs.lock().unwrap());
             });
             let _ends = Ends(now.clone(), Some(thread));
