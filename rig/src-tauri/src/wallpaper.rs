@@ -29,7 +29,7 @@ pub struct Wallpaper {
     pub playlist: Vec<String>,
     /// Minutes each playlist entry stays up.
     pub rotate_mins: u32,
-    /// Hold the wallpaper still while a full-screen app or game is in front.
+    /// Hold the wallpaper still on a screen while a full-screen app or game covers that screen.
     pub pause_fullscreen: bool,
     /// Hold the wallpaper still while the PC runs on battery.
     pub pause_battery: bool,
@@ -65,9 +65,12 @@ impl Wallpaper {
         }
     }
 
-    /// Whether the wallpaper should hold still right now.
-    pub fn should_pause(&self, fullscreen_app: bool, on_battery: bool) -> bool {
-        (self.pause_fullscreen && fullscreen_app) || (self.pause_battery && on_battery)
+    /// Which screens' wallpapers hold still right now, one answer for each of `screens`. The
+    /// battery rule and a gaming mode (`by_mode`) hold them all. A full-screen app holds only
+    /// the screens it covers: `windows` are the rectangles of the app windows that are up.
+    pub fn held(&self, screens: &[Rect], windows: &[Rect], on_battery: bool, by_mode: bool) -> Vec<bool> {
+        let all = by_mode || (self.pause_battery && on_battery);
+        screens.iter().map(|s| all || (self.pause_fullscreen && windows.iter().any(|w| covers(*w, *s)))).collect()
     }
 }
 
@@ -118,14 +121,20 @@ pub fn playlist_index(len: usize, elapsed_secs: u64, rotate_mins: u32) -> usize 
     ((elapsed_secs / (rotate_mins.max(1) as u64 * 60)) % len as u64) as usize
 }
 
-/// Whether a window with these edges (left, top, right, bottom) covers the whole screen.
-pub fn covers(window: (i32, i32, i32, i32), screen: (i32, i32)) -> bool {
-    window.0 <= 0 && window.1 <= 0 && window.2 >= screen.0 && window.3 >= screen.1
+/// Whether a window covers the whole of a screen, wherever on the desktop that screen is.
+pub fn covers(window: Rect, screen: Rect) -> bool {
+    window.0 <= screen.0 && window.1 <= screen.1 && window.2 >= screen.2 && window.3 >= screen.3
 }
 
 /// Window classes that fill the screen but are the desktop itself, not an app.
 pub fn desktop_class(class: &str) -> bool {
-    matches!(class, "Progman" | "WorkerW" | "Shell_TrayWnd" | "XamlExplorerHostIslandWindow" | "Windows.UI.Core.CoreWindow")
+    matches!(class, "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "XamlExplorerHostIslandWindow" | "Windows.UI.Core.CoreWindow")
+}
+
+/// Whether a window with these extended styles (`WS_EX_LAYERED` 0x80000, `WS_EX_TRANSPARENT`
+/// 0x20) may be see-through or let clicks pass: an overlay or a shade, which hides nothing.
+pub fn see_through(ex_style: u32) -> bool {
+    ex_style & (0x0008_0000 | 0x0000_0020) != 0
 }
 
 /// A video the webview can play, by its file extension.
@@ -134,17 +143,18 @@ pub fn playable(path: &str) -> bool {
     [".mp4", ".webm", ".mkv", ".mov", ".m4v"].iter().any(|ext| lower.ends_with(ext))
 }
 
-pub use os::{fullscreen_app, on_battery, place};
+pub use os::{app_windows, on_battery, place};
 
 #[cfg(windows)]
 mod os {
     use std::ffi::c_void;
-    use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+    use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
     use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
     use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        FindWindowExW, FindWindowW, GetClassNameW, GetForegroundWindow, GetParent, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, IsWindowVisible, SendMessageTimeoutW, SM_CXSCREEN, SM_CYSCREEN, SetParent, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE, HWND_BOTTOM,
-        SMTO_NORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+        EnumWindows, FindWindowExW, FindWindowW, GetClassNameW, GetParent, GetWindowLongPtrW, GetWindowRect, IsIconic, IsWindowVisible, SendMessageTimeoutW, SetParent, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE, HWND_BOTTOM, SMTO_NORMAL, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
     };
 
     fn wide(s: &str) -> Vec<u16> {
@@ -155,25 +165,30 @@ mod os {
         unsafe { FindWindowExW(parent, after, wide(class).as_ptr(), std::ptr::null()) }
     }
 
-    /// Whether the window in front is an app filling the main screen, such as a game or a
-    /// full-screen video. The desktop itself does not count.
-    pub fn fullscreen_app() -> bool {
-        unsafe {
-            let front = GetForegroundWindow();
-            if front.is_null() {
-                return false;
+    /// The rectangles of the app windows that are up and hide what is behind them, on any
+    /// screen: a game, a full-screen video, a maximised window. Not the desktop itself, not a
+    /// minimised or cloaked window, and not an overlay that may be seen through.
+    pub fn app_windows() -> Vec<super::Rect> {
+        unsafe extern "system" fn each(w: HWND, out: LPARAM) -> i32 {
+            if IsWindowVisible(w) == 0 || IsIconic(w) != 0 || super::see_through(GetWindowLongPtrW(w, GWL_EXSTYLE) as u32) {
+                return 1;
             }
+            let mut cloaked = 0u32;
+            DwmGetWindowAttribute(w, DWMWA_CLOAKED as u32, (&mut cloaked as *mut u32).cast(), 4);
             let mut name = [0u16; 128];
-            let n = GetClassNameW(front, name.as_mut_ptr(), name.len() as i32).max(0) as usize;
-            if super::desktop_class(&String::from_utf16_lossy(&name[..n])) {
-                return false;
+            let n = GetClassNameW(w, name.as_mut_ptr(), name.len() as i32).max(0) as usize;
+            if cloaked != 0 || super::desktop_class(&String::from_utf16_lossy(&name[..n])) {
+                return 1;
             }
             let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-            if GetWindowRect(front, &mut r) == 0 {
-                return false;
+            if GetWindowRect(w, &mut r) != 0 {
+                (*(out as *mut Vec<super::Rect>)).push((r.left, r.top, r.right, r.bottom));
             }
-            super::covers((r.left, r.top, r.right, r.bottom), (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)))
+            1
         }
+        let mut all: Vec<super::Rect> = Vec::new();
+        unsafe { EnumWindows(Some(each), &mut all as *mut _ as LPARAM) };
+        all
     }
 
     /// Whether the PC is running on its battery. A desktop PC never is.
@@ -256,8 +271,8 @@ mod os {
     pub fn place(_window: *mut std::ffi::c_void, _screen: super::Rect) -> Result<(), String> {
         Err("Live wallpapers are only available on Windows so far.".into())
     }
-    pub fn fullscreen_app() -> bool {
-        false
+    pub fn app_windows() -> Vec<super::Rect> {
+        Vec::new()
     }
     pub fn on_battery() -> bool {
         false
@@ -302,18 +317,44 @@ mod tests {
 
     #[test]
     fn pause_rules() {
-        let wp = Wallpaper::default();
-        assert!(wp.should_pause(true, false) && wp.should_pause(false, true) && !wp.should_pause(false, false));
+        let (wp, screens) = (Wallpaper::default(), rooms(&[], &desk()));
+        let game = [(0, 0, 2560, 1440)];
+        assert_eq!(wp.held(&screens, &[], false, false), [false, false, false]);
+        assert_eq!(wp.held(&screens, &game, false, false), [true, false, false], "only the screen the game is on");
+        assert_eq!(wp.held(&screens, &[], true, false), [true, true, true], "the battery holds them all");
+        assert_eq!(wp.held(&screens, &[], false, true), [true, true, true], "and so does a gaming mode");
         let off = Wallpaper { pause_fullscreen: false, pause_battery: false, ..Default::default() };
-        assert!(!off.should_pause(true, true));
+        assert_eq!(off.held(&screens, &game, true, false), [false, false, false]);
+        assert_eq!(off.held(&screens, &game, true, true), [true, true, true], "a mode holds them whatever the rules say");
+        assert!(wp.held(&[], &game, true, true).is_empty());
+    }
+
+    #[test]
+    fn a_full_screen_app_holds_the_screen_it_is_on() {
+        let (wp, screens) = (Wallpaper::default(), rooms(&[], &desk()));
+        // A video filling the tall screen, left of and above the main one.
+        assert_eq!(wp.held(&screens, &[(-2560, -900, 0, 1980)], false, false), [false, true, false]);
+        // One on the low wide screen, with a small window on the main screen as well.
+        assert_eq!(wp.held(&screens, &[(100, 100, 900, 700), (350, 1440, 2270, 2160)], false, false), [false, false, true]);
+        // One on each of two screens, and one window stretched over two of them.
+        assert_eq!(wp.held(&screens, &[(0, 0, 2560, 1440), (-2560, -900, 0, 1980)], false, false), [true, true, false]);
+        assert_eq!(wp.held(&screens, &[(-2560, -900, 2560, 1980)], false, false), [true, true, false]);
+        // A window that only reaches onto a screen, or is on it and smaller, holds nothing.
+        assert_eq!(wp.held(&screens, &[(-1000, 0, 1560, 1440), (0, 0, 2560, 1392)], false, false), [false, false, false]);
     }
 
     #[test]
     fn full_screen_windows() {
-        assert!(covers((0, 0, 2560, 1440), (2560, 1440)));
-        assert!(covers((-8, -8, 2568, 1448), (2560, 1440)), "a maximised borderless window overhangs");
-        assert!(!covers((0, 0, 2512, 1440), (2560, 1440)), "a maximised window stops at the taskbar");
+        let main = (0, 0, 2560, 1440);
+        assert!(covers((0, 0, 2560, 1440), main));
+        assert!(covers((-8, -8, 2568, 1448), main), "a maximised borderless window overhangs");
+        assert!(!covers((0, 0, 2512, 1440), main), "a maximised window stops at the taskbar");
+        // The same on a screen that is not at the corner of the desktop.
+        let tall = (-2560, -900, 0, 1980);
+        assert!(covers((-2568, -908, 8, 1988), tall) && !covers((-2560, -900, 0, 1932), tall) && !covers(main, tall));
         assert!(desktop_class("Progman") && desktop_class("WorkerW") && !desktop_class("UnrealWindow"));
+        // A click-through overlay or a shade over the whole screen hides nothing.
+        assert!(see_through(0x0008_0000) && see_through(0x0000_0020 | 0x0000_0080) && !see_through(0x0000_0080 | 0x0800_0000));
     }
 
     fn screen(id: &str, rect: Rect, main: bool) -> Place {

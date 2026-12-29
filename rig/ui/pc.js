@@ -217,7 +217,7 @@ function drawWallpaper() {
     ...screenRows, noneHere,
     stack('Video file', 'The full path of an .mp4, .webm, .mkv, .mov or .m4v file. It plays muted, on a loop, filling the screen.', el('div', { class: 'row-input' }, path, cassette(key('Use this video', useVideo, 'btn-ghost')))),
     stack('Playlist', 'One per line, shown in turn: a scene name (' + Backdrop.names().map(([v]) => v).join(', ') + ') or the full path of a video.', list, el('div', { class: 'row-input' }, mins, cassette(key('Use this playlist', usePlaylist, 'btn-ghost')))),
-    rule('pause_fullscreen', 'Pause for full-screen apps', 'Holds the wallpaper still while a game or other full-screen app is in front, so it costs nothing while you play.'),
+    rule('pause_fullscreen', 'Pause for full-screen apps', 'Holds the wallpaper still on a screen while a game, a video or another app fills that screen and hides it. The other screens keep moving; a gaming mode can hold them all.'),
     rule('pause_battery', 'Pause on battery', 'Holds the wallpaper still while the PC runs on its battery.')));
 }
 

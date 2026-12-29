@@ -453,12 +453,18 @@ fn wallpaper_get(state: State<AppState>) -> wallpaper::Wallpaper {
     state.settings.lock().unwrap().wallpaper.showing(wallpaper_elapsed())
 }
 
+/// Whether the wallpaper window that asks is held still. Each screen's window has its own
+/// answer: a full-screen app holds only the screen it is on.
 #[tauri::command]
-fn wallpaper_paused() -> bool {
-    WALLPAPER_PAUSED.load(Ordering::SeqCst)
+fn wallpaper_paused(window: tauri::WebviewWindow) -> bool {
+    let held = WALLPAPER_HELD.lock().unwrap_or_else(|e| e.into_inner());
+    wallpaper::slot(window.label()).and_then(|n| held.get(n).copied()).unwrap_or(false)
 }
 
-static WALLPAPER_PAUSED: AtomicBool = AtomicBool::new(false);
+/// Which wallpaper windows are held still, by the number in their names.
+static WALLPAPER_HELD: Mutex<Vec<bool>> = Mutex::new(Vec::new());
+/// The screens the wallpaper windows are on, in the same order.
+static WALLPAPER_ROOMS: Mutex<Vec<wallpaper::Rect>> = Mutex::new(Vec::new());
 
 /// Lets the wallpaper page read a video. Only files named in the settings are ever allowed.
 fn wallpaper_allow(app: &AppHandle, wp: &wallpaper::Wallpaper) -> Result<(), String> {
@@ -527,6 +533,7 @@ fn wallpaper_layout(app: &AppHandle) -> Result<(), String> {
             return Err(e);
         }
     }
+    *WALLPAPER_ROOMS.lock().unwrap_or_else(|e| e.into_inner()) = rooms;
     Ok(())
 }
 
@@ -550,15 +557,31 @@ fn wallpaper_watch(app: AppHandle) {
             }
             if app.get_webview_window("wallpaper").is_none() {
                 shown = None;
-                WALLPAPER_PAUSED.store(false, Ordering::SeqCst);
+                WALLPAPER_HELD.lock().unwrap_or_else(|e| e.into_inner()).clear();
                 continue;
             }
-            let pause = wp.should_pause(wallpaper::fullscreen_app(), wallpaper::on_battery()) || modes::holds_wallpaper();
-            if WALLPAPER_PAUSED.swap(pause, Ordering::SeqCst) != pause {
-                let _ = app.emit("wallpaper-pause", pause);
-                game::log(&data_dir(), if pause { "wallpaper: held still by a pause rule" } else { "wallpaper: moving again" });
+            let rooms = WALLPAPER_ROOMS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            // The windows are only looked through when the rule that needs them is on.
+            let windows = if wp.pause_fullscreen { wallpaper::app_windows() } else { Vec::new() };
+            let held = wp.held(&rooms, &windows, wallpaper::on_battery(), modes::holds_wallpaper());
+            let (count, all) = (held.iter().filter(|h| **h).count(), !held.is_empty() && held.iter().all(|h| *h));
+            let changed = {
+                let mut last = WALLPAPER_HELD.lock().unwrap_or_else(|e| e.into_inner());
+                let changed = *last != held;
+                *last = held;
+                changed
+            };
+            if changed {
+                // Each window asks for its own answer when it hears this.
+                let _ = app.emit("wallpaper-pause", all);
+                game::log(&data_dir(), &match count {
+                    0 => "wallpaper: moving again".to_string(),
+                    _ if all => "wallpaper: held still by a pause rule".to_string(),
+                    n => format!("wallpaper: held still on {n} of {} screens", rooms.len()),
+                });
             }
-            if wp.kind != "playlist" || pause {
+            // A playlist waits only while nobody can see it move on.
+            if wp.kind != "playlist" || all {
                 continue;
             }
             let now = wp.showing(wallpaper_elapsed());
