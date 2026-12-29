@@ -266,25 +266,46 @@ const TILES = {
     },
   },
   assist: {
-    make: (t) => [el('div', { class: 'assist-head' }, el('span', { class: 'pixel label' }, dashTileName(t)), el('span', { class: 'part' })), el('div', { class: 'deck-keys' })],
+    make: (t) => [el('div', { class: 'assist-head' }, el('span', { class: 'pixel label' }, dashTileName(t)), el('div', { class: 'assist-ways chooser' })), el('div', { class: 'assist-body' })],
     fill(box, t) {
       // Whether the app is open is asked for only while such a tile is in view.
       if (Date.now() - assistAt > 5000) loadAssist();
-      const which = dashOption(t, 'app'), a = assist?.apps.find((x) => x.id === which), list = $('.deck-keys', box);
+      if (!chats && !chatsAsked) { chatsAsked = true; loadChats(); }
+      const which = dashOption(t, 'app'), a = assist?.apps.find((x) => x.id === which), body = $('.assist-body', box);
       if (!a) return;
-      const mine = assist.prompts.filter((p) => p.to === which), sig = JSON.stringify([a.open, mine]);
-      $('.part', box).textContent = a.open ? 'Open' : 'Not open';
+      const way = chats?.ways.find((w) => w.id === which), view = chatOf.get(t.id);
+      const mine = assist.prompts.filter((p) => p.to === which), recent = chats?.chats.filter((c) => c.way === which) ?? [];
+      const sig = JSON.stringify([which, a.open, way?.there, mine, view ? [view.id, view.busy, view.error, view.turns.length] : recent]);
       box.classList.toggle('open', a.open);
-      if (list.dataset.sig === sig) return;
-      list.dataset.sig = sig;
-      const press = (cmd, args) => () => invoke(cmd, args).then(() => setTimeout(loadAssist, 1500)).catch((e) => toast(e?.message ?? e, true));
-      const app = key(a.open ? 'Show' : 'Open', press('assist_open', { which }), 'btn-ghost');
-      app.dataset.k = 'assist-open-' + which; app.title = a.open ? `Brings ${a.name} to the front` : `Opens ${a.name}`;
-      redrawKeeping(list, () => list.replaceChildren(cassette(app), ...mine.map((p) => {
-        const b = key(p.name || p.text.trim().split(/\s+/).slice(0, 3).join(' ') || 'Prompt', press('assist_ask', { id: p.id }), 'btn-ghost');
-        b.dataset.k = 'assist-ask-' + p.id; b.title = p.text;
-        return cassette(b);
+      if (body.dataset.sig === sig) return;
+      body.dataset.sig = sig;
+      // The toggle: which assistant this tile is for.
+      $('.assist-ways', box).replaceChildren(cassette(assist.apps.map((x) => {
+        const b = key(x.name, () => { if (x.id === which) return; chatRest(); chatOf.delete(t.id); t.options = { ...t.options, app: x.id }; save(); fillAssist(); });
+        b.dataset.k = 'assist-way-' + x.id; b.setAttribute('aria-pressed', String(x.id === which));
+        return b;
       })));
+      const press = (cmd, args) => () => invoke(cmd, args).then(() => setTimeout(loadAssist, 1500)).catch((e) => toast(e?.message ?? e, true));
+      const app = key(a.open ? 'Show the app' : 'Open the app', press('assist_open', { which }), 'btn-ghost');
+      app.dataset.k = 'assist-open-' + which; app.title = a.open ? `Brings ${a.name} to the front` : `Opens ${a.name}`;
+      if (view) return chatDraw(body, t, a, way, view);
+      // The list: a new chat, the app, the prompts as quick starts, and the chats begun here.
+      const begin = (text) => { chatOf.set(t.id, { id: null, turns: [], busy: false, draft: text || '' }); fillAssist(); if (text) chatSay(t, which, text); else chatTake(box); };
+      const fresh = way?.there ? key('New chat', () => begin(''), 'btn-ghost') : null;
+      if (fresh) fresh.dataset.k = 'chat-new-' + which;
+      const rows = recent.map((c) => {
+        const row = el('div', { class: 'chat-row', role: 'button', 'data-k': 'chat-' + c.id }, el('span', {}, c.title), el('small', {}, c.busy ? 'answering' : chatAge(c.at)));
+        tap(row, () => invoke('chat_read', { id: c.id }).then((whole) => { chatOf.set(t.id, { id: whole.id, turns: whole.turns, busy: c.busy, partial: '', draft: '' }); fillAssist(); }).catch((e) => { toast(e?.message ?? e, true); loadChats(); }));
+        return row;
+      });
+      redrawKeeping(body, () => body.replaceChildren(...[
+        el('div', { class: 'deck-keys' }, fresh ? cassette(fresh) : null, cassette(app), ...mine.map((p) => {
+          const b = key(p.name || p.text.trim().split(/\s+/).slice(0, 3).join(' ') || 'Prompt', way?.there ? () => begin(p.text) : press('assist_ask', { id: p.id }), 'btn-ghost');
+          b.dataset.k = 'assist-ask-' + p.id; b.title = p.text;
+          return cassette(b);
+        })),
+        way && !way.there ? el('p', { class: 'why' }, way.why) : null,
+        rows.length ? el('div', { class: 'chat-list' }, rows) : way?.there ? el('p', { class: 'why' }, `No chats yet. ${way.sends}`) : null].filter(Boolean)));
     },
   },
   term: {
@@ -482,6 +503,78 @@ function timersTick() {
   }
   if (changed) timersKeep();
   timersDraw();
+}
+
+// ---------- chatting with an assistant, in its tile ----------
+// The words go to a tool the person has on this PC and is signed in to (chat.rs): Ace Rig
+// keeps no key. `chats` is which ways there are and the chats begun here; `chatOf` is the
+// chat each tile is showing, by the tile's id.
+let chats = null, chatsAsked = false;
+const chatOf = new Map();
+async function loadChats() {
+  try { chats = await invoke('chat_state'); } catch { return; }
+  fillAssist();
+}
+function chatAge(at) {
+  const s = Math.max(0, Date.now() / 1000 - at);
+  return s < 90 ? 'now' : s < 3600 ? Math.round(s / 60) + ' min' : s < 86400 ? Math.round(s / 3600) + ' h' : Math.round(s / 86400) + ' d';
+}
+// The keyboard is the dashboard's while a chat is being typed in, as for a note.
+async function chatTake(box) {
+  writing = true;
+  try { await invoke('dash_keyboard', { on: true }); } catch { /* typing then does nothing */ }
+  $('.chat-in textarea', box)?.focus();
+}
+function chatRest() { if (writing && !menu) { writing = false; invoke('dash_keyboard', { on: false }).catch(() => {}); } }
+async function chatSay(t, which, text) {
+  const view = chatOf.get(t.id);
+  text = text.trim();
+  if (!view || !text || view.busy) return;
+  try {
+    const c = await invoke('chat_say', { way: which, id: view.id, text });
+    Object.assign(view, { id: c.id, turns: c.turns, busy: true, partial: '', error: null, draft: '' });
+  } catch (e) { toast(e?.message ?? e, true); return; }
+  fillAssist();
+}
+function chatDraw(body, t, a, way, view) {
+  const typed = document.activeElement?.closest?.('.assist-body') === body;
+  const log = el('div', { class: 'chat-log' },
+    view.turns.map((turn) => el('div', { class: 'chat-turn' + (turn.you ? ' you' : '') }, turn.text)),
+    view.busy ? (view.live = el('div', { class: 'chat-turn live' }, view.partial || '...')) : null,
+    view.error ? el('p', { class: 'why' }, view.error) : null,
+    !view.turns.length && way ? el('p', { class: 'why' }, way.sends) : null);
+  const input = el('textarea', { rows: '1', maxlength: '8000', placeholder: `Say something to ${a.name}`, 'aria-label': `Say something to ${a.name}`, spellcheck: 'false', 'data-k': 'chat-input' });
+  input.value = view.draft || '';
+  input.addEventListener('input', () => { view.draft = input.value; });
+  input.addEventListener('pointerdown', () => { if (!writing || !document.hasFocus()) chatTake(body); });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); chatSay(t, a.id, input.value); }
+    if (e.key === 'Escape') { input.blur(); chatRest(); }
+  });
+  const back = key('Chats', () => { chatRest(); chatOf.delete(t.id); loadChats(); }, 'btn-ghost');
+  back.dataset.k = 'chat-back';
+  const act = view.busy ? key('Stop', () => invoke('chat_stop', { id: view.id }).catch((e) => toast(e?.message ?? e, true))) : key('Send', () => chatSay(t, a.id, input.value));
+  act.dataset.k = view.busy ? 'chat-stop' : 'chat-send';
+  const forget = view.id && !view.busy ? key('Forget', () => invoke('chat_forget', { id: view.id }).then((s) => { chats = s; chatRest(); chatOf.delete(t.id); fillAssist(); }).catch((e) => toast(e?.message ?? e, true)), 'btn-ghost') : null;
+  if (forget) { forget.dataset.k = 'chat-forget'; forget.title = 'Takes this chat off the list here'; }
+  body.replaceChildren(log, el('div', { class: 'chat-in' }, input, cassette(act)), el('div', { class: 'chat-foot' }, cassette(back, forget), way?.sends ? el('small', {}, way.sends) : null));
+  log.scrollTop = log.scrollHeight;
+  if (typed) input.focus();
+}
+// More of a reply, or its end.
+function chatHeard(p) {
+  for (const view of chatOf.values()) {
+    if (view.id !== p.id) continue;
+    if (p.more) {
+      view.partial = (view.partial || '') + p.more;
+      if (view.live?.isConnected) { const log = view.live.parentElement, low = log.scrollHeight - log.scrollTop - log.clientHeight < 60; view.live.textContent = view.partial; if (low) log.scrollTop = log.scrollHeight; }
+    }
+    if (p.done) {
+      view.busy = false; view.error = p.error || null;
+      invoke('chat_read', { id: p.id }).then((c) => { view.turns = c.turns; }).catch(() => { if (view.partial) view.turns = [...view.turns, { you: false, text: view.partial }]; }).finally(fillAssist);
+    }
+  }
+  if (p.done) loadChats();
 }
 
 // ---------- Claude and ChatGPT ----------
@@ -1113,6 +1206,7 @@ stage.addEventListener('pointerup', (e) => {
   addEventListener('blur', () => setTimeout(() => { if (document.hasFocus()) return; if (typing) termRest(); else if (writing) invoke('dash_keyboard', { on: false }).catch(() => {}); }, 150));
   stage.addEventListener('pointerdown', (e) => { if (typing && e.target.closest('.dash-tile')?.dataset.term !== typing) termRest(); }, true);
   listen('assist', (e) => { assist = e.payload; assistAt = Date.now(); fillAssist(); });
+  listen('chat', (e) => chatHeard(e.payload));
   setInterval(fillAssist, 5000);
   // The layout was changed on the Dashboard page.
   // While it is being arranged here, what comes back is this window's own saving.

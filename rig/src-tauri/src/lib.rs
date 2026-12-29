@@ -16,6 +16,7 @@ mod deck;
 mod dictate;
 mod notes;
 mod assist;
+mod chat;
 mod term;
 mod media;
 mod sound;
@@ -1962,6 +1963,11 @@ pub fn run() {
             assist::assist_set,
             assist::assist_open,
             assist::assist_ask,
+            chat::chat_state,
+            chat::chat_read,
+            chat::chat_say,
+            chat::chat_stop,
+            chat::chat_forget,
             term::term_attach,
             term::term_write,
             term::term_size,
