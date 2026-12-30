@@ -1528,7 +1528,7 @@ impl Desk<'_> {
                     let lifts: Vec<f32> = if self.jumps.is_empty() { Vec::new() } else { g.cells.iter().map(|c| jump(c).map_or(0.0, |h| h * scene::JUMP * s.strip.icon)).collect() };
                     busy |= !self.jumps.is_empty() && g.cells.iter().any(|c| jump(c).is_some());
                     let chosen = self.keys.as_ref().and_then(|k| k.at.as_ref()).filter(|at| at.0 == g.id).and_then(|at| g.cells.iter().position(|c| key_of(c) == at.1));
-                    scene::Group { id: &g.id, strip: &s.strip, laid: &g.now, cells: &cells, plate: g.plate.as_ref(), pieces: &g.pieces, far: g.far, scale: s.scale, text_size: s.text, ink: g.ink, inks: &g.inks, accent: self.accent, lifts: &lifts, press, chosen, moving: self.animate }.nodes(s.halo, &mut nodes);
+                    scene::Group { id: &g.id, strip: &s.strip, laid: &g.now, cells: &cells, plate: g.plate.as_ref(), under: s.back.as_ref().zip(s.layout.back), pieces: &g.pieces, far: g.far, scale: s.scale, text_size: s.text, ink: g.ink, inks: &g.inks, accent: self.accent, lifts: &lifts, press, chosen, moving: self.animate }.nodes(s.halo, &mut nodes);
                     needs |= g.needs;
                 }
                 // The part that takes the pointer. Pushed against the edge it still counts.
