@@ -1,6 +1,7 @@
 //! What is on the dock at one moment, as a plain list of things to draw. `paint` draws it and
 //! tests read it, so what a strip shows can be checked without a screen.
 
+use super::bin::{self, Part};
 use super::ink::{self, Ink};
 use super::layout::{self, around, slid, Laid, RectF, Span};
 use super::model::Skin;
@@ -28,11 +29,13 @@ pub enum Face {
     Sign(char),
     /// The Start key. It lies and grows as a picture does.
     Start(Start),
+    /// The Recycle Bin, full or empty, with the colours of the Start key in it.
+    Bin(Start, bool),
     Space(u32),
     Divider,
 }
 
-/// What is behind the sign of the Start key.
+/// What is behind the sign of the Start key or of the bin.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Back {
     None,
@@ -58,6 +61,10 @@ const TILE_EDGE: f32 = 0.14;
 
 /// The colours of Windows' flag, from the top left round with the clock.
 pub const WINDOWS: [[u8; 3]; 4] = [[0xf2, 0x50, 0x22], [0x7f, 0xba, 0x00], [0xff, 0xb9, 0x00], [0x00, 0xa4, 0xef]];
+
+/// How far in the colours of a shape begin, as a part of its size. It leaves the corners clear,
+/// where the colours are at their purest.
+pub const TURN_FROM: f32 = 0.2;
 
 /// The colour in a corner of a tile after so many quarters of a turn: each goes on to the next
 /// corner, round with the clock.
@@ -99,7 +106,8 @@ pub enum What {
     Dot([u8; 3]),
     /// A rounded tile with a colour in each corner, from the top left round with the clock. They
     /// go round in `turn_ms`, or stand still at 0. No radius is a quarter of its size.
-    Tile { corners: [[u8; 3]; 4], turn_ms: u32, radius: Option<f32> },
+    /// With a `mask`, the name of a part of the bin, the colours are only seen in that shape.
+    Tile { corners: [[u8; 3]; 4], turn_ms: u32, radius: Option<f32>, mask: Option<&'static str> },
 }
 
 /// A skin with its colours looked up and its sizes in real pixels.
@@ -168,13 +176,13 @@ pub fn plate(skin: &Skin, scale: f32, look_up: &dyn Fn(&str) -> Option<[u8; 3]>)
 }
 
 /// The shape of a cell for the layout. `text` measures lines at a size and gives their length
-/// along the strip.
+/// along the strip. All are whole pixels, so what comes after it lies on whole ones too.
 pub fn item(cell: &Cell, icon: f32, scale: f32, text: &dyn Fn(&[String]) -> f32) -> layout::Item {
     match &cell.face {
-        Face::Picture(_) | Face::Sign(_) | Face::Start(_) => layout::Item { len: icon, icon: true, spills: true },
-        Face::Text(lines) => layout::Item { len: text(lines), icon: false, spills: false },
-        Face::Space(px) => layout::Item { len: *px as f32 * scale, icon: false, spills: false },
-        Face::Divider => layout::Item { len: (1.0 * scale).max(1.0), icon: false, spills: false },
+        Face::Picture(_) | Face::Sign(_) | Face::Start(_) | Face::Bin(..) => layout::Item { len: icon, icon: true, spills: true },
+        Face::Text(lines) => layout::Item { len: text(lines).ceil(), icon: false, spills: false },
+        Face::Space(px) => layout::Item { len: (*px as f32 * scale).round(), icon: false, spills: false },
+        Face::Divider => layout::Item { len: scale.round().max(1.0), icon: false, spills: false },
     }
 }
 
@@ -288,6 +296,27 @@ impl Group<'_> {
                     across = s.plate();
                     add(id.clone(), place(span, across), solid, What::Text { lines: lines.clone(), size: self.text_size, ink: ink.colour, shade: ink.shade });
                 }
+                Face::Bin(look, full) => {
+                    let corners = match look.back {
+                        Back::None => None,
+                        Back::Windows => Some(WINDOWS),
+                        Back::Accent => Some([self.accent; 4]),
+                    };
+                    let mut lay = |id: String, what: What| add(id, place(span, icon), solid, what);
+                    let part = |part: Part| What::Picture(bin::name(part, *full).into());
+                    if let Some(corners) = corners {
+                        // The line around it is of the tone that stands out from its own colours,
+                        // so there is an edge to be seen where those are lost in what is behind.
+                        let light = look.light.unwrap_or_else(|| ink::light_on(&corners));
+                        let turn_ms = if self.moving && look.back == Back::Windows { look.turn_ms } else { 0 };
+                        lay(format!("{id}/line"), part(if light { Part::LightLine } else { Part::DarkLine }));
+                        lay(format!("{id}/tile"), What::Tile { corners, turn_ms, radius: None, mask: Some(bin::name(Part::Fill, *full)) });
+                        lay(id.clone(), part(Part::Relief));
+                    } else {
+                        // One colour, by what the group or the piece has behind it.
+                        lay(id.clone(), part(if look.light.unwrap_or(ink.colour[0] > 127) { Part::Light } else { Part::Dark }));
+                    }
+                }
                 Face::Start(start) => {
                     let corners = match start.back {
                         Back::None => None,
@@ -297,12 +326,13 @@ impl Group<'_> {
                     if let Some(corners) = corners {
                         let turn_ms = if self.moving && start.back == Back::Windows { start.turn_ms } else { 0 };
                         let radius = (start.radius > 0).then(|| start.radius as f32 * self.scale);
-                        add(format!("{id}/tile"), place(span, icon), solid, What::Tile { corners, turn_ms, radius });
+                        add(format!("{id}/tile"), place(span, icon), solid, What::Tile { corners, turn_ms, radius, mask: None });
                     }
                     // On a tile by its colours, and else by what the group or the piece has behind it.
                     let light = start.light.unwrap_or_else(|| corners.map_or(ink.colour[0] > 127, |c| ink::light_on(&c)));
                     // Smaller on a tile, so that the tile is seen around it and between its squares.
                     let in_by = if corners.is_some() { size * TILE_EDGE } else { 0.0 };
+                    let in_by = if size == s.icon { in_by.round() } else { in_by };
                     add(id.clone(), place((span.0 + in_by, span.1 - in_by), (icon.0 + in_by, icon.1 - in_by)), solid, What::Picture(start_picture(light).into()));
                 }
                 Face::Space(_) => {}
@@ -688,7 +718,11 @@ mod tests {
     }
     /// The Start key alone, as it is drawn over `ink` with Windows' animations on or off.
     fn start(st: Start, ink: Ink, moving: bool) -> Vec<Node> {
-        let c = Cell { face: Face::Start(st), ..cell("start", 0) };
+        alone(Face::Start(st), ink, moving)
+    }
+
+    fn alone(face: Face, ink: Ink, moving: bool) -> Vec<Node> {
+        let c = Cell { face, ..cell("start", 0) };
         let s = strip(Edge::Right, std::slice::from_ref(&c));
         let laid = s.lay();
         let mut out = Vec::new();
@@ -713,7 +747,7 @@ mod tests {
         // Windows' colours go round, under a dark sign, in the very place of the sign.
         let flag = start(Start { back: Back::Windows, ..plain }, PLAIN, true);
         assert_eq!((flag.len(), flag[0].id.as_str(), flag[1].id.as_str()), (2, "g/0-start/tile", "g/0-start"));
-        assert_eq!(flag[0].what, What::Tile { corners: WINDOWS, turn_ms: 16_000, radius: None });
+        assert_eq!(flag[0].what, What::Tile { corners: WINDOWS, turn_ms: 16_000, radius: None, mask: None });
         assert_eq!(sign(&flag), "mark:start:dark");
         // The sign is smaller than its tile, in the middle of it.
         let (tile, mark) = (flag[0].rect, flag[1].rect);
@@ -726,8 +760,40 @@ mod tests {
         }
         // The accent colour is one colour, which has nothing to turn. Its piece's corners count.
         let accent = start(Start { back: Back::Accent, radius: 8, ..plain }, PLAIN, true);
-        assert_eq!(accent[0].what, What::Tile { corners: [[0, 0x40, 0x80]; 4], turn_ms: 0, radius: Some(12.0) });
+        assert_eq!(accent[0].what, What::Tile { corners: [[0, 0x40, 0x80]; 4], turn_ms: 0, radius: Some(12.0), mask: None });
         assert_eq!(sign(&accent), "mark:start");
+    }
+
+    #[test]
+    fn the_bin_is_of_the_start_keys_family_and_shows_whether_it_is_full() {
+        use super::super::ink::PLAIN;
+        let look = Start { back: Back::Windows, turn_ms: 16_000, light: None, radius: 0 };
+        let dark_ink = Ink { colour: [0; 3], shade: false };
+        let names = |all: &[Node]| all.iter().map(|n| match &n.what { What::Picture(p) => p.clone(), What::Tile { mask, .. } => mask.unwrap_or("none").to_string(), other => panic!("{other:?}") }).collect::<Vec<_>>();
+        for full in [false, true] {
+            let part = |p: Part| bin::name(p, full).to_string();
+            for (moving, turn_ms) in [(true, 16_000), (false, 0)] {
+                // The Start key's colours, moving as they do there, but in the shape of the bin.
+                let all = alone(Face::Bin(look, full), PLAIN, moving);
+                assert_eq!(names(&all), [part(Part::DarkLine), part(Part::Fill), part(Part::Relief)]);
+                assert_eq!(all[1].what, What::Tile { corners: WINDOWS, turn_ms, radius: None, mask: Some(bin::name(Part::Fill, full)) });
+                // As large as Start's tile, all parts alike, each with an id of its own.
+                let key = start(look, PLAIN, moving);
+                assert!(all.iter().all(|n| n.rect == key[0].rect));
+                assert_eq!(all.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), ["g/0-start/line", "g/0-start/tile", "g/0-start"]);
+            }
+            // A dark accent colour gets a light line, and the user has the last word.
+            let accent = Start { back: Back::Accent, radius: 8, ..look };
+            assert_eq!(names(&alone(Face::Bin(accent, full), PLAIN, true))[0], part(Part::LightLine));
+            assert_eq!(names(&alone(Face::Bin(Start { light: Some(false), ..accent }, full), PLAIN, true))[0], part(Part::DarkLine));
+            // Alone it is of one tone, by what is behind it.
+            let bare = Start { back: Back::None, ..look };
+            assert_eq!(names(&alone(Face::Bin(bare, full), PLAIN, true)), [part(Part::Light)]);
+            assert_eq!(names(&alone(Face::Bin(bare, full), dark_ink, true)), [part(Part::Dark)]);
+        }
+        // It lies and grows as an icon does.
+        let bin = Cell { face: Face::Bin(look, true), ..cell("bin", 0) };
+        assert_eq!(item(&bin, 48.0, 1.0, &|_| 0.0), item(&cell("a", 0), 48.0, 1.0, &|_| 0.0));
     }
 
     #[test]

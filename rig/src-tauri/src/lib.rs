@@ -1668,7 +1668,9 @@ fn icon(rgba: Vec<u8>) -> Image<'static> {
 
 /// The chosen built-in mark, optionally recoloured. A glyph.png in %LOCALAPPDATA%\AceRig or
 /// beside the exe still wins over the built-in "spliced" mark.
-fn load_glyph(name: &str, tint: &str) -> Vec<u8> {
+///
+/// Also says whether it is the app's own mark as it is, with no other mark or colour chosen.
+fn load_glyph(name: &str, tint: &str) -> (Vec<u8>, bool) {
     let built_in: &[u8] = match name {
         "combined" => include_bytes!("../icons/glyph-combined.png"),
         "acemedia" => include_bytes!("../icons/glyph-acemedia.png"),
@@ -1686,6 +1688,7 @@ fn load_glyph(name: &str, tint: &str) -> Vec<u8> {
         }
         base = candidates.iter().find_map(|p| Image::from_path(p).ok()).map(|img| icons::fit(img.rgba(), img.width() as usize, img.height() as usize));
     }
+    let plain = base.is_none() && (name == "spliced" || name.is_empty()) && icons::parse_hex(tint).is_none();
     let mut base = base.unwrap_or_else(|| match Image::from_bytes(built_in) {
         Ok(img) => icons::fit(img.rgba(), img.width() as usize, img.height() as usize),
         Err(_) => icons::standin(ACCENT),
@@ -1693,7 +1696,19 @@ fn load_glyph(name: &str, tint: &str) -> Vec<u8> {
     if let Some(rgb) = icons::parse_hex(tint) {
         icons::tint(&mut base, rgb);
     }
-    base
+    (base, plain)
+}
+
+/// The icon of the window and of its button on the taskbar. That is the app's own icon as long as
+/// the mark is `plain`: it fills its room and has a thin line around it, so its light parts are
+/// seen on a light taskbar too. Standing still it is larger than the taskbar shows it.
+fn window_icon(glyph: &[u8], plain: bool, frame: u32, glitching: bool) -> Image<'static> {
+    let own = |bytes: &'static [u8]| Image::from_bytes(bytes).ok().filter(|_| plain);
+    match (glitching, own(include_bytes!("../icons/64x64.png")), own(include_bytes!("../icons/32x32.png"))) {
+        (false, Some(still), _) => still,
+        (true, _, Some(small)) => icon(icons::glyph(&icons::fit(small.rgba(), small.width() as usize, small.height() as usize), frame, true, true)),
+        _ => icon(icons::glyph(glyph, frame, glitching, true)),
+    }
 }
 
 /// A popup opened on purpose, not by a hover, stays until focus leaves it.
@@ -1781,7 +1796,7 @@ fn watch_main_thread(app: AppHandle) {
 
 fn sampler(app: AppHandle) {
     let mut glyph_key = (String::new(), String::from("?"));
-    let mut glyph_base = Vec::new();
+    let (mut glyph_base, mut plain) = (Vec::new(), false);
     let mut sys = System::new();
     let mut nets = Networks::new_with_refreshed_list();
     let mut disks = Disks::new_with_refreshed_list();
@@ -1975,7 +1990,7 @@ fn sampler(app: AppHandle) {
 
         if glyph_key.0 != settings.tray_icon || glyph_key.1 != settings.tray_tint {
             glyph_key = (settings.tray_icon.clone(), settings.tray_tint.clone());
-            glyph_base = load_glyph(&glyph_key.0, &glyph_key.1);
+            (glyph_base, plain) = load_glyph(&glyph_key.0, &glyph_key.1);
             last_glyph = (false, false, u32::MAX);
         }
         let glitching = settings.glitch && Instant::now() < glitch_until;
@@ -1992,7 +2007,7 @@ fn sampler(app: AppHandle) {
             }
             // The taskbar and window icon carry the same mark, glitching with it.
             if let Some(w) = app.get_webview_window("main") {
-                let _ = w.set_icon(icon(icons::glyph(&glyph_base, frame, glitching, true)));
+                let _ = w.set_icon(window_icon(&glyph_base, plain, frame, glitching));
             }
         }
     }
@@ -2203,7 +2218,7 @@ pub fn run() {
             // The dock knows the charts by these names: `dock::pieces::CHART_TIPS`.
             build_tray(&handle, "mem", "Memory", blank.clone())?;
             build_tray(&handle, "cpu", "Processor", blank)?;
-            build_tray(&handle, "rig", "Ace Rig", icons::glyph(&load_glyph("spliced", ""), 0, false, false))?;
+            build_tray(&handle, "rig", "Ace Rig", icons::glyph(&load_glyph("spliced", "").0, 0, false, false))?;
             if let Some(t) = handle.tray_by_id("cpu") {
                 let _ = t.set_visible(show_cpu);
             }
@@ -2318,6 +2333,18 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_window_has_the_apps_own_icon_unless_another_mark_is_chosen() {
+        let glyph = vec![9u8; icons::SIZE * icons::SIZE * 4];
+        let still = window_icon(&glyph, true, 0, false);
+        assert_eq!((still.width(), still.height()), (64, 64));
+        assert_eq!(still.rgba(), Image::from_bytes(include_bytes!("../icons/64x64.png")).unwrap().rgba());
+        let shaken = window_icon(&glyph, true, 3, true);
+        assert_eq!(shaken.width(), icons::SIZE as u32);
+        assert_ne!(shaken.rgba(), window_icon(&glyph, false, 3, true).rgba());
+        assert_eq!(window_icon(&glyph, false, 0, false).rgba(), icons::glyph(&glyph, 0, false, true));
+    }
 
     /// `colour_app` and `colour_accent` only tell a colour, and the other windows ask for it.
     #[test]

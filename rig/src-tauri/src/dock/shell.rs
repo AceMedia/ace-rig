@@ -5,6 +5,7 @@
 use super::apps::Window;
 use super::model::Pin;
 use super::pixels::Pixels;
+use super::sharp::{self, LARGEST};
 use crate::taskbar::Rect;
 use std::collections::HashMap;
 use windows::core::{BSTR, HSTRING};
@@ -212,8 +213,10 @@ fn is_app_id(id: &str) -> bool {
     !id.is_empty() && !id.contains('\\') && !id.contains(':')
 }
 
-fn picture_of(name: &str, side: u32) -> Option<Pixels> {
-    image_of(name, side, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK)
+/// The largest icon there is. It is made smaller here and not by Windows, which for a size
+/// between two that a program has takes the smaller one and stretches it.
+fn picture_of(name: &str) -> Option<Pixels> {
+    image_of(name, LARGEST, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK).map(sharp::unframed)
 }
 
 /// What is in a picture file, as Windows shows it: every kind it has a preview for. side is the
@@ -311,18 +314,32 @@ unsafe fn read_bitmap(bitmap: HBITMAP) -> Option<Pixels> {
 }
 
 /// An app's picture: the user's own, then what Windows shows for the app, then its program's.
-pub fn picture(id: &str, path: &str, own: &str, side: u32) -> Option<Pixels> {
+/// Always from the largest there is, and kept no larger than `keep`.
+pub fn picture(id: &str, path: &str, own: &str, keep: u32) -> Option<Pixels> {
     let from_file = || {
-        const LARGEST: u64 = 8 * 1024 * 1024;
-        std::fs::metadata(own).ok().filter(|m| m.is_file() && m.len() <= LARGEST)?;
+        const HEAVIEST: u64 = 8 * 1024 * 1024;
+        std::fs::metadata(own).ok().filter(|m| m.is_file() && m.len() <= HEAVIEST)?;
         // Other kinds, and very large ones, by way of Windows.
-        Pixels::from_png(&std::fs::read(own).ok()?).or_else(|| photo(own, side)).or_else(|| own.to_lowercase().ends_with(".ico").then(|| picture_of(own, side)).flatten())
+        Pixels::from_png(&std::fs::read(own).ok()?).or_else(|| photo(own, LARGEST)).or_else(|| own.to_lowercase().ends_with(".ico").then(|| picture_of(own)).flatten())
+    };
+    let of_app = || {
+        let shown = picture_of(&format!(r"shell:AppsFolder\{id}"));
+        better(shown, super::webapp::picture(id))
     };
     (!own.is_empty())
         .then(from_file)
         .flatten()
-        .or_else(|| is_app_id(id).then(|| picture_of(&format!(r"shell:AppsFolder\{id}"), side)).flatten())
-        .or_else(|| (!path.is_empty()).then(|| picture_of(path, side)).flatten())
+        .or_else(|| is_app_id(id).then(of_app).flatten())
+        .or_else(|| (!path.is_empty()).then(|| picture_of(path)).flatten())
+        .map(|p| sharp::within(p, keep))
+}
+
+/// Of what Windows shows and what the site itself has, the one with more to see in it.
+fn better(shown: Option<Pixels>, site: Option<Pixels>) -> Option<Pixels> {
+    match (shown, site) {
+        (Some(shown), Some(site)) => Some(if sharp::detail(&site) > sharp::detail(&shown) { site } else { shown }),
+        (shown, site) => shown.or(site),
+    }
 }
 
 /// Asks for a picture file with Windows' own dialog, over the window `owner`. None if the user
@@ -707,6 +724,30 @@ mod tests {
     fn tells_app_ids_from_paths() {
         assert!(is_app_id("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App") && is_app_id("Chrome"));
         assert!(!is_app_id(r"c:\tools\a.exe") && !is_app_id("") && !is_app_id("http://x"));
+    }
+
+    #[test]
+    fn a_stretched_icon_gives_way_to_a_real_one_and_no_other_does() {
+        use super::sharp::{resized, tests::key};
+        let stretched = resized(&key(16), 256, 256);
+        let width = |a: &Pixels, b: &Pixels| better(Some(a.clone()), Some(b.clone())).unwrap().width;
+        assert_eq!(width(&stretched, &key(144)), 144);
+        assert_eq!(width(&key(256), &key(144)), 256, "a good one of Windows' stays");
+        assert_eq!(width(&stretched, &resized(&key(16), 144, 144)), 256, "nothing is won with another stretched one");
+        assert_eq!(better(None, Some(key(48))).unwrap().width, 48);
+        assert_eq!(better(Some(key(48)), None).unwrap().width, 48);
+    }
+
+    #[test]
+    fn a_program_gives_its_large_icon_and_it_is_kept_as_large_as_needed() {
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+        }
+        let of = |keep| picture("", r"C:\Windows\explorer.exe", "", keep).unwrap();
+        let (large, small) = (of(LARGEST), of(100));
+        assert_eq!((large.width, small.width), (256, 100));
+        assert_eq!(sharp::detail(&large), 256, "not a small one made larger");
+        assert!(large.data.chunks_exact(4).all(|p| p[..3].iter().all(|v| *v <= p[3].saturating_add(2))), "multiplied by its alpha");
     }
 
     #[test]

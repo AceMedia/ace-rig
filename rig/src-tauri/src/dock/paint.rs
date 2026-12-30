@@ -10,7 +10,9 @@
 
 use super::ink;
 use super::pixels::{cassette, grain, halo, Pixels};
-use super::scene::{turned, Node, Plate, What};
+use super::scene::{turned, Node, Plate, What, TURN_FROM};
+use super::bin;
+use super::sharp::{self, resized};
 use super::squircle::{self, Step};
 use crate::colour::{Colour, Fill};
 use std::collections::HashMap;
@@ -61,6 +63,10 @@ pub struct Painter {
     formats: HashMap<(u32, bool), IDWriteTextFormat>,
     signs: Option<&'static str>,
     pictures: HashMap<String, Arc<Pixels>>,
+    /// The same as the compositor has them, each at the sizes it was shown at.
+    drawn: HashMap<String, Vec<((u32, u32), CompositionDrawingSurface)>>,
+    /// The bin as it was drawn last: its parts are asked for one after the other.
+    bin: Option<bin::Drawing>,
     /// Goes up with every change of a picture, so visuals know theirs is old.
     versions: HashMap<String, u64>,
     // Last, as the compositor needs it until the end.
@@ -102,7 +108,7 @@ impl Painter {
         let text = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
         // The compositor reads an outline on a thread of its own.
         let shapes = unsafe { D2D1CreateFactory::<ID2D1Factory>(D2D1_FACTORY_TYPE_MULTI_THREADED, None)? };
-        Ok(Painter { compositor, device, under, text, shapes, formats: HashMap::new(), signs: None, pictures: HashMap::new(), versions: HashMap::new(), _queue: queue })
+        Ok(Painter { compositor, device, under, text, shapes, formats: HashMap::new(), signs: None, pictures: HashMap::new(), drawn: HashMap::new(), bin: None, versions: HashMap::new(), _queue: queue })
     }
 
     /// Whether the graphics device was taken away, as when the driver restarts.
@@ -120,6 +126,7 @@ impl Painter {
         let (under, drawing) = d2d()?;
         unsafe { self.device.cast::<windows::Win32::System::WinRT::Composition::ICompositionGraphicsDeviceInterop>()?.SetRenderingDevice(&drawing) }?;
         self.under = under;
+        self.drawn.clear();
         self.versions.values_mut().for_each(|v| *v += 1);
         Ok(())
     }
@@ -127,6 +134,7 @@ impl Painter {
     /// Lets go of the pictures nobody wants any more.
     pub fn keep_pictures(&mut self, wanted: impl Fn(&str) -> bool) {
         self.pictures.retain(|name, _| wanted(name));
+        self.drawn.retain(|name, _| wanted(name));
     }
 
     pub fn set_picture(&mut self, name: &str, p: Pixels) {
@@ -134,6 +142,7 @@ impl Painter {
             return;
         }
         self.pictures.insert(name.into(), Arc::new(p));
+        self.drawn.remove(name);
         *self.versions.entry(name.into()).or_default() += 1;
     }
 
@@ -212,6 +221,36 @@ impl Painter {
             context.DrawBitmap(&bitmap, None, 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None);
             Ok(())
         })
+    }
+
+    /// A picture of the store at the very size it is drawn at. The compositor only looks at four
+    /// points for each one it shows, so a picture it has to make much smaller gets rough edges.
+    /// Each size is made once: an icon that grows and shrinks again finds its own.
+    fn picture_at(&mut self, name: &str, size: (u32, u32)) -> Result<Option<CompositionDrawingSurface>> {
+        // More than an icon on its way takes. The oldest goes first.
+        const SIZES: usize = 32;
+        if let Some(there) = self.drawn.get(name).and_then(|all| all.iter().find(|d| d.0 == size)) {
+            return Ok(Some(there.1.clone()));
+        }
+        let made = if let Some((part, full)) = bin::part_of(name) {
+            // The bin is not scaled but drawn at each size, with as much on it as there is room for.
+            let side = size.0.max(size.1);
+            let drawing = self.bin.take().filter(|b| (b.side, b.full) == (side, full)).unwrap_or_else(|| bin::draw(side, full));
+            // Known from here on, so that it is drawn again when the graphics device was lost.
+            self.versions.entry(name.into()).or_default();
+            let of_it = drawing.picture(part);
+            self.bin = Some(drawing);
+            self.picture(&of_it)?
+        } else {
+            let Some(p) = self.pictures.get(name) else { return Ok(None) };
+            self.picture(&resized(p, size.0, size.1))?
+        };
+        let all = self.drawn.entry(name.into()).or_default();
+        if all.len() >= SIZES {
+            all.remove(0);
+        }
+        all.push((size, made.clone()));
+        Ok(Some(made))
     }
 
     /// A tile laid side by side over a whole surface.
@@ -368,18 +407,22 @@ impl Painter {
     /// A rounded tile with a colour in each corner. Two blends lie on each other: one from the
     /// top left to the bottom right, and one between the other two corners that is clear in its
     /// middle. With `turn_ms` the compositor takes the colours round the corners, for ever.
-    fn tile(&self, corners: &[[u8; 3]; 4], turn_ms: u32) -> Result<TileView> {
+    /// A `shaped` one is not a tile: it is only seen where the picture given to `wear` is solid.
+    fn tile(&self, corners: &[[u8; 3]; 4], turn_ms: u32, shaped: bool) -> Result<TileView> {
         let root = self.compositor.CreateContainerVisual()?;
-        let clip = self.compositor.CreateRoundedRectangleGeometry()?;
-        root.SetClip(&self.compositor.CreateGeometricClipWithGeometry(&clip)?)?;
+        let clip = if shaped { None } else { Some(self.compositor.CreateRoundedRectangleGeometry()?) };
+        if let Some(clip) = &clip {
+            root.SetClip(&self.compositor.CreateGeometricClipWithGeometry(clip)?)?;
+        }
+        let inset = |v: f32| if shaped { v * (1.0 - 2.0 * TURN_FROM) + TURN_FROM } else { v };
         // Where along its blend, which corner, and how solid.
         let blends: [(&[(f32, usize, u8)], (f32, f32), (f32, f32)); 2] = [(&[(0.0, 0, 255), (1.0, 2, 255)], (0.0, 0.0), (1.0, 1.0)), (&[(0.0, 1, 255), (0.5, 1, 0), (0.5, 3, 0), (1.0, 3, 255)], (1.0, 0.0), (0.0, 1.0))];
-        let mut layers = Vec::new();
+        let (mut layers, mut masks) = (Vec::new(), Vec::new());
         for (stops, from, to) in blends {
             let brush = self.compositor.CreateLinearGradientBrush()?;
             brush.SetMappingMode(CompositionMappingMode::Relative)?;
-            brush.SetStartPoint(Vector2 { X: from.0, Y: from.1 })?;
-            brush.SetEndPoint(Vector2 { X: to.0, Y: to.1 })?;
+            brush.SetStartPoint(Vector2 { X: inset(from.0), Y: inset(from.1) })?;
+            brush.SetEndPoint(Vector2 { X: inset(to.0), Y: inset(to.1) })?;
             for (at, corner, alpha) in stops {
                 let after = |quarters: usize| {
                     let [r, g, b] = turned(corners, *corner, quarters);
@@ -398,11 +441,19 @@ impl Painter {
                 }
                 brush.ColorStops()?.Append(&stop)?;
             }
-            let layer = self.sprite(&brush, Vector2::default())?;
+            let layer = if shaped {
+                let mask = self.compositor.CreateMaskBrush()?;
+                mask.SetSource(&brush)?;
+                let layer = self.sprite(&mask, Vector2::default())?;
+                masks.push(mask);
+                layer
+            } else {
+                self.sprite(&brush, Vector2::default())?
+            };
             root.Children()?.InsertAtTop(&layer)?;
             layers.push(layer);
         }
-        Ok(TileView { root, clip, layers })
+        Ok(TileView { root, clip, layers, masks })
     }
 
     fn shape(&self, eased: bool) -> Result<Shape> {
@@ -558,20 +609,30 @@ impl PlateView {
 /// A tile with a colour in each corner.
 struct TileView {
     root: ContainerVisual,
-    clip: CompositionRoundedRectangleGeometry,
+    clip: Option<CompositionRoundedRectangleGeometry>,
     layers: Vec<SpriteVisual>,
+    /// For each layer, the shape it is seen through.
+    masks: Vec<CompositionMaskBrush>,
 }
 
 impl TileView {
+    /// Gives it another shape, or the same one at another size. Its colours go on as they were.
+    fn wear(&self, painter: &mut Painter, name: &str, size: (u32, u32)) -> Result<()> {
+        let Some(s) = painter.picture_at(name, size)? else { return Ok(()) };
+        let brush = Canvas::brush(painter, &s)?;
+        self.masks.iter().try_for_each(|m| m.SetMask(&brush))
+    }
+
     fn fit(&self, size: Vector2, radius: Option<f32>) -> Result<()> {
         self.root.SetSize(size)?;
         for layer in &self.layers {
             layer.SetSize(size)?;
         }
-        self.clip.SetSize(size)?;
+        let Some(clip) = &self.clip else { return Ok(()) };
+        clip.SetSize(size)?;
         let short = size.X.min(size.Y);
         let r = radius.unwrap_or(short / 4.0).min(short / 2.0);
-        self.clip.SetCornerRadius(Vector2 { X: r, Y: r })
+        clip.SetCornerRadius(Vector2 { X: r, Y: r })
     }
 }
 
@@ -584,7 +645,7 @@ enum View {
 struct Kept {
     what: What,
     version: u64,
-    /// For text and signs, the size it was drawn at.
+    /// For pictures, text and signs, the size it was drawn at.
     drawn: (u32, u32),
     view: View,
 }
@@ -624,6 +685,7 @@ impl Canvas {
             let whole = (size.0.round().max(1.0) as u32, size.1.round().max(1.0) as u32);
             let version = match &n.what {
                 What::Picture(p) => painter.versions.get(p).copied().unwrap_or(0),
+                What::Tile { mask: Some(name), .. } => painter.versions.get(*name).copied().unwrap_or(0),
                 What::Plate(p) => p.picture.as_ref().and_then(|name| painter.versions.get(name)).copied().unwrap_or(0),
                 _ => 0,
             };
@@ -633,9 +695,19 @@ impl Canvas {
                     let side = whole.0.max(whole.1).next_multiple_of(SIGN_STEP);
                     (side, side)
                 }
+                What::Picture(_) | What::Tile { mask: Some(_), .. } => (sharp::drawn(size.0), sharp::drawn(size.1)),
                 _ => (0, 0),
             };
             let still = matches!(n.what, What::Text { .. });
+            // The colours of a shape go on while it grows or changes: only the shape is made anew.
+            if let (Some(k), What::Tile { mask: Some(name), .. }) = (self.kept.get_mut(&n.id), &n.what) {
+                if (k.version, k.drawn) != (version, drawn) || k.what != n.what {
+                    if let (true, View::Tile(t)) = (same_colours(&k.what, &n.what), &k.view) {
+                        t.wear(painter, name, drawn)?;
+                        (k.what, k.version, k.drawn) = (n.what.clone(), version, drawn);
+                    }
+                }
+            }
             let current = self.kept.get(&n.id).is_some_and(|k| k.what == n.what && k.version == version && k.drawn == drawn);
             if !current {
                 let view = Self::make(painter, n, drawn)?;
@@ -690,11 +762,17 @@ impl Canvas {
                 let v = painter.sprite(&painter.compositor.CreateColorBrushWithColor(colour(Colour::rgb(*c)))?, none)?;
                 View::Sprite(v)
             }
-            What::Tile { corners, turn_ms, .. } => View::Tile(painter.tile(corners, *turn_ms)?),
+            What::Tile { corners, turn_ms, mask, .. } => {
+                let tile = painter.tile(corners, *turn_ms, mask.is_some())?;
+                if let Some(name) = mask {
+                    tile.wear(painter, name, drawn)?;
+                }
+                View::Tile(tile)
+            }
             What::Picture(name) => {
                 // Not there yet: an empty place, filled when its picture comes.
-                let Some(p) = painter.pictures.get(name).cloned() else { return Ok(View::Sprite(painter.compositor.CreateSpriteVisual()?)) };
-                View::Sprite(Self::image(painter, &painter.picture(&p)?)?)
+                let Some(s) = painter.picture_at(name, drawn)? else { return Ok(View::Sprite(painter.compositor.CreateSpriteVisual()?)) };
+                View::Sprite(Self::image(painter, &s)?)
             }
             What::Text { lines, size, ink, shade } => {
                 let s = painter.words(lines, *size, *ink, *shade, drawn.0, drawn.1)?;
@@ -708,12 +786,21 @@ impl Canvas {
     }
 
     fn image(painter: &Painter, s: &CompositionDrawingSurface) -> Result<SpriteVisual> {
+        painter.sprite(&Self::brush(painter, s)?, Vector2::default())
+    }
+
+    fn brush(painter: &Painter, s: &CompositionDrawingSurface) -> Result<CompositionSurfaceBrush> {
         let brush = painter.compositor.CreateSurfaceBrushWithSurface(s)?;
         brush.SetStretch(CompositionStretch::Fill)?;
-        // Smooth when it is smaller than it was drawn, as an icon at rest is.
+        // Smooth when it is smaller than it was drawn, as an icon that grows is.
         brush.SetBitmapInterpolationMode(CompositionBitmapInterpolationMode::MagLinearMinLinearMipLinear)?;
-        painter.sprite(&brush, Vector2::default())
+        Ok(brush)
     }
+}
+
+/// Whether two tiles are the same but for the shape they are seen through. Both have one.
+fn same_colours(a: &What, b: &What) -> bool {
+    matches!((a, b), (What::Tile { corners: a, turn_ms: m, mask: Some(_), .. }, What::Tile { corners: b, turn_ms: n, mask: Some(_), .. }) if a == b && m == n)
 }
 
 #[cfg(test)]

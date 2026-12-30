@@ -123,6 +123,14 @@ test('the Start key shows what is behind its sign, and a time of nothing is at o
   assert.deepEqual([Look.ms(0), Look.ms(90), Look.ms(1000)], ['At once', '90 ms', '1000 ms']);
 });
 
+test('the bin has the colours of the Start key unless Windows\' own is asked for', () => {
+  assert.equal(Look.bin({}), 'bin windows');
+  assert.equal(Look.bin(undefined), 'bin windows');
+  assert.equal(Look.bin({ back: 'x" onload="' }), 'bin windows');
+  assert.deepEqual(['windows', 'accent', 'none', 'plain'].map((back) => Look.bin({ back })), ['bin windows', 'bin accent', 'bin', 'app bin']);
+  assert.ok(text.includes('bin: () => [') && text.includes("['plain', 'Windows\\' own bin']"));
+});
+
 test('the editor offers the times of growth, the Start key\'s look and the size of a space', () => {
   for (const k of ["slider('grow_in'", "slider('grow_out'", "k + '/back'", "k + '/motion'", "k + '/contrast'", "spacer: () => [slider(k + '/size'"]) assert.ok(text.includes(k), k);
   // The same words as the core reads.

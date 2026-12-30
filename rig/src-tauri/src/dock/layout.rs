@@ -124,7 +124,8 @@ impl Strip {
 
     /// Across: something `size` thick in the middle of the background, which grows inwards.
     pub fn across(&self, size: f32, grown: f32) -> Span {
-        let from = self.margin + (self.thickness - size) / 2.0;
+        // On a whole pixel, or a picture there is spread over two.
+        let from = (self.margin + (self.thickness - size) / 2.0).round();
         (from, from + grown)
     }
 
@@ -189,7 +190,7 @@ impl Strip {
         // In the middle of the edge, unless what is at the ends needs that room.
         let lowest = from + apart(start);
         let highest = (to - apart(end) - middle).max(lowest);
-        let centred = ((self.length() - middle) / 2.0).clamp(lowest, highest);
+        let centred = ((self.length() - middle) / 2.0).clamp(lowest, highest).round();
         let mut next = [from, centred, (to - end).max(from)];
 
         let mut groups = Vec::with_capacity(self.groups.len());
@@ -461,6 +462,14 @@ mod tests {
         }
         let r = strip(Edge::Right, vec![]).rect((10.0, 20.0), (8.0, 76.0));
         assert_eq!(r, (-76.0, -390.0, -8.0, -380.0));
+    }
+
+    #[test]
+    fn what_is_in_the_middle_of_the_strip_lies_on_whole_pixels() {
+        // 64 and 44 on a screen of 125%, which are 80 and 55.
+        let s = Strip { thickness: 80.0, margin: 10.0, icon: 55.0, ..strip(Edge::Left, Vec::new()) };
+        let (rest, grown) = (s.across(55.0, 55.0), s.across(55.0, 70.4));
+        assert_eq!((rest.0.fract(), rest.1.fract(), grown.0), (0.0, 0.0, rest.0));
     }
 
     #[test]
