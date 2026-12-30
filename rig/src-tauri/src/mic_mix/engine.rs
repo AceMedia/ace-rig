@@ -1,0 +1,589 @@
+//! What starts, moves and stops the mix. It asks Windows through `Layer`, for which the tests
+//! have a stand-in, and is told the time, so nothing here waits.
+
+use super::dsp::{Levels, Shared};
+use super::{MicMix, LOW};
+use serde::Serialize;
+use std::sync::{atomic::Ordering::Relaxed, Arc};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Side {
+    Input,
+    Output,
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Device {
+    pub id: String,
+    pub name: String,
+    /// The sound card, or the program that plays the part of one.
+    pub adapter: String,
+}
+
+/// Why a device could not be opened, or stopped.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Fault {
+    /// It was unplugged, or Windows changed it. It may be back in a moment.
+    Lost,
+    /// Another program has it to itself.
+    Busy(Side),
+    /// Windows does not let programs hear the microphone.
+    Denied,
+    Other(String),
+}
+
+/// A running mix. Dropping it stops it and lets go of both devices.
+pub trait Session: Send {
+    /// Why it has stopped by itself, if it has.
+    fn ended(&self) -> Option<Fault>;
+    /// What the sound waits for beyond the bridge, in seconds.
+    fn beyond(&self) -> f32;
+}
+
+pub trait Layer: Send {
+    /// The devices that are there now.
+    fn list(&self, side: Side) -> Vec<Device>;
+    /// The one Windows uses by default.
+    fn usual(&self, side: Side) -> Option<Device>;
+    /// Whether Windows plays this microphone back itself.
+    fn listens(&self, input: &Device) -> bool;
+    fn open(&self, input: &Device, output: &Device, steady: bool, shared: Arc<Shared>) -> Result<Box<dyn Session>, Fault>;
+}
+
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    #[default]
+    Off,
+    On,
+    /// A device went away and it is looking for the next one.
+    Moving,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Default)]
+pub struct State {
+    pub phase: Phase,
+    /// The names of what is in use.
+    pub input: String,
+    pub output: String,
+    /// From the microphone to the headphones, without what the devices themselves add.
+    pub latency_ms: Option<f32>,
+    /// Windows plays the same microphone back as well, which makes an echo.
+    pub windows_listens: bool,
+    /// The most the monitor level is played at until it is next moved, after a change of output.
+    pub held_low: Option<u8>,
+    /// Why it is not running, where that is not because it was switched off.
+    pub error: String,
+}
+
+struct Live {
+    session: Box<dyn Session>,
+    input: Device,
+    output: Device,
+}
+
+pub struct Engine<L: Layer> {
+    layer: L,
+    set: MicMix,
+    shared: Arc<Shared>,
+    live: Option<Live>,
+    /// Until when it looks for a device after losing one.
+    until: Option<u64>,
+    /// When it lost one lately.
+    losses: Vec<u64>,
+    looked: u64,
+    tried: u64,
+    /// The output last played on, to tell when it is another.
+    heard_on: String,
+    held: bool,
+    state: State,
+}
+
+/// How long Windows gets to say what takes the place of a device that went, in ms.
+const PATIENCE: u64 = 5_000;
+const RETRY: u64 = 250;
+const LOOK: u64 = 1_000;
+/// More losses than this within `SPAN` and it gives up.
+const LOSSES: usize = 5;
+const SPAN: u64 = 30_000;
+
+/// Inputs that are not a microphone but what an output plays.
+const LOOPS: [&str; 9] = ["stereo mix", "stereomix", "what u hear", "what you hear", "wave out mix", "mixage stéréo", "mixage stereo", "mezcla estéreo", "loopback"];
+
+/// Whether this input is fed by that output, as far as their names tell: a sound card's own
+/// "Stereo Mix", or the two ends of one virtual cable. Playing it there would go round for ever.
+pub fn loops(input: &Device, output: &Device) -> bool {
+    let (name, one, other) = (input.name.to_lowercase(), input.adapter.to_lowercase(), output.adapter.to_lowercase());
+    let same = one == other || one.is_empty() || other.is_empty();
+    same && (LOOPS.iter().any(|l| name.contains(l)) || one.contains("virtual cable") || one.contains("virtual audio cable"))
+}
+
+impl<L: Layer> Engine<L> {
+    pub fn new(layer: L, set: MicMix) -> Self {
+        Engine { layer, set, shared: Arc::default(), live: None, until: None, losses: Vec::new(), looked: 0, tried: 0, heard_on: String::new(), held: false, state: State::default() }
+    }
+
+    pub fn state(&self) -> &State {
+        &self.state
+    }
+
+    pub fn running(&self) -> bool {
+        self.live.is_some()
+    }
+
+    /// Whether `tick` has anything to look after.
+    pub fn busy(&self) -> bool {
+        self.live.is_some() || self.until.is_some()
+    }
+
+    pub fn levels(&self) -> Levels {
+        self.shared.levels()
+    }
+
+    /// `by_itself` is at the start of Ace Rig, when nobody may be wearing the headphones: it is
+    /// held low until the level is next moved.
+    pub fn start(&mut self, now: u64, by_itself: bool) {
+        if self.busy() {
+            return;
+        }
+        self.losses.clear();
+        self.held = by_itself && self.set.monitor > LOW;
+        self.heard_on.clear();
+        // At sign-in the devices may still be on their way.
+        let wait = by_itself.then_some(now + 4 * PATIENCE);
+        self.open(now, wait);
+    }
+
+    pub fn stop(&mut self) {
+        self.close();
+        self.until = None;
+        self.state = State::default();
+    }
+
+    pub fn set(&mut self, set: MicMix, now: u64) {
+        let was = std::mem::replace(&mut self.set, set);
+        if was.monitor != self.set.monitor {
+            self.held = false;
+        }
+        self.share();
+        if self.busy() && (&was.input, &was.output, was.steady) != (&self.set.input, &self.set.output, self.set.steady) {
+            self.close();
+            self.open(now, None);
+        }
+    }
+
+    pub fn tick(&mut self, now: u64) {
+        if let Some(until) = self.until {
+            if now >= self.tried + RETRY {
+                self.open(now, Some(until));
+            }
+            return;
+        }
+        let Some(live) = &self.live else { return };
+        if let Some(fault) = live.session.ended() {
+            self.close();
+            self.losses.retain(|t| t + SPAN > now);
+            self.losses.push(now);
+            if self.losses.len() > LOSSES {
+                return self.fail("The sound devices kept dropping out, so the mix was stopped.".into());
+            }
+            return match fault {
+                Fault::Lost => self.open(now, Some(now + PATIENCE)),
+                other => self.fail(why(other)),
+            };
+        }
+        self.state.latency_ms = Some(self.latency(live));
+        if now >= self.looked + LOOK {
+            self.looked = now;
+            let moved = |chosen: &str, side, at: &Device| chosen.is_empty() && self.layer.usual(side).is_some_and(|d| d.id != at.id);
+            if moved(&self.set.input, Side::Input, &live.input) || moved(&self.set.output, Side::Output, &live.output) {
+                self.close();
+                self.open(now, Some(now + PATIENCE));
+            } else {
+                self.state.windows_listens = self.layer.listens(&live.input);
+            }
+        }
+    }
+
+    fn latency(&self, live: &Live) -> f32 {
+        let secs = f32::from_bits(self.shared.wait.load(Relaxed)) + live.session.beyond();
+        // Half a millisecond is all the page shows, and all that is worth telling it about.
+        (secs * 2_000.0).round() / 2.0
+    }
+
+    fn share(&mut self) {
+        self.shared.set(self.set.values(self.held));
+        if self.busy() {
+            self.state.held_low = self.held.then_some(LOW);
+        }
+    }
+
+    fn close(&mut self) {
+        self.live = None;
+        // What the meters last saw is over.
+        self.shared.levels();
+    }
+
+    fn fail(&mut self, error: String) {
+        self.close();
+        self.until = None;
+        self.state = State { error, ..State::default() };
+    }
+
+    fn pick(&self, side: Side) -> Result<Device, (Fault, String)> {
+        let (chosen, what) = match side {
+            Side::Input => (&self.set.input, "microphone"),
+            Side::Output => (&self.set.output, "output"),
+        };
+        if chosen.is_empty() {
+            let none = if side == Side::Input { "Windows has no microphone to use." } else { "Windows has nothing to play sound on." };
+            return self.layer.usual(side).ok_or((Fault::Lost, none.into()));
+        }
+        // One that was chosen by name is not swapped for another.
+        let gone = |fault| (fault, format!("The chosen {what} is not connected."));
+        self.layer.list(side).into_iter().find(|d| d.id == *chosen).ok_or_else(|| gone(if self.heard_on.is_empty() { Fault::Lost } else { Fault::Other(String::new()) }))
+    }
+
+    /// Opens the devices as they are now. Until `until` a device that is not there is waited
+    /// for.
+    fn open(&mut self, now: u64, until: Option<u64>) {
+        self.tried = now;
+        let found = self.pick(Side::Input).and_then(|i| Ok((i, self.pick(Side::Output)?)));
+        let (input, output) = match found {
+            Ok(both) => both,
+            Err((fault, words)) => return self.wait_or_fail(now, until, fault, words),
+        };
+        if loops(&input, &output) {
+            return self.fail(format!("{} is what {} plays, not a microphone. Mixing it back in would go round and round and howl, so it was not started. Choose a microphone.", input.name, output.name));
+        }
+        // Nobody chose how loud it is to be on this one.
+        if !self.heard_on.is_empty() && self.heard_on != output.id && self.set.monitor > LOW {
+            self.held = true;
+        }
+        self.shared.set(self.set.values(self.held));
+        self.shared.wait.store(0, Relaxed);
+        match self.layer.open(&input, &output, self.set.steady, self.shared.clone()) {
+            Ok(session) => {
+                self.heard_on = output.id.clone();
+                (self.until, self.looked) = (None, now);
+                self.state = State {
+                    phase: Phase::On,
+                    input: input.name.clone(),
+                    output: output.name.clone(),
+                    latency_ms: None,
+                    windows_listens: self.layer.listens(&input),
+                    held_low: self.held.then_some(LOW),
+                    error: String::new(),
+                };
+                self.live = Some(Live { session, input, output });
+            }
+            Err(fault) => {
+                let words = why(fault.clone());
+                self.wait_or_fail(now, until, fault, words);
+            }
+        }
+    }
+
+    fn wait_or_fail(&mut self, now: u64, until: Option<u64>, fault: Fault, words: String) {
+        match until {
+            Some(t) if fault == Fault::Lost && now < t => {
+                self.until = until;
+                self.state = State { phase: Phase::Moving, held_low: self.held.then_some(LOW), ..State::default() };
+            }
+            _ => self.fail(words),
+        }
+    }
+}
+
+fn why(fault: Fault) -> String {
+    match fault {
+        Fault::Lost => "The sound device went away.".into(),
+        Fault::Busy(Side::Input) => "Another app has the microphone to itself. Close it there, or turn off exclusive use for the microphone in Windows' sound settings.".into(),
+        Fault::Busy(Side::Output) => "Another app has the output to itself. Close it there, or turn off exclusive use for it in Windows' sound settings.".into(),
+        Fault::Denied => "Windows does not let apps hear the microphone. Allow it in Settings, under Privacy and security, Microphone, with \"Let desktop apps access your microphone\".".into(),
+        Fault::Other(words) => words,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct World {
+        inputs: Vec<Device>,
+        outputs: Vec<Device>,
+        usual_in: String,
+        usual_out: String,
+        listens: bool,
+        /// What the next openings answer. Empty is that they work.
+        refuse: Vec<Fault>,
+        ended: Option<Fault>,
+        /// `microphone>output`, for each time one was opened.
+        opened: Vec<String>,
+        steady: bool,
+        at_once: usize,
+        most_at_once: usize,
+    }
+
+    #[derive(Clone)]
+    struct Fake(Arc<Mutex<World>>);
+    struct FakeSession(Arc<Mutex<World>>);
+
+    impl Drop for FakeSession {
+        fn drop(&mut self) {
+            self.0.lock().unwrap().at_once -= 1;
+        }
+    }
+
+    impl Session for FakeSession {
+        fn ended(&self) -> Option<Fault> {
+            self.0.lock().unwrap().ended.clone()
+        }
+        fn beyond(&self) -> f32 {
+            0.01
+        }
+    }
+
+    impl Layer for Fake {
+        fn list(&self, side: Side) -> Vec<Device> {
+            let w = self.0.lock().unwrap();
+            if side == Side::Input { w.inputs.clone() } else { w.outputs.clone() }
+        }
+        fn usual(&self, side: Side) -> Option<Device> {
+            let id = { let w = self.0.lock().unwrap(); if side == Side::Input { w.usual_in.clone() } else { w.usual_out.clone() } };
+            self.list(side).into_iter().find(|d| d.id == id)
+        }
+        fn listens(&self, _: &Device) -> bool {
+            self.0.lock().unwrap().listens
+        }
+        fn open(&self, input: &Device, output: &Device, steady: bool, shared: Arc<Shared>) -> Result<Box<dyn Session>, Fault> {
+            let mut w = self.0.lock().unwrap();
+            w.opened.push(format!("{}>{}", input.id, output.id));
+            if !w.refuse.is_empty() {
+                return Err(w.refuse.remove(0));
+            }
+            shared.wait.store(0.0125f32.to_bits(), Relaxed);
+            (w.steady, w.ended) = (steady, None);
+            w.at_once += 1;
+            w.most_at_once = w.most_at_once.max(w.at_once);
+            drop(w);
+            Ok(Box::new(FakeSession(self.0.clone())))
+        }
+    }
+
+    fn device(id: &str, adapter: &str) -> Device {
+        Device { id: id.into(), name: format!("The {id}"), adapter: adapter.into() }
+    }
+
+    fn engine(set: MicMix) -> (Engine<Fake>, Arc<Mutex<World>>) {
+        let world = World {
+            inputs: vec![device("mic", "Card"), device("webcam", "Webcam")],
+            outputs: vec![device("phones", "Card"), device("speakers", "Card")],
+            usual_in: "mic".into(),
+            usual_out: "phones".into(),
+            ..World::default()
+        };
+        let world = Arc::new(Mutex::new(world));
+        (Engine::new(Fake(world.clone()), set), world)
+    }
+
+    fn loud() -> MicMix {
+        MicMix { monitor: 80, ..MicMix::default() }
+    }
+
+    #[test]
+    fn starts_when_asked_and_lets_go_when_stopped() {
+        let (mut e, w) = engine(MicMix::default());
+        e.tick(0);
+        assert!(!e.busy() && w.lock().unwrap().opened.is_empty(), "never by itself");
+        e.start(0, false);
+        assert_eq!((e.state().phase, e.state().input.as_str(), e.state().output.as_str(), e.state().held_low), (Phase::On, "The mic", "The phones", None));
+        e.tick(100);
+        assert_eq!(e.state().latency_ms, Some(22.5));
+        e.start(200, false);
+        assert_eq!(w.lock().unwrap().opened, ["mic>phones"], "once is enough");
+        e.stop();
+        assert_eq!((e.state(), w.lock().unwrap().at_once), (&State::default(), 0));
+        e.start(300, false);
+        drop(e);
+        assert_eq!(w.lock().unwrap().at_once, 0, "nor is anything held at the end");
+    }
+
+    #[test]
+    fn says_when_windows_plays_the_microphone_back_too() {
+        let (mut e, w) = engine(MicMix::default());
+        w.lock().unwrap().listens = true;
+        e.start(0, false);
+        assert!(e.state().windows_listens);
+        w.lock().unwrap().listens = false;
+        e.tick(1_500);
+        assert!(!e.state().windows_listens, "gone once it is switched off");
+    }
+
+    #[test]
+    fn follows_the_default_and_comes_in_low_on_another_output() {
+        let (mut e, w) = engine(loud());
+        e.start(0, false);
+        w.lock().unwrap().usual_in = "webcam".into();
+        e.tick(1_100);
+        assert_eq!((e.state().input.as_str(), e.state().held_low), ("The webcam", None), "the same headphones");
+        w.lock().unwrap().usual_out = "speakers".into();
+        e.tick(1_200);
+        assert_eq!(e.state().output, "The phones", "looked a moment ago");
+        e.tick(2_200);
+        assert_eq!((e.state().output.as_str(), e.state().held_low), ("The speakers", Some(LOW)));
+        assert_eq!(e.shared.values().monitor, (LOW as f32 / 100.0).powi(2));
+        // Another setting leaves it low. Moving the level does not.
+        e.set(MicMix { gain: 3.0, ..loud() }, 2_300);
+        assert_eq!(e.state().held_low, Some(LOW));
+        e.set(MicMix { monitor: 60, ..loud() }, 2_400);
+        assert_eq!((e.state().held_low, e.shared.values().monitor), (None, 0.6f32.powi(2)));
+        assert_eq!(w.lock().unwrap().opened, ["mic>phones", "webcam>phones", "webcam>speakers"]);
+        assert_eq!(w.lock().unwrap().most_at_once, 1, "one is closed before the next is opened");
+    }
+
+    #[test]
+    fn a_chosen_device_stays_whatever_the_default_does() {
+        let (mut e, w) = engine(MicMix { input: "mic".into(), output: "phones".into(), ..loud() });
+        e.start(0, false);
+        (w.lock().unwrap().usual_in, w.lock().unwrap().usual_out) = ("webcam".into(), "speakers".into());
+        e.tick(5_000);
+        assert_eq!(w.lock().unwrap().opened, ["mic>phones"]);
+        // Unplugged, it stops and says so, and does not go to the speakers.
+        w.lock().unwrap().outputs.remove(0);
+        w.lock().unwrap().ended = Some(Fault::Lost);
+        e.tick(5_100);
+        assert_eq!((e.state().phase, e.state().error.as_str()), (Phase::Off, "The chosen output is not connected."));
+        assert!(!e.busy());
+    }
+
+    #[test]
+    fn headphones_that_are_unplugged_hand_over_to_the_new_default() {
+        let (mut e, w) = engine(loud());
+        e.start(0, false);
+        {
+            let mut w = w.lock().unwrap();
+            w.outputs.remove(0);
+            w.ended = Some(Fault::Lost);
+        }
+        e.tick(100);
+        // Windows has not said yet what comes next.
+        assert_eq!((e.state().phase, e.running()), (Phase::Moving, false));
+        e.tick(200);
+        w.lock().unwrap().usual_out = "speakers".into();
+        e.tick(400);
+        assert_eq!((e.state().phase, e.state().output.as_str(), e.state().held_low), (Phase::On, "The speakers", Some(LOW)));
+        // With nothing left it stops, in a while, with the reason.
+        {
+            let mut w = w.lock().unwrap();
+            w.inputs.clear();
+            w.ended = Some(Fault::Lost);
+        }
+        e.tick(1_000);
+        assert_eq!(e.state().phase, Phase::Moving);
+        e.tick(6_100);
+        assert_eq!((e.state().phase, e.state().error.as_str()), (Phase::Off, "Windows has no microphone to use."));
+    }
+
+    #[test]
+    fn a_device_that_changes_its_format_is_opened_again() {
+        let (mut e, w) = engine(MicMix { input: "mic".into(), ..loud() });
+        e.start(0, false);
+        w.lock().unwrap().ended = Some(Fault::Lost);
+        e.tick(100);
+        assert_eq!((e.state().phase, e.state().held_low), (Phase::On, None));
+        // Over and over is another matter.
+        for t in 2..20 {
+            w.lock().unwrap().ended = Some(Fault::Lost);
+            e.tick(t * 100);
+        }
+        assert!(e.state().phase == Phase::Off && e.state().error.contains("kept dropping out"));
+        assert_eq!(w.lock().unwrap().opened.len(), 1 + LOSSES);
+    }
+
+    #[test]
+    fn a_device_in_use_or_forbidden_is_a_plain_message() {
+        for (fault, words) in [(Fault::Busy(Side::Input), "microphone to itself"), (Fault::Busy(Side::Output), "output to itself"), (Fault::Denied, "Privacy"), (Fault::Other("Odd.".into()), "Odd."), (Fault::Lost, "went away")] {
+            let (mut e, w) = engine(MicMix::default());
+            w.lock().unwrap().refuse = vec![fault];
+            e.start(0, false);
+            assert!(e.state().error.contains(words), "{}", e.state().error);
+            assert_eq!((e.state().phase, e.busy()), (Phase::Off, false));
+            // And it can be tried again.
+            e.start(100, false);
+            assert_eq!((e.state().phase, e.state().error.as_str()), (Phase::On, ""));
+        }
+        // Taken while it runs.
+        let (mut e, w) = engine(MicMix::default());
+        e.start(0, false);
+        w.lock().unwrap().refuse = vec![Fault::Busy(Side::Output)];
+        w.lock().unwrap().ended = Some(Fault::Lost);
+        e.tick(100);
+        assert!(e.state().error.contains("output to itself") && !e.busy());
+    }
+
+    #[test]
+    fn an_input_that_is_the_output_is_refused() {
+        let mix = Device { id: "mix".into(), name: "Stereo Mix (Realtek Audio)".into(), adapter: "Realtek Audio".into() };
+        let on = |adapter: &str| Device { id: "o".into(), name: "Speakers".into(), adapter: adapter.into() };
+        assert!(loops(&mix, &on("Realtek Audio")));
+        assert!(loops(&mix, &on("")), "not known, so not risked");
+        assert!(!loops(&mix, &on("USB headset")), "another card's");
+        assert!(!loops(&device("mic", "Realtek Audio"), &on("Realtek Audio")));
+        let cable = Device { id: "c".into(), name: "CABLE Output (VB-Audio Virtual Cable)".into(), adapter: "VB-Audio Virtual Cable".into() };
+        assert!(loops(&cable, &on("VB-Audio Virtual Cable")) && !loops(&cable, &on("Realtek Audio")));
+
+        let (mut e, w) = engine(MicMix { input: "mix".into(), ..MicMix::default() });
+        w.lock().unwrap().inputs.push(Device { adapter: "Card".into(), ..mix });
+        e.start(0, false);
+        assert!(e.state().error.contains("howl") && !e.busy());
+        assert!(w.lock().unwrap().opened.is_empty());
+    }
+
+    #[test]
+    fn another_choice_while_it_runs_moves_it_across() {
+        let (mut e, w) = engine(loud());
+        e.set(MicMix { gain: 2.0, ..loud() }, 0);
+        assert!(!e.busy(), "a setting does not start it");
+        e.start(0, false);
+        e.set(MicMix { output: "speakers".into(), ..loud() }, 100);
+        assert_eq!((e.state().output.as_str(), e.state().held_low), ("The speakers", Some(LOW)));
+        e.set(MicMix { output: "speakers".into(), steady: true, ..loud() }, 200);
+        assert!(w.lock().unwrap().steady);
+        assert_eq!(w.lock().unwrap().opened, ["mic>phones", "mic>speakers", "mic>speakers"]);
+        e.stop();
+        e.set(loud(), 300);
+        assert!(!e.busy());
+    }
+
+    #[test]
+    fn with_ace_rig_it_waits_for_the_devices_and_starts_low() {
+        let (mut e, w) = engine(loud());
+        w.lock().unwrap().usual_out = String::new();
+        e.start(0, true);
+        assert_eq!(e.state().phase, Phase::Moving);
+        w.lock().unwrap().usual_out = "phones".into();
+        e.tick(9_000);
+        assert_eq!((e.state().phase, e.state().held_low), (Phase::On, Some(LOW)));
+        // Started by hand it is as loud as it was set.
+        e.stop();
+        e.start(10_000, false);
+        assert_eq!((e.state().held_low, e.shared.values().monitor), (None, 0.8f32 * 0.8));
+    }
+
+    #[test]
+    fn stopping_while_it_looks_for_a_device_ends_the_search() {
+        let (mut e, w) = engine(loud());
+        e.start(0, false);
+        w.lock().unwrap().ended = Some(Fault::Lost);
+        w.lock().unwrap().usual_out = String::new();
+        e.tick(100);
+        assert!(e.busy());
+        e.stop();
+        w.lock().unwrap().usual_out = "phones".into();
+        e.tick(1_000);
+        assert!(!e.busy() && w.lock().unwrap().opened.len() == 1);
+    }
+}

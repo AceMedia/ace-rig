@@ -1,0 +1,129 @@
+// The Mic mix card: what it sends, what it says, and that it only asks for levels while it is looked at. Run: node --test rig/tests
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const source = fs.readFileSync(path.join(__dirname, '..', 'ui', 'micmix.js'), 'utf8');
+
+const SET = { input: '', output: '', monitor: 30, gain: 0, gate: true, gate_level: -50, compressor: 30, reverb: false, reverb_amount: 25, steady: false, with_rig: false };
+const OFF = { phase: 'off', input: '', output: '', latency_ms: null, windows_listens: false, held_low: null, error: '' };
+const ON = { ...OFF, phase: 'on', input: 'Mic', output: 'Phones', latency_ms: 22.5 };
+const DEVICES = { inputs: [{ id: 'm1', name: 'Mic' }], outputs: [{ id: 'p1', name: 'Phones' }] };
+
+async function card({ set = SET, state = OFF, start = ON, missing = false } = {}) {
+  const calls = [], heard = {}, toasts = [];
+  const el = (tag, attrs = {}, ...kids) => {
+    const e = {
+      tag, attrs: { ...attrs }, dataset: {}, style: {}, kids: [], parentNode: null, isConnected: true, hidden: !!attrs.hidden,
+      classList: { all: new Set(), toggle(n, on) { if (on) this.all.add(n); else this.all.delete(n); } },
+      setAttribute(k, v) { this.attrs[k] = v; },
+      replaceChildren(...k) { this.kids = []; this.append(...k); },
+      append(...k) { for (const x of k.flat(9)) if (x != null) { this.kids.push(x); if (typeof x === 'object') x.parentNode = this; } },
+      get firstChild() { return this.kids[0]; },
+      get textContent() { return this.kids.map((k) => (typeof k === 'string' ? k : k.textContent)).join(''); },
+      set textContent(v) { this.kids = v === '' ? [] : [String(v)]; },
+    };
+    for (const [k, v] of Object.entries(attrs)) if (k.startsWith('on')) e[k] = v;
+    e.append(...kids);
+    return e;
+  };
+  const document = { hidden: false }; let timers = [];
+  const g = {
+    $: () => null, el, key: (label, act) => el('button', { onclick: act }, label), cassette: (...k) => el('div', {}, ...k), document, Date, Promise, JSON, Math, Number,
+    toast: (m) => toasts.push(m), listen: (n, f) => { heard[n] = f; }, isMissing: (e) => /not found/.test(e),
+    setTimeout: (f, ms) => { if (ms === 2000) { timers.push(f); return f; } return setTimeout(f, ms); },
+    clearTimeout: (t) => { if (typeof t === 'function') timers = timers.filter((f) => f !== t); else clearTimeout(t); },
+    invoke: async (name, args) => {
+      calls.push([name, args && JSON.parse(JSON.stringify(args))]);
+      if (missing) throw 'command mic_mix_settings not found';
+      return { mic_mix_settings: { ...set }, mic_mix_state: state, mic_mix_devices: DEVICES, mic_mix_start: start, mic_mix_stop: OFF }[name];
+    },
+  };
+  vm.runInNewContext(source + '\nthis.api = MicMix;', g);
+  const [, body] = g.api.section();
+  await wait(5);
+  const all = (e = body) => (typeof e === 'object' ? [e, ...e.kids.flatMap(all)] : []);
+  const named = (label) => all().find((e) => e.attrs['aria-label'] === label);
+  const says = (e = body) => (typeof e === 'string' ? e : e.hidden ? '' : e.kids.map(says).join(' '));
+  return { calls, heard, toasts, body, document, named, says, all, tick: () => timers.splice(0).forEach((f) => f()), press: () => all().find((e) => e.tag === 'button' && /^(Start|Stop)$/.test(e.textContent)).onclick(), button: () => all().find((e) => e.tag === 'button').textContent, sent: (n) => calls.filter(([c]) => c === n).map(([, a]) => a) };
+}
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+test('opening the page starts nothing and changes nothing', async () => {
+  const c = await card();
+  assert.deepEqual(c.calls.map(([n]) => n).sort(), ['mic_mix_devices', 'mic_mix_settings', 'mic_mix_state']);
+  assert.equal(c.button(), 'Start');
+  assert.match(c.says(), /Wear headphones/);
+});
+
+test('Start and Stop, with the delay and what is in use', async () => {
+  const c = await card();
+  await c.press();
+  assert.equal(c.button(), 'Stop');
+  assert.match(c.says(), /Mic to Phones, about 23 ms/);
+  await c.press();
+  assert.equal(c.sent('mic_mix_stop').length, 1);
+  assert.equal(c.button(), 'Start');
+});
+
+test('a reason it did not start is shown, not only flashed up', async () => {
+  const c = await card({ start: { ...OFF, error: 'Another app has the microphone to itself.' } });
+  await c.press();
+  assert.equal(c.button(), 'Start');
+  assert.match(c.says(), /microphone to itself/);
+});
+
+test('says when Windows plays the microphone back too, and that it is held low', async () => {
+  const c = await card({ state: ON });
+  assert.doesNotMatch(c.says(), /makes an echo/);
+  c.heard['mic-mix']({ payload: { ...ON, windows_listens: true, held_low: 20 } });
+  assert.match(c.says(), /Windows is also playing this microphone back, which makes an echo/);
+  assert.match(c.says(), /Held at 20%/);
+  c.heard['mic-mix']({ payload: ON });
+  assert.doesNotMatch(c.says(), /makes an echo|Held at/);
+});
+
+test('a slider is heard while it moves and saved once, when it is let go', async () => {
+  const c = await card(), s = c.named('How loud you hear yourself');
+  for (let v = 31; v <= 60; v++) { s.value = String(v); s.oninput(); await wait(8); }
+  s.onchange(); await wait(150);
+  const sent = c.sent('mic_mix_set');
+  assert.ok(sent.length >= 2 && sent.length < 8, `${sent.length} sent for 30 steps`);
+  assert.deepEqual(sent.filter((a) => a.keep).map((a) => a.set.monitor), [60]);
+  assert.equal(sent.at(-1).keep, true);
+  assert.deepEqual(sent.at(-1).set, { ...SET, monitor: 60 });
+});
+
+test('reverb is off, and its amount only shows once it is on', async () => {
+  const c = await card(), s = c.named('Reverb');
+  assert.equal(s.checked, false);
+  assert.doesNotMatch(c.says(), /Amount of reverb/);
+  s.checked = true; s.onchange();
+  assert.match(c.says(), /Amount of reverb/);
+  assert.equal(c.sent('mic_mix_set')[0].set.reverb, true);
+});
+
+test('a chosen device that is not there keeps its place in the list', async () => {
+  const c = await card({ set: { ...SET, input: 'gone' } }), p = c.named('Microphone');
+  assert.equal(p.value, 'gone');
+  assert.match(p.textContent, /not connected now/);
+});
+
+test('levels are asked for only while the mix runs and the page is looked at', async () => {
+  const c = await card();
+  c.tick(); assert.equal(c.sent('mic_mix_watch').length, 0, 'off');
+  c.heard['mic-mix']({ payload: ON });
+  assert.equal(c.sent('mic_mix_watch').length, 1);
+  c.heard['mic-meter']({ payload: { in_peak: -1, in_rms: -30, out_peak: -90, reduction: 6 } });
+  assert.match(c.says(), /-1 dB.*6 dB.*silent/s);
+  c.tick(); assert.equal(c.sent('mic_mix_watch').length, 2);
+  c.document.hidden = true; c.tick();
+  assert.equal(c.sent('mic_mix_watch').length, 2, 'the window is put away');
+  c.document.hidden = false; c.body.isConnected = false; c.tick(); c.tick();
+  assert.equal(c.sent('mic_mix_watch').length, 2, 'another page is open');
+});
+
+test('a core without it is said plainly', async () => {
+  assert.match((await card({ missing: true })).says(), /newer version/);
+});

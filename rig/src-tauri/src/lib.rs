@@ -19,6 +19,7 @@ mod assist;
 mod chat;
 mod term;
 mod media;
+mod mic_mix;
 mod sound;
 mod gpu;
 mod hook;
@@ -176,6 +177,9 @@ pub struct Settings {
     /// Where the screens are in the room.
     #[serde(deserialize_with = "space::lenient")]
     space: space::Space,
+    /// The user's own voice, mixed in with what plays.
+    #[serde(deserialize_with = "mic_mix::lenient")]
+    mic_mix: mic_mix::MicMix,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -217,6 +221,7 @@ impl Default for Settings {
             assist: assist::Assist::default(),
             remote: remote::Remote::default(),
             space: space::Space::default(),
+            mic_mix: mic_mix::MicMix::default(),
         }
     }
 }
@@ -458,6 +463,7 @@ fn save_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> 
         s.remote = now.remote.clone();
         s.dictate = now.dictate.clone();
         s.space = now.space.clone();
+        s.mic_mix = now.mic_mix.clone();
         store_settings(&s)?;
         let changed = now.wallpaper != s.wallpaper;
         *now = s.clone();
@@ -2088,6 +2094,13 @@ pub fn run() {
             dash::dash_timer_done,
             sound::sound_state,
             sound::sound_set,
+            mic_mix::mic_mix_devices,
+            mic_mix::mic_mix_settings,
+            mic_mix::mic_mix_set,
+            mic_mix::mic_mix_state,
+            mic_mix::mic_mix_start,
+            mic_mix::mic_mix_stop,
+            mic_mix::mic_mix_watch,
             remote::remote_set,
             bar::taskbar_state,
             bar::taskbar_change,
@@ -2248,6 +2261,7 @@ pub fn run() {
             remote::start(&handle);
             media::start(&handle);
             sound::start(&handle);
+            mic_mix::start(&handle);
             debug_link::start(&handle);
             watch_main_thread(handle.clone());
             std::thread::spawn(move || sampler(handle));
@@ -2275,6 +2289,7 @@ pub fn run() {
             // Never leave the taskbar changed or hidden behind us.
             if let tauri::RunEvent::Exit = event {
                 debug_link::stop();
+                mic_mix::stop();
                 dock::stop();
                 notify::stop();
                 bar::stop();
