@@ -5,14 +5,21 @@
 //! that it sounds like an echo, and doing it twice sounds worse still, so the page says when that
 //! is on for the same microphone. Ace Rig does not switch it off by itself.
 //!
+//! While somebody sings the other programs on the same output can be turned down (`duck`), and on
+//! speakers it listens for the room and for a howl (`room`).
+//!
 //! `dsp` is what is done to the voice, `stream` how it gets from one device's clock to the
-//! other's, `os` the Windows half, and `engine` what starts, moves and stops it. All but `os` are
-//! tested without a sound device.
+//! other's, `os` and `sessions` the Windows half, and `engine` what starts, moves and stops it.
+//! All but the Windows half are tested without a sound device.
 
 mod dsp;
+mod duck;
 mod engine;
 #[cfg(windows)]
 mod os;
+mod room;
+#[cfg(windows)]
+mod sessions;
 mod stream;
 
 use crate::AppState;
@@ -22,6 +29,23 @@ use serde::{Deserialize, Serialize};
 use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
+
+/// Where the mix is heard. The owner says so; what a device looks like only suggests it.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    #[default]
+    Headphones,
+    /// In a room where the microphone hears it too.
+    Speakers,
+}
+
+impl Mode {
+    /// What the monitor level may be where nobody has chosen it for this output.
+    pub fn low(self) -> u8 {
+        if self == Mode::Speakers { LOW_IN_A_ROOM } else { LOW }
+    }
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
@@ -46,19 +70,24 @@ pub struct MicMix {
     pub reverb_amount: u8,
     /// Keeps more sound in hand, for a device that crackles.
     pub steady: bool,
+    pub mode: Mode,
+    /// How far the music goes down while somebody sings, in dB. 0 leaves other programs alone,
+    /// which is how it starts: their volumes are not Ace Rig's to move until it is asked to.
+    pub duck: f32,
     /// Starts when Ace Rig does.
     pub with_rig: bool,
 }
 
 impl Default for MicMix {
     fn default() -> Self {
-        MicMix { input: String::new(), output: String::new(), monitor: 30, level_for: String::new(), gain: 0.0, gate: true, gate_level: -50.0, compressor: 30, reverb: false, reverb_amount: 25, steady: false, with_rig: false }
+        MicMix { input: String::new(), output: String::new(), monitor: 30, level_for: String::new(), gain: 0.0, gate: true, gate_level: -50.0, compressor: 30, reverb: false, reverb_amount: 25, steady: false, mode: Mode::Headphones, duck: 0.0, with_rig: false }
     }
 }
 
 /// What the monitor level may be after a move to another output that nobody chose, where the
 /// level that was right for headphones may be far too loud.
 pub const LOW: u8 = 20;
+const LOW_IN_A_ROOM: u8 = 12;
 
 impl MicMix {
     /// Within bounds, whatever was sent or is in the file.
@@ -69,6 +98,7 @@ impl MicMix {
         self.reverb_amount = self.reverb_amount.min(100);
         self.gain = within(self.gain, -12.0, 30.0, 0.0);
         self.gate_level = within(self.gate_level, -70.0, -20.0, -50.0);
+        self.duck = within(self.duck, 0.0, duck::DEEPEST, 0.0);
         for id in [&mut self.input, &mut self.output, &mut self.level_for] {
             if id.len() > 300 || id.contains('\0') {
                 id.clear();
@@ -77,16 +107,18 @@ impl MicMix {
         self
     }
 
-    fn values(&self, held_low: bool) -> Values {
+    /// `level` is how loud it is to be now, which may be less than it was set to.
+    fn values(&self, level: u8) -> Values {
         let share = |v: u8| v as f32 / 100.0;
-        let monitor = if held_low { self.monitor.min(LOW) } else { self.monitor };
         Values {
             gain: dsp::from_db(self.gain),
             // Even steps to the ear, up to the voice as it came.
-            monitor: share(monitor).powi(2),
+            monitor: share(level).powi(2),
             gate: if self.gate { dsp::from_db(self.gate_level) } else { 0.0 },
             squeeze: share(self.compressor),
             reverb: if self.reverb { share(self.reverb_amount) } else { 0.0 },
+            speakers: self.mode == Mode::Speakers,
+            duck: self.duck,
         }
     }
 }
@@ -129,8 +161,20 @@ const METER: Duration = Duration::from_millis(40);
 /// A page that has said nothing for this long is not looking any more.
 const WATCHED: Duration = Duration::from_secs(5);
 
+/// The settings with what a slider that is still being moved has changed. None is as saved.
+static LIVE: Mutex<Option<MicMix>> = Mutex::new(None);
+
 fn saved(app: &AppHandle) -> MicMix {
     app.state::<AppState>().settings.lock().unwrap().mic_mix.clone()
+}
+
+fn live(app: &AppHandle) -> MicMix {
+    LIVE.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(|| saved(app))
+}
+
+/// How it is while the mix has not been needed yet.
+fn untouched(app: &AppHandle) -> State {
+    State { mode: live(app).mode, ..State::default() }
 }
 
 #[cfg(windows)]
@@ -140,7 +184,7 @@ fn worker(app: &AppHandle) -> mpsc::Sender<Ask> {
         return tx.clone();
     }
     let (tx, rx) = mpsc::channel();
-    let (app, set) = (app.clone(), saved(app));
+    let (app, set) = (app.clone(), live(app));
     let _ = std::thread::Builder::new().name("mic-mix".into()).spawn(move || work(app, Engine::new(os::Windows::new(), set), rx));
     *at = Some(tx.clone());
     tx
@@ -155,6 +199,7 @@ fn work<L: engine::Layer>(app: AppHandle, mut engine: Engine<L>, rx: mpsc::Recei
     let began = Instant::now();
     let ms = || began.elapsed().as_millis() as u64;
     let (mut told, mut watched, mut metered) = (State::default(), None::<Instant>, Instant::now());
+    let mut ducked: Option<String> = None;
     loop {
         let looking = engine.running() && watched.is_some_and(|t| t.elapsed() < WATCHED);
         // With the mix off it sleeps until somebody asks for something.
@@ -186,9 +231,15 @@ fn work<L: engine::Layer>(app: AppHandle, mut engine: Engine<L>, rx: mpsc::Recei
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
         }
         engine.tick(ms());
-        let state = engine.state();
-        if *state != told {
-            told = state.clone();
+        let ducks = engine.ducks();
+        let on = ducks.as_ref().map(|(output, _)| output.clone());
+        if (on != ducked || on.is_some() && !duck::alive()) && duck::want(ducks) {
+            ducked = on;
+        }
+        let mut state = engine.state().clone();
+        state.duck_trouble = ducked.is_some() && duck::trouble();
+        if state != told {
+            told = state;
             *NOW.lock().unwrap_or_else(|e| e.into_inner()) = Some(told.clone());
             let _ = app.emit("mic-mix", &told);
         }
@@ -197,20 +248,28 @@ fn work<L: engine::Layer>(app: AppHandle, mut engine: Engine<L>, rx: mpsc::Recei
         }
         if looking && metered.elapsed() >= METER {
             metered = Instant::now();
-            let _ = app.emit("mic-meter", engine.levels());
+            let mut levels = engine.levels();
+            if told.duck_trouble {
+                levels.duck = 0.0;
+            }
+            let _ = app.emit("mic-meter", levels);
         }
     }
 }
 
-/// Starts the mix only where the owner chose that it starts with Ace Rig.
+/// Starts the mix only where the owner chose that it starts with Ace Rig. A volume that was left
+/// low by a crash is put back either way.
 pub fn start(app: &AppHandle) {
+    duck::start();
     if saved(app).with_rig {
         let _ = worker(app).send(Ask::Start { by_itself: true, reply: None });
     }
 }
 
-/// Lets go of the devices. Safe to call more than once.
+/// Puts the volumes back and lets go of the devices. Safe to call more than once.
 pub fn stop() {
+    // First, because a device may take its time and Windows may not wait for all of it.
+    duck::stop();
     let Some(tx) = WORKER.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
     let (done, wait) = mpsc::channel();
     if tx.send(Ask::Quit(done)).is_ok() {
@@ -223,6 +282,10 @@ pub struct Named {
     /// What the choice is sent back as.
     id: String,
     name: String,
+    /// The one Windows uses by default.
+    usual: bool,
+    /// For an output: what it looks like, which may be wrong.
+    suggested: Option<Mode>,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq, Default)]
@@ -239,7 +302,10 @@ pub fn mic_mix_devices(window: WebviewWindow) -> Result<Devices, String> {
     {
         use engine::{Layer, Side};
         let layer = os::Windows::new();
-        let list = |side| layer.list(side).into_iter().map(|d| Named { id: d.id, name: d.name }).collect();
+        let list = |side| {
+            let usual = layer.usual(side).map(|d| d.id);
+            layer.list(side).into_iter().map(|d| Named { usual: usual.as_ref() == Some(&d.id), id: d.id, name: d.name, suggested: d.looks.filter(|_| side == Side::Output) }).collect()
+        };
         Ok(Devices { inputs: list(Side::Input), outputs: list(Side::Output) })
     }
     #[cfg(not(windows))]
@@ -249,14 +315,32 @@ pub fn mic_mix_devices(window: WebviewWindow) -> Result<Devices, String> {
 #[tauri::command]
 pub fn mic_mix_settings(app: AppHandle, window: WebviewWindow) -> Result<MicMix, String> {
     crate::quick::from_our_controls(window.label())?;
-    Ok(saved(&app))
+    Ok(live(&app))
 }
 
 /// The output that a level set now is for: the one the page saw in use as it was moved. With
 /// none in use nobody has heard it, so it stays with the output it was for before (`kept`), and
 /// only without one is it for what the mix would start on.
-fn output_for(set: &MicMix, kept: String, usual: impl FnOnce() -> String) -> String {
-    [set.level_for.clone(), kept, set.output.clone()].into_iter().find(|id| !id.is_empty()).unwrap_or_else(usual)
+fn output_for(set: &MicMix, heard: String, kept: String, usual: impl FnOnce() -> String) -> String {
+    if let Some(id) = [heard, kept].into_iter().find(|id| !id.is_empty()) {
+        return id;
+    }
+    let id = if set.output.is_empty() { usual() } else { set.output.clone() };
+    // On speakers a level that nobody has heard is not taken for one that was chosen.
+    if set.mode == Mode::Speakers { String::new() } else { id }
+}
+
+/// What was changed, on top of what it was. A name or a value that is none is an error, and
+/// nothing is changed then.
+fn changed(was: &MicMix, change: &serde_json::Map<String, serde_json::Value>) -> Result<MicMix, String> {
+    let mut all = serde_json::to_value(was).map_err(|e| e.to_string())?;
+    for (name, value) in change {
+        if name == "level_for" || all.get(name).is_none() {
+            return Err(format!("Mic mix has no setting called {name}."));
+        }
+        all[name.as_str()] = value.clone();
+    }
+    serde_json::from_value::<MicMix>(all).map(MicMix::tidy).map_err(|e| format!("That is not a value for the mic mix: {e}"))
 }
 
 fn usual_output() -> String {
@@ -265,15 +349,21 @@ fn usual_output() -> String {
     #[cfg(not(windows))]
     String::new()
 }
-/// Takes effect at once. `keep` is false while a slider is still being moved, which leaves the
-/// settings file alone. `level` says that it is the monitor level that was moved.
+
+/// Changes the settings named in `change` and leaves the others, so that two windows can each move
+/// their own. Takes effect at once. `keep` is false while a slider is still being moved, which
+/// leaves the settings file alone. `heard` goes with a change of `monitor`: the `output_id` of the
+/// state that the page showed as it was moved. Every window is told with `mic-mix-settings`.
 #[tauri::command(async)]
-pub fn mic_mix_set(app: AppHandle, window: WebviewWindow, set: MicMix, keep: bool, level: bool) -> Result<MicMix, String> {
+pub fn mic_mix_change(app: AppHandle, window: WebviewWindow, change: serde_json::Map<String, serde_json::Value>, keep: bool, heard: Option<String>) -> Result<MicMix, String> {
     crate::quick::from_our_controls(window.label())?;
     let _order = ORDER.lock().unwrap_or_else(|e| e.into_inner());
-    let mut new = set.tidy();
-    let kept = saved(&app).level_for;
-    new.level_for = if level { output_for(&new, kept, usual_output) } else { kept };
+    let level = change.contains_key("monitor");
+    let mut new = changed(&live(&app), &change)?;
+    if level {
+        new.level_for = output_for(&new, heard.unwrap_or_default(), new.level_for.clone(), usual_output);
+        new = new.tidy();
+    }
     if keep {
         let st = app.state::<AppState>();
         let mut s = st.settings.lock().unwrap();
@@ -283,6 +373,8 @@ pub fn mic_mix_set(app: AppHandle, window: WebviewWindow, set: MicMix, keep: boo
             return Err(e);
         }
     }
+    *LIVE.lock().unwrap_or_else(|e| e.into_inner()) = Some(new.clone());
+    let _ = app.emit("mic-mix-settings", &new);
     // Where it has not run yet there is nobody to tell: it reads the settings when it starts.
     if let Some(tx) = &*WORKER.lock().unwrap_or_else(|e| e.into_inner()) {
         let _ = tx.send(Ask::Set(new.clone(), level));
@@ -291,9 +383,9 @@ pub fn mic_mix_set(app: AppHandle, window: WebviewWindow, set: MicMix, keep: boo
 }
 
 #[tauri::command]
-pub fn mic_mix_state(window: WebviewWindow) -> Result<State, String> {
+pub fn mic_mix_state(app: AppHandle, window: WebviewWindow) -> Result<State, String> {
     crate::quick::from_our_controls(window.label())?;
-    Ok(NOW.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default())
+    Ok(NOW.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(|| untouched(&app)))
 }
 
 fn answer(rx: mpsc::Receiver<State>) -> Result<State, String> {
@@ -310,14 +402,14 @@ pub fn mic_mix_start(app: AppHandle, window: WebviewWindow) -> Result<State, Str
 }
 
 #[tauri::command(async)]
-pub fn mic_mix_stop(window: WebviewWindow) -> Result<State, String> {
+pub fn mic_mix_stop(app: AppHandle, window: WebviewWindow) -> Result<State, String> {
     crate::quick::from_our_controls(window.label())?;
     let (tx, rx) = mpsc::channel();
     let sent = WORKER.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|w| w.send(Ask::Stop(tx)).is_ok());
     if sent {
         answer(rx)
     } else {
-        Ok(State::default())
+        Ok(untouched(&app))
     }
 }
 
@@ -378,15 +470,12 @@ mod tests {
     fn it_is_off_low_and_dry_until_told_otherwise() {
         let d = MicMix::default();
         assert!(!d.with_rig && !d.reverb && !d.steady && d.input.is_empty() && d.output.is_empty());
-        let v = d.values(false);
+        let v = d.values(d.monitor);
         assert_eq!((v.reverb, v.gain), (0.0, 1.0));
+        assert!(v.duck == 0.0 && !v.speakers);
         assert!(v.monitor < 0.1, "{}", v.monitor);
         assert_eq!(State::default().phase, engine::Phase::Off);
-        // Held low, a loud choice is not heard and a quiet one stays as it is.
-        let loud = MicMix { monitor: 100, ..d.clone() };
-        assert_eq!(loud.values(false).monitor, 1.0);
-        assert!(loud.values(true).monitor < 0.05);
-        assert_eq!(MicMix { monitor: 5, ..d }.values(true).monitor, 0.05f32.powi(2));
+        assert_eq!((d.values(100).monitor, d.values(5).monitor), (1.0, 0.05f32.powi(2)));
     }
 
     #[test]
@@ -397,22 +486,35 @@ mod tests {
             let s: crate::Settings = serde_json::from_str(text).unwrap();
             assert_eq!(s.mic_mix, MicMix::default(), "{text}");
         }
-        let s: crate::Settings = serde_json::from_str(r#"{"mic_mix":{"monitor":250,"gain":900,"gate":"yes","gate_level":-300,"reverb":true,"compressor":12}}"#).unwrap();
+        let s: crate::Settings = serde_json::from_str(r#"{"mic_mix":{"monitor":250,"gain":900,"gate":"yes","gate_level":-300,"reverb":true,"compressor":12,"mode":"cinema","duck":-3}}"#).unwrap();
         assert_eq!(s.mic_mix, MicMix { gain: 30.0, gate_level: -70.0, reverb: true, compressor: 12, monitor: 100, ..MicMix::default() });
         // And back as it was written.
         let mut all = crate::Settings::default();
-        all.mic_mix = MicMix { input: "{0.0.1.00000000}.{a}".into(), monitor: 55, gain: 6.5, with_rig: true, ..MicMix::default() };
+        all.mic_mix = MicMix { input: "{0.0.1.00000000}.{a}".into(), monitor: 55, gain: 6.5, with_rig: true, mode: Mode::Speakers, duck: 9.0, ..MicMix::default() };
         let back: crate::Settings = serde_json::from_str(&serde_json::to_string(&all).unwrap()).unwrap();
         assert_eq!(back.mic_mix, all.mic_mix);
     }
 
     #[test]
     fn a_level_is_for_the_output_it_was_heard_on() {
-        let set = |heard: &str, chosen: &str| MicMix { level_for: heard.into(), output: chosen.into(), ..MicMix::default() };
-        let of = |s: MicMix, kept: &str| output_for(&s, kept.into(), || "usual".into());
-        assert_eq!(of(set("speakers", "phones"), "phones"), "speakers");
-        assert_eq!(of(set("", "speakers"), "phones"), "phones", "moved while nothing plays");
-        assert_eq!((of(set("", "speakers"), ""), of(set("", ""), "")), ("speakers".into(), "usual".into()));
+        let of = |heard: &str, chosen: &str, kept: &str, mode| output_for(&MicMix { output: chosen.into(), mode, ..MicMix::default() }, heard.into(), kept.into(), || "usual".into());
+        let phones = Mode::Headphones;
+        assert_eq!(of("speakers", "phones", "phones", phones), "speakers");
+        assert_eq!(of("", "speakers", "phones", phones), "phones", "moved while nothing plays");
+        assert_eq!((of("", "speakers", "", phones), of("", "", "", phones)), ("speakers".into(), "usual".into()));
+        assert_eq!(of("", "", "", Mode::Speakers), "", "still held low there at first");
+    }
+
+    #[test]
+    fn a_change_leaves_the_rest_as_it_is() {
+        let map = |text: &str| serde_json::from_str(text).unwrap();
+        let was = MicMix { reverb: true, monitor: 55, level_for: "phones".into(), ..MicMix::default() };
+        let new = changed(&was, &map(r#"{"duck":12,"mode":"speakers"}"#)).unwrap();
+        assert_eq!(new, MicMix { duck: 12.0, mode: Mode::Speakers, ..was.clone() });
+        assert_eq!(changed(&was, &map(r#"{"duck":99}"#)).unwrap().duck, duck::DEEPEST);
+        for bad in [r#"{"volume":1}"#, r#"{"monitor":"loud"}"#, r#"{"mode":"cinema"}"#, r#"{"level_for":"x"}"#] {
+            assert!(changed(&was, &map(bad)).is_err(), "{bad}");
+        }
     }
 
     #[test]

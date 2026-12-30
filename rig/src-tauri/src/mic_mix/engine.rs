@@ -2,7 +2,7 @@
 //! have a stand-in, and is told the time, so nothing here waits.
 
 use super::dsp::{Levels, Shared};
-use super::{MicMix, LOW};
+use super::{MicMix, Mode};
 use serde::Serialize;
 use std::sync::{atomic::Ordering::Relaxed, Arc};
 
@@ -18,6 +18,21 @@ pub struct Device {
     pub name: String,
     /// The sound card, or the program that plays the part of one.
     pub adapter: String,
+    /// What Windows and its name make it out to be, where they say. Many a USB headset calls
+    /// itself speakers, so this only ever suggests.
+    pub looks: Option<Mode>,
+}
+
+/// Why it is quieter than it was set.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Why {
+    /// The level was set for another output, or for the other mode.
+    Output,
+    /// It started with Ace Rig.
+    Start,
+    /// It howled.
+    Howl,
 }
 
 /// Why a device could not be opened, or stopped.
@@ -70,11 +85,17 @@ pub struct State {
     pub latency_ms: Option<f32>,
     /// Windows plays the same microphone back as well, which makes an echo.
     pub windows_listens: bool,
-    /// The most the monitor level is played at until it is next moved, after a change of output.
+    /// The level it is played at until that is next moved, where that is not the one it is set to.
     pub held_low: Option<u8>,
+    pub held_why: Option<Why>,
+    pub mode: Mode,
+    /// What the output in use looks like, which may be wrong.
+    pub suggested: Option<Mode>,
+    /// The music is not turned down, because the volumes to go back to could not be saved.
+    pub duck_trouble: bool,
     /// Why it is not running, where that is not because it was switched off.
     pub error: String,
-    /// Windows' name for the output in use.
+    /// Stands for the output in use and the mode: what a level is set for.
     pub output_id: String,
 }
 
@@ -100,6 +121,10 @@ pub struct Engine<L: Layer> {
     /// It started by itself, and nobody has touched the level since.
     alone: bool,
     held: bool,
+    /// It howled in an earlier run, and nobody has touched the level since.
+    howled: bool,
+    /// When it howled in this one.
+    howls: Vec<u64>,
     state: State,
 }
 
@@ -107,6 +132,15 @@ pub struct Engine<L: Layer> {
 const PATIENCE: u64 = 5_000;
 const RETRY: u64 = 250;
 const LOOK: u64 = 1_000;
+/// So many howls within a minute and it is stopped.
+const ENOUGH: usize = 3;
+const MINUTE: u64 = 60_000;
+
+/// What a level is for: headphones and speakers on one socket are two different things.
+pub fn key(output: &str, mode: Mode) -> String {
+    if mode == Mode::Speakers { format!("{output}#speakers") } else { output.into() }
+}
+
 /// More losses than this within `SPAN` and it gives up.
 const LOSSES: usize = 5;
 const SPAN: u64 = 30_000;
@@ -124,7 +158,8 @@ pub fn loops(input: &Device, output: &Device) -> bool {
 
 impl<L: Layer> Engine<L> {
     pub fn new(layer: L, set: MicMix) -> Self {
-        Engine { layer, set, shared: Arc::default(), live: None, until: None, losses: Vec::new(), looked: 0, tried: 0, ran: false, alone: false, held: false, state: State::default() }
+        let state = State { mode: set.mode, ..State::default() };
+        Engine { layer, set, shared: Arc::default(), live: None, until: None, losses: Vec::new(), looked: 0, tried: 0, ran: false, alone: false, held: false, howled: false, howls: Vec::new(), state }
     }
 
     pub fn state(&self) -> &State {
@@ -140,6 +175,12 @@ impl<L: Layer> Engine<L> {
         self.live.is_some() || self.until.is_some()
     }
 
+    /// The output whose other sounds are to go down while somebody sings, and what says how far.
+    /// On speakers also just to hear how loud they are.
+    pub fn ducks(&self) -> Option<(String, Arc<Shared>)> {
+        self.live.as_ref().filter(|_| self.set.duck > 0.0 || self.set.mode == Mode::Speakers).map(|l| (l.output.id.clone(), self.shared.clone()))
+    }
+
     pub fn levels(&self) -> Levels {
         self.shared.levels()
     }
@@ -152,6 +193,8 @@ impl<L: Layer> Engine<L> {
         }
         self.losses.clear();
         (self.alone, self.ran) = (by_itself, false);
+        self.howled |= self.shared.howls() > 0;
+        self.forget();
         // At sign-in the devices may still be on their way.
         let wait = by_itself.then_some(now + 4 * PATIENCE);
         self.open(now, wait);
@@ -160,7 +203,35 @@ impl<L: Layer> Engine<L> {
     pub fn stop(&mut self) {
         self.close();
         self.until = None;
-        self.state = State::default();
+        self.state = self.off();
+    }
+
+    fn forget(&mut self) {
+        self.shared.forget_howls();
+        self.howls.clear();
+    }
+
+    fn off(&self) -> State {
+        State { mode: self.set.mode, ..State::default() }
+    }
+
+    /// Whether the level that is set was set for this output.
+    fn meant_for(&self, output: &Device) -> bool {
+        self.set.level_for == key(&output.id, self.set.mode)
+    }
+
+    fn holds(&self, here: Option<bool>) -> bool {
+        self.howled || self.set.monitor > self.set.mode.low() && (self.alone || here == Some(false))
+    }
+
+    /// How loud it is to be played, before what a howl takes off.
+    fn level(&self) -> u8 {
+        match (self.held, self.howled) {
+            (false, _) => self.set.monitor,
+            // Quieter than what howled, however low that was.
+            (_, true) => (self.set.monitor / 2).min(self.set.mode.low()),
+            _ => self.set.monitor.min(self.set.mode.low()),
+        }
     }
 
     /// `level` says that the monitor level is what was moved, even if to what it was before.
@@ -171,12 +242,21 @@ impl<L: Layer> Engine<L> {
         }
         // A level that was moved for the headphones may arrive when it already plays on the
         // speakers. It says nothing about those.
-        let here = self.live.as_ref().map(|l| l.output.id == self.set.level_for);
-        if level && here != Some(false) {
+        let here = self.live.as_ref().map(|l| self.meant_for(&l.output));
+        let moved = level && here != Some(false);
+        if moved {
             self.alone = false;
+            // Moved while nothing plays, it says nothing about what howled.
+            self.howled = here.is_none() && (self.howled || self.shared.howls() > 0);
         }
-        self.held = self.set.monitor > LOW && (self.alone || here == Some(false));
-        self.share();
+        self.held = self.holds(here);
+        self.shared.set(self.set.values(self.level()));
+        if moved {
+            // Only now, or the old level would come back for a moment.
+            self.forget();
+        }
+        self.state.mode = self.set.mode;
+        self.tell();
         if self.busy() && (&was.input, &was.output, was.steady) != (&self.set.input, &self.set.output, self.set.steady) {
             self.close();
             self.open(now, None);
@@ -204,6 +284,13 @@ impl<L: Layer> Engine<L> {
             };
         }
         self.state.latency_ms = Some(self.latency(live));
+        let howls = self.shared.howls() as usize;
+        self.howls.resize(howls, now);
+        if howls >= ENOUGH && self.howls[howls - ENOUGH] + MINUTE > now {
+            return self.fail("It went on howling after it was turned down twice, so the mix was stopped. Turn the speakers down or move the microphone away from them, then start it again. It will come in quietly.".into());
+        }
+        self.tell();
+        let Some(live) = &self.live else { return };
         if now >= self.looked + LOOK {
             self.looked = now;
             let moved = |chosen: &str, side, at: &Device| chosen.is_empty() && self.layer.usual(side).is_some_and(|d| d.id != at.id);
@@ -222,15 +309,28 @@ impl<L: Layer> Engine<L> {
         (secs * 2_000.0).round() / 2.0
     }
 
-    fn share(&mut self) {
-        self.shared.set(self.set.values(self.held));
-        if self.busy() {
-            self.state.held_low = self.held.then_some(LOW);
+    /// Says how loud it is really played, and why.
+    fn tell(&mut self) {
+        if !self.busy() {
+            return;
         }
+        let howls = self.shared.howls();
+        let level = self.level();
+        // Half as loud is that much less on the slider.
+        let heard = (level as f32 * 0.5f32.powf(howls as f32 / 2.0)).round() as u8;
+        self.state.held_low = (self.held || howls > 0).then_some(heard);
+        self.state.held_why = match () {
+            _ if howls > 0 || self.held && self.howled => Some(Why::Howl),
+            _ if !self.held => None,
+            _ if self.alone => Some(Why::Start),
+            _ => Some(Why::Output),
+        };
+        self.state.output_id = self.live.as_ref().map(|l| key(&l.output.id, self.set.mode)).unwrap_or_default();
     }
 
     fn close(&mut self) {
         self.live = None;
+        self.shared.rest();
         // What the meters last saw is over.
         self.shared.levels();
     }
@@ -238,7 +338,7 @@ impl<L: Layer> Engine<L> {
     fn fail(&mut self, error: String) {
         self.close();
         self.until = None;
-        self.state = State { error, ..State::default() };
+        self.state = State { error, ..self.off() };
     }
 
     fn pick(&self, side: Side) -> Result<Device, (Fault, String)> {
@@ -267,12 +367,13 @@ impl<L: Layer> Engine<L> {
         if loops(&input, &output) {
             return self.fail(format!("{} is what {} plays, not a microphone. Mixing it back in would go round and round and howl, so it was not started. Choose a microphone.", input.name, output.name));
         }
+        // The first level there is was made for headphones.
         if self.set.level_for.is_empty() {
             self.set.level_for = output.id.clone();
         }
         // Held where nobody has chosen how loud it is to be on this output.
-        self.held = self.set.monitor > LOW && (self.alone || self.set.level_for != output.id);
-        self.shared.set(self.set.values(self.held));
+        self.held = self.holds(Some(self.meant_for(&output)));
+        self.shared.set(self.set.values(self.level()));
         self.shared.wait.store(0, Relaxed);
         match self.layer.open(&input, &output, self.set.steady, self.shared.clone()) {
             Ok(session) => {
@@ -284,11 +385,11 @@ impl<L: Layer> Engine<L> {
                     output: output.name.clone(),
                     latency_ms: None,
                     windows_listens: self.layer.listens(&input),
-                    held_low: self.held.then_some(LOW),
-                    error: String::new(),
-                    output_id: output.id.clone(),
+                    suggested: output.looks,
+                    ..self.off()
                 };
                 self.live = Some(Live { session, input, output });
+                self.tell();
             }
             Err(fault) => {
                 let words = why(fault.clone());
@@ -301,7 +402,8 @@ impl<L: Layer> Engine<L> {
         match until {
             Some(t) if fault == Fault::Lost && now < t => {
                 self.until = until;
-                self.state = State { phase: Phase::Moving, held_low: self.held.then_some(LOW), ..State::default() };
+                self.state = State { phase: Phase::Moving, ..self.off() };
+                self.tell();
             }
             _ => self.fail(words),
         }
@@ -320,6 +422,7 @@ fn why(fault: Fault) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::LOW;
     use super::*;
     use std::sync::Mutex;
 
@@ -387,7 +490,7 @@ mod tests {
     }
 
     fn device(id: &str, adapter: &str) -> Device {
-        Device { id: id.into(), name: format!("The {id}"), adapter: adapter.into() }
+        Device { id: id.into(), name: format!("The {id}"), adapter: adapter.into(), looks: (id == "speakers").then_some(Mode::Speakers) }
     }
 
     fn engine(set: MicMix) -> (Engine<Fake>, Arc<Mutex<World>>) {
@@ -565,13 +668,13 @@ mod tests {
 
     #[test]
     fn an_input_that_is_the_output_is_refused() {
-        let mix = Device { id: "mix".into(), name: "Stereo Mix (Realtek Audio)".into(), adapter: "Realtek Audio".into() };
-        let on = |adapter: &str| Device { id: "o".into(), name: "Speakers".into(), adapter: adapter.into() };
+        let mix = Device { id: "mix".into(), name: "Stereo Mix (Realtek Audio)".into(), adapter: "Realtek Audio".into(), looks: None };
+        let on = |adapter: &str| Device { id: "o".into(), name: "Speakers".into(), adapter: adapter.into(), looks: None };
         assert!(loops(&mix, &on("Realtek Audio")));
         assert!(loops(&mix, &on("")), "not known, so not risked");
         assert!(!loops(&mix, &on("USB headset")), "another card's");
         assert!(!loops(&device("mic", "Realtek Audio"), &on("Realtek Audio")));
-        let cable = Device { id: "c".into(), name: "CABLE Output (VB-Audio Virtual Cable)".into(), adapter: "VB-Audio Virtual Cable".into() };
+        let cable = Device { id: "c".into(), name: "CABLE Output (VB-Audio Virtual Cable)".into(), adapter: "VB-Audio Virtual Cable".into(), looks: None };
         assert!(loops(&cable, &on("VB-Audio Virtual Cable")) && !loops(&cable, &on("Realtek Audio")));
 
         let (mut e, w) = engine(MicMix { input: "mix".into(), ..MicMix::default() });
@@ -610,6 +713,101 @@ mod tests {
         e.stop();
         e.start(10_000, false);
         assert_eq!((e.state().held_low, e.shared.values().monitor), (None, 0.8f32 * 0.8));
+    }
+
+    #[test]
+    fn speakers_start_low_and_never_get_the_level_of_the_headphones() {
+        let room = |set: MicMix| MicMix { mode: Mode::Speakers, ..set };
+        let low = Mode::Speakers.low();
+        assert!(low < LOW);
+        // Even the first time, and with the level it comes with.
+        let (mut e, w) = engine(room(MicMix::default()));
+        e.start(0, false);
+        assert_eq!((e.state().held_low, e.state().held_why, e.state().mode), (Some(low), Some(Why::Output), Mode::Speakers));
+        assert!(e.shared.values().speakers && e.state().suggested.is_none());
+        let seen = e.state().output_id.clone();
+        e.set(room(MicMix { monitor: 25, level_for: seen.clone(), ..loud() }), true, 100);
+        assert_eq!((e.state().held_low, e.state().held_why), (None, None));
+        // The same socket, but headphones now, and back.
+        e.set(MicMix { level_for: seen.clone(), ..loud() }, false, 200);
+        assert_eq!((e.state().held_low, e.state().mode), (Some(LOW), Mode::Headphones));
+        e.set(MicMix { level_for: "phones".into(), ..loud() }, true, 300);
+        assert_eq!(e.state().held_low, None);
+        e.set(room(MicMix { level_for: "phones".into(), ..loud() }), false, 400);
+        assert_eq!(e.state().held_low, Some(low));
+        // Suggested, never taken by itself.
+        w.lock().unwrap().usual_out = "speakers".into();
+        e.set(loud(), false, 500);
+        e.tick(2_000);
+        assert_eq!((e.state().suggested, e.state().mode), (Some(Mode::Speakers), Mode::Headphones));
+    }
+
+    #[test]
+    fn a_howl_is_told_and_the_third_stops_the_mix() {
+        let (mut e, _) = engine(loud());
+        e.start(0, false);
+        e.shared.howl();
+        e.tick(100);
+        assert_eq!((e.state().held_low, e.state().held_why, e.state().phase), (Some(57), Some(Why::Howl), Phase::On));
+        // Another setting does not bring it back. Moving the level does.
+        e.set(MicMix { gain: 3.0, ..loud() }, false, 150);
+        assert_eq!(e.state().held_low, Some(57));
+        e.set(MicMix { monitor: 50, level_for: "phones".into(), ..loud() }, true, 200);
+        assert_eq!((e.state().held_low, e.shared.howls()), (None, 0));
+        // A new opening of the device forgets nothing.
+        e.shared.howl();
+        e.set(MicMix { steady: true, ..loud() }, false, 250);
+        assert_eq!(e.state().held_why, Some(Why::Howl));
+        e.shared.howl();
+        e.shared.howl();
+        e.tick(300);
+        assert!(!e.busy() && e.state().error.contains("howling"));
+        // Started again as it is, it is quiet.
+        e.start(400, false);
+        assert_eq!((e.state().held_low, e.state().held_why), (Some(LOW), Some(Why::Howl)));
+        e.set(MicMix { level_for: "phones".into(), ..loud() }, true, 500);
+        assert_eq!(e.state().held_low, None);
+        // One that was stopped by hand has howled as well, and a low level goes lower.
+        e.set(MicMix { monitor: 10, level_for: "phones".into(), ..loud() }, true, 600);
+        e.shared.howl();
+        e.stop();
+        e.start(700, false);
+        assert_eq!((e.state().held_low, e.shared.values().monitor), (Some(5), 0.05f32.powi(2)));
+        // Nor does a level that was moved while nobody could hear it.
+        e.stop();
+        e.set(MicMix { monitor: 79, ..loud() }, true, 750);
+        e.start(800, false);
+        assert_eq!(e.state().held_low, Some(LOW));
+        e.set(MicMix { monitor: 10, level_for: "phones".into(), ..loud() }, true, 850);
+        e.shared.howl();
+        e.tick(900);
+        // Now and then in the course of an evening is no reason to stop.
+        for i in 1..=5 {
+            e.shared.howl();
+            e.tick(1_000 + i * 40_000);
+        }
+        assert!(e.busy() && e.state().held_low == Some(1), "{:?}", e.state());
+    }
+
+    #[test]
+    fn the_music_goes_down_only_where_the_mix_plays() {
+        let (mut e, w) = engine(MicMix { duck: 9.0, ..loud() });
+        assert!(e.ducks().is_none());
+        e.start(0, false);
+        assert_eq!(e.ducks().unwrap().0, "phones");
+        e.set(MicMix { duck: 9.0, output: "speakers".into(), mode: Mode::Speakers, ..loud() }, false, 100);
+        assert_eq!(e.ducks().unwrap().0, "speakers", "the device, not what the level is for");
+        w.lock().unwrap().ended = Some(Fault::Lost);
+        w.lock().unwrap().refuse = vec![Fault::Lost];
+        e.tick(200);
+        assert!(e.ducks().is_none() && e.busy() && e.shared.down() == 0.0);
+        e.tick(500);
+        assert!(e.ducks().is_some());
+        e.set(MicMix { output: "speakers".into(), ..loud() }, false, 600);
+        assert!(e.ducks().is_none());
+        e.set(MicMix { duck: 9.0, output: "speakers".into(), ..loud() }, false, 700);
+        e.stop();
+        assert!(e.ducks().is_none());
     }
 
     #[test]

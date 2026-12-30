@@ -4,6 +4,7 @@
 
 use super::dsp::Shared;
 use super::engine::{Device, Fault, Layer, Session, Side};
+use super::Mode;
 use super::stream::{run, Ends, Format, Pump, Wake, IDLE_MS};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -17,14 +18,16 @@ use windows_sys::Win32::System::Threading::{AvRevertMmThreadCharacteristics, AvS
 
 const NAME: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0), pid: 14 };
 const ADAPTER: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x026e516e_b814_414b_83cd_856d6fef4822), pid: 2 };
+/// Speakers, headphones, a headset and so on, as the driver says.
+const SHAPE: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x1da5d803_d492_4edd_8c23_e0c0ffee7f0e), pid: 0 };
 /// "Listen to this device" on a microphone's Listen page. Not in the headers; it is where that
 /// page keeps its tick box.
 const LISTENS: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x24dbb0fc_9311_4b3d_9cf0_18ff155639d4), pid: 1 };
 
-struct Com(bool);
+pub struct Com(bool);
 
 impl Com {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Com(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok())
     }
 }
@@ -58,7 +61,25 @@ fn describe(d: &IMMDevice) -> Win<Device> {
         CoTaskMemFree(Some(p.0 as _));
         s
     };
-    Ok(Device { id, name: text(d, &NAME), adapter: text(d, &ADAPTER) })
+    let (name, adapter) = (text(d, &NAME), text(d, &ADAPTER));
+    let shape = property(d, &SHAPE).ok().and_then(|v| u32::try_from(&v).ok());
+    Ok(Device { id, looks: looks(shape, &name), name, adapter })
+}
+
+/// What an output is, as far as can be told. Its name comes first: many a USB headset has a
+/// driver that says speakers.
+fn looks(shape: Option<u32>, name: &str) -> Option<Mode> {
+    let name = name.to_lowercase();
+    if ["headphone", "headset", "earphone", "earbud", "buds", "airpods", "hands-free"].iter().any(|w| name.contains(w)) {
+        return Some(Mode::Headphones);
+    }
+    let is = |all: &[EndpointFormFactor]| shape.is_some_and(|s| all.contains(&EndpointFormFactor(s as i32)));
+    if is(&[Headphones, Headset, Handset]) {
+        Some(Mode::Headphones)
+    } else {
+        // The last is a television or a screen.
+        is(&[Speakers, DigitalAudioDisplayDevice]).then_some(Mode::Speakers)
+    }
 }
 
 fn flow(side: Side) -> EDataFlow {
@@ -433,6 +454,15 @@ mod tests {
         assert_eq!(queue(480, 48_000, 1056, true), 960);
         assert_eq!(queue(441, 44_100, 500, true), 500, "never more than there is");
         assert_eq!((spare(0.01, false), spare(128.0 / 48_000.0, false)), (0.0025, 0.001));
+    }
+
+    #[test]
+    fn an_output_is_told_by_its_name_and_then_by_its_driver() {
+        assert_eq!(looks(Some(1), "Speakers (Realtek Audio)"), Some(Mode::Speakers));
+        assert_eq!(looks(Some(1), "Headset Earphone (USB)"), Some(Mode::Headphones));
+        assert_eq!(looks(Some(3), "Realtek HD Audio 2nd output"), Some(Mode::Headphones));
+        assert_eq!(looks(Some(9), "LG TV"), Some(Mode::Speakers));
+        assert_eq!((looks(Some(10), "Thing"), looks(None, "Thing")), (None, None));
     }
 
     #[test]

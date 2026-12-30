@@ -619,7 +619,7 @@ mod tests {
 
     fn values(monitor: f32) -> Arc<Shared> {
         let s = Arc::new(Shared::default());
-        s.set(Values { gain: 1.0, monitor, gate: 0.0, squeeze: 0.0, reverb: 0.0 });
+        s.set(Values { gain: 1.0, monitor, gate: 0.0, squeeze: 0.0, reverb: 0.0, speakers: false, duck: 0.0 });
         s
     }
 
@@ -642,6 +642,7 @@ mod tests {
         deaf: bool,
         /// The output takes nothing any more, while the microphone goes on.
         stuck: bool,
+        shared: Arc<Shared>,
         heard: Vec<u8>,
     }
 
@@ -649,6 +650,8 @@ mod tests {
         type Fault = &'static str;
         fn wait(&mut self) -> Wake {
             self.turn += 1;
+            // Its tone is just what a howl is.
+            self.shared.forget_howls();
             match self.turn {
                 t if t == self.stop_at => Wake::Stop,
                 _ if self.deaf => Wake::Idle,
@@ -688,8 +691,9 @@ mod tests {
     }
 
     fn go_with(from: Format, to: Format, stop_at: usize, lost_at: usize, deaf: bool, stuck: bool) -> (Option<&'static str>, Fake) {
-        let mut pump = Pump::new(from, to, 0.01, 0.0025, 480, 480, values(1.0));
-        let mut fake = Fake { from, to, turn: 0, stop_at, lost_at, deaf, stuck, heard: Vec::new() };
+        let shared = values(1.0);
+        let mut pump = Pump::new(from, to, 0.01, 0.0025, 480, 480, shared.clone());
+        let mut fake = Fake { from, to, turn: 0, stop_at, lost_at, deaf, stuck, shared, heard: Vec::new() };
         (run(&mut fake, &mut pump), fake)
     }
 
@@ -744,7 +748,7 @@ mod tests {
     fn a_howl_stays_under_the_ceiling() {
         // The headphones are heard by the microphone, louder each time round.
         let shared = values(1.0);
-        shared.set(Values { gain: 20.0, monitor: 1.0, gate: 0.0, squeeze: 1.0, reverb: 0.0 });
+        shared.set(Values { gain: 20.0, monitor: 1.0, gate: 0.0, squeeze: 1.0, reverb: 0.0, speakers: false, duck: 0.0 });
         let mut pump = Pump::new(F48, F48, 0.01, 0.0025, 480, 480, shared);
         let mut air = sung(F48, 0..480, 700.0);
         for tick in 0..500 {
@@ -754,10 +758,74 @@ mod tests {
         }
     }
 
+    /// Speakers and a microphone in one room: what is played comes back after `delay` blocks of
+    /// 10 ms, `gain` times as loud, and with `tone` most of it at one pitch, as rooms have it.
+    /// Returns how loud each block was played, and how many howls were turned down.
+    /// `music` plays along, as loud as that at the microphone.
+    fn in_a_room(gain: f32, tone: bool, squeeze: f32, music: f32, secs: usize) -> (Vec<f32>, u32) {
+        let shared = values(1.0);
+        shared.set(Values { gain: 1.0, monitor: 0.25, gate: 0.0, squeeze, reverb: 0.0, speakers: false, duck: 0.0 });
+        let one = Format { channels: 1, ..F48 };
+        let mut pump = Pump::new(one, one, 0.01, 0.0025, 480, 480, shared.clone());
+        let mut air = std::collections::VecDeque::from(vec![vec![0f32; 480]; 3]);
+        let (mut loud, mut seed, mut a, mut b) = (Vec::new(), 5u32, 0f32, 0f32);
+        // Rings at 900 Hz.
+        let (w, q) = (2.0 * std::f32::consts::PI * 900.0 / 48_000.0, 0.995f32);
+        for tick in 0..secs * 100 {
+            let mut heard = air.pop_front().unwrap();
+            for (i, v) in heard.iter_mut().enumerate() {
+                *v *= gain * 4.0;
+                let t = (tick * 480 + i) as f64 / 48_000.0;
+                let step = [1.0, 1.335, 1.122, 1.498][(t * 2.0) as usize % 4];
+                let song = [196.0, 294.0, 587.0].iter().map(|hz| (2.0 * PI * hz * step * t).sin()).sum::<f64>() / 3.0;
+                if tone {
+                    let y = *v * (1.0 - q) * 2.0 * w.sin() + 2.0 * q * w.cos() * a - q * q * b;
+                    (b, a) = (a, y);
+                    *v = y;
+                }
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                *v += (seed as f32 / u32::MAX as f32 - 0.5) * 0.002;
+                *v += music * song as f32;
+                // Louder than this no microphone hears.
+                *v = v.clamp(-1.0, 1.0);
+                // Somebody sings a moment, which is what sets it off.
+                if (150..180).contains(&tick) {
+                    *v += 0.05;
+                    *v += 0.1 * (tick as f32 * 480.0 * w).sin();
+                }
+            }
+            let bytes: Vec<u8> = heard.iter().flat_map(|v| v.to_le_bytes()).collect();
+            pump.captured(Some(&bytes), 480, tick as f64 * 0.01);
+            let mut out = vec![0; 1920];
+            pump.play(&mut out, tick as f64 * 0.01 + 0.002);
+            let out = channel(one, &out, 0);
+            loud.push(out.iter().fold(0f32, |m, v| m.max(v.abs())));
+            air.push_back(out);
+        }
+        (loud, shared.howls())
+    }
+
+    #[test]
+    fn a_howl_is_turned_down_until_it_stops() {
+        for tone in [true, false] {
+            for (squeeze, music) in [(0.0, 0.0), (0.3, 0.0), (0.3, 0.02)] {
+                // A little too much, much too much, and far too much.
+                for gain in [1.3, 3.0, 40.0] {
+                    let (loud, howls) = in_a_room(gain, tone, squeeze, music, 24);
+                    assert!(loud.iter().all(|v| *v <= CEILING));
+                    let end = loud[2_300..].iter().fold(0f32, |m, v| m.max(*v));
+                    assert!(end < 0.03 + 1.5 * music || howls >= 3, "gain {gain}, one tone {tone}, {squeeze}, {music}: ends at {end} after {howls}");
+                }
+                // Below one it dies away by itself, and nothing is touched.
+                assert_eq!(in_a_room(0.5, tone, squeeze, music, 6).1, 0, "one tone {tone}, {squeeze}, {music}");
+            }
+        }
+    }
+
     #[test]
     fn nothing_is_allocated_while_it_plays() {
         let shared = values(1.0);
-        shared.set(Values { gain: 2.0, monitor: 1.0, gate: 0.01, squeeze: 0.5, reverb: 0.3 });
+        shared.set(Values { gain: 2.0, monitor: 1.0, gate: 0.01, squeeze: 0.5, reverb: 0.3, speakers: true, duck: 12.0 });
         let from = Format { kind: Kind::I16, rate: 44_100, channels: 2 };
         let mut pump = Pump::new(from, F48, 0.01, 0.0025, 480, 480, shared.clone());
         let (voice, mut out) = (sung(from, 0..1323, 300.0), vec![0; 480 * F48.frame()]);
@@ -772,7 +840,7 @@ mod tests {
             }
             pump.play(&mut out, tick as f64 * 0.01 + 0.002);
             if tick == 200 {
-                shared.set(Values { gain: 1.0, monitor: 0.2, gate: 0.0, squeeze: 0.0, reverb: 0.0 });
+                shared.set(Values { gain: 1.0, monitor: 0.2, gate: 0.0, squeeze: 0.0, reverb: 0.0, speakers: false, duck: 0.0 });
             }
         }
         pump.end();

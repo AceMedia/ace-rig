@@ -2152,7 +2152,7 @@ pub fn run() {
             sound::sound_set,
             mic_mix::mic_mix_devices,
             mic_mix::mic_mix_settings,
-            mic_mix::mic_mix_set,
+            mic_mix::mic_mix_change,
             mic_mix::mic_mix_state,
             mic_mix::mic_mix_start,
             mic_mix::mic_mix_stop,
