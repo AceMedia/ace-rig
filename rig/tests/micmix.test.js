@@ -6,13 +6,13 @@ const path = require('node:path');
 const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '..', 'ui', 'micmix.js'), 'utf8');
 
-const SET = { input: '', output: '', monitor: 30, gain: 0, gate: true, gate_level: -50, compressor: 30, reverb: false, reverb_amount: 25, steady: false, with_rig: false };
-const OFF = { phase: 'off', input: '', output: '', latency_ms: null, windows_listens: false, held_low: null, error: '', output_id: '' };
+const SET = { input: '', output: '', monitor: 30, gain: 0, gate: true, gate_level: -50, compressor: 30, reverb: false, reverb_amount: 25, steady: false, mode: 'headphones', duck: 0, with_rig: false };
+const OFF = { phase: 'off', input: '', output: '', latency_ms: null, windows_listens: false, held_low: null, held_why: null, mode: 'headphones', suggested: null, duck_trouble: false, error: '', output_id: '' };
 const ON = { ...OFF, phase: 'on', input: 'Mic', output: 'Phones', latency_ms: 22.5, output_id: 'p1' };
-const DEVICES = { inputs: [{ id: 'm1', name: 'Mic' }], outputs: [{ id: 'p1', name: 'Phones' }] };
+const DEVICES = { inputs: [{ id: 'm1', name: 'Mic' }], outputs: [{ id: 'p1', name: 'Phones', usual: true, suggested: 'headphones' }, { id: 'sp', name: 'Speakers', usual: false, suggested: 'speakers' }] };
 
 async function card({ set = SET, state = OFF, start = ON, missing = false, slow = 0 } = {}) {
-  const calls = [], heard = {}, toasts = [];
+  const calls = [], heard = {}, toasts = []; set = { ...set };
   const el = (tag, attrs = {}, ...kids) => {
     const e = {
       tag, attrs: { ...attrs }, dataset: {}, style: {}, kids: [], parentNode: null, isConnected: true, hidden: !!attrs.hidden,
@@ -37,7 +37,7 @@ async function card({ set = SET, state = OFF, start = ON, missing = false, slow 
     invoke: async (name, args) => {
       calls.push([name, args && JSON.parse(JSON.stringify(args))]);
       if (missing) throw 'command mic_mix_settings not found';
-      if (name === 'mic_mix_set' && slow) await wait(slow);
+      if (name === 'mic_mix_change') { if (slow) await wait(slow); Object.assign(set, args.change); heard['mic-mix-settings']?.({ payload: { ...set } }); return { ...set }; }
       return { mic_mix_settings: { ...set }, mic_mix_state: state, mic_mix_devices: DEVICES, mic_mix_start: start, mic_mix_stop: OFF }[name];
     },
   };
@@ -55,7 +55,7 @@ test('opening the page starts nothing and changes nothing', async () => {
   const c = await card();
   assert.deepEqual(c.calls.map(([n]) => n).sort(), ['mic_mix_devices', 'mic_mix_settings', 'mic_mix_state']);
   assert.equal(c.button(), 'Start');
-  assert.match(c.says(), /Wear headphones/);
+  assert.match(c.says(), /Headphones sound best/);
 });
 
 test('Start and Stop, with the delay and what is in use', async () => {
@@ -80,7 +80,7 @@ test('says when Windows plays the microphone back too, and that it is held low',
   assert.doesNotMatch(c.says(), /makes an echo/);
   c.heard['mic-mix']({ payload: { ...ON, windows_listens: true, held_low: 20 } });
   assert.match(c.says(), /Windows is also playing this microphone back, which makes an echo/);
-  assert.match(c.says(), /Held at 20%/);
+  assert.match(c.says(), /Held at 20% for now, because that level was set for something else/);
   c.heard['mic-mix']({ payload: ON });
   assert.doesNotMatch(c.says(), /makes an echo|Held at/);
 });
@@ -89,11 +89,11 @@ test('a slider is heard while it moves and saved once, when it is let go', async
   const c = await card(), s = c.named('How loud you hear yourself');
   for (let v = 31; v <= 60; v++) { s.value = String(v); s.oninput(); await wait(8); }
   s.onchange(); await wait(150);
-  const sent = c.sent('mic_mix_set');
+  const sent = c.sent('mic_mix_change');
   assert.ok(sent.length >= 2 && sent.length < 8, `${sent.length} sent for 30 steps`);
-  assert.deepEqual(sent.filter((a) => a.keep).map((a) => a.set.monitor), [60]);
+  assert.deepEqual(sent.filter((a) => a.keep).map((a) => a.change.monitor), [60]);
   assert.equal(sent.at(-1).keep, true);
-  assert.deepEqual(sent.at(-1).set, { ...SET, monitor: 60, level_for: '' });
+  assert.deepEqual(sent.at(-1), { change: { monitor: 60 }, keep: true, heard: '' });
 });
 
 test('with a slow core the last change is still the last to arrive, and it is saved', async () => {
@@ -101,19 +101,20 @@ test('with a slow core the last change is still the last to arrive, and it is sa
   // As an arrow key held down does it.
   for (const v of [31, 32, 33, 34, 35]) { s.value = String(v); s.oninput(); s.onchange(); await wait(3); }
   await wait(80);
-  const sent = c.sent('mic_mix_set');
+  const sent = c.sent('mic_mix_change');
   assert.ok(sent.length <= 3, `${sent.length}`);
-  assert.deepEqual([sent.at(-1).set.monitor, sent.at(-1).keep, sent.at(-1).level], [35, true, true]);
+  assert.deepEqual([sent.at(-1).change.monitor, sent.at(-1).keep], [35, true]);
+  assert.equal(s.value, '35');
 });
 
 test('held low, the slider stands where it is heard, and the saved level is kept until it is moved', async () => {
   const c = await card({ set: { ...SET, monitor: 80 }, state: { ...ON, held_low: 20 } }), s = c.named('How loud you hear yourself');
   assert.equal(s.value, '20');
   const gate = c.named('Noise gate'); gate.checked = false; gate.onchange(); await wait(2);
-  assert.deepEqual([c.sent('mic_mix_set')[0].set.monitor, c.sent('mic_mix_set')[0].level], [80, false]);
+  assert.deepEqual(c.sent('mic_mix_change')[0], { change: { gate: false }, keep: true, heard: null });
+  assert.equal(s.value, '20');
   s.value = '21'; s.onchange(); await wait(2);
-  assert.equal(c.sent('mic_mix_set')[1].set.level_for, 'p1');
-  assert.deepEqual([c.sent('mic_mix_set')[1].set.monitor, c.sent('mic_mix_set')[1].level], [21, true]);
+  assert.deepEqual(c.sent('mic_mix_change')[1], { change: { monitor: 21 }, keep: true, heard: 'p1' });
   c.heard['mic-mix']({ payload: ON });
   assert.equal(s.value, '21');
 });
@@ -125,11 +126,11 @@ test('an output that changes under a finger does not get the level meant for the
   s.value = '78'; s.oninput();
   c.heard['mic-mix']({ payload: { ...ON, output: 'Speakers', output_id: 'sp', held_low: 20 } });
   s.value = '77'; s.oninput(); s.onchange(); await wait(150);
-  assert.ok(c.sent('mic_mix_set').every((a) => a.set.level_for === 'p1'));
+  assert.ok(c.sent('mic_mix_change').every((a) => !('monitor' in a.change) || a.heard === 'p1'));
   assert.equal(s.value, '20');
   s.matches = () => false;
   s.value = '22'; s.onchange(); await wait(2);
-  assert.deepEqual([c.sent('mic_mix_set').at(-1).set.monitor, c.sent('mic_mix_set').at(-1).set.level_for], [22, 'sp']);
+  assert.deepEqual(c.sent('mic_mix_change').at(-1), { change: { monitor: 22 }, keep: true, heard: 'sp' });
 });
 
 test('reverb is off, and its amount only shows once it is on', async () => {
@@ -138,7 +139,52 @@ test('reverb is off, and its amount only shows once it is on', async () => {
   assert.doesNotMatch(c.says(), /Amount of reverb/);
   s.checked = true; s.onchange();
   assert.match(c.says(), /Amount of reverb/);
-  assert.equal(c.sent('mic_mix_set')[0].set.reverb, true);
+  assert.deepEqual(c.sent('mic_mix_change')[0].change, { reverb: true });
+});
+
+test('ducking is off until its slider is moved', async () => {
+  const c = await card(), s = c.named('How far the music goes down while you sing');
+  assert.equal(String(s.value), '0');
+  s.value = '12'; s.onchange(); await wait(2);
+  assert.deepEqual(c.sent('mic_mix_change'), [{ change: { duck: 12 }, keep: true, heard: null }]);
+  assert.match(c.says(), /-12 dB/);
+  c.heard['mic-mix']({ payload: { ...ON, duck_trouble: true } });
+  assert.match(c.says(), /not turned down, because/);
+});
+
+test('speakers are suggested, never chosen by themselves, and it is honest about them', async () => {
+  const c = await card({ set: { ...SET, output: 'sp' } }), m = c.named('What you listen on');
+  assert.equal(m.value, 'headphones');
+  assert.match(c.says(), /looks like speakers/);
+  assert.doesNotMatch(c.says(), /always be some of the room/);
+  m.value = 'speakers'; m.onchange(); await wait(2);
+  assert.deepEqual(c.sent('mic_mix_change')[0].change, { mode: 'speakers' });
+  assert.match(c.says(), /always be some of the room/);
+  assert.doesNotMatch(c.says(), /looks like/);
+  c.heard['mic-mix']({ payload: { ...ON, suggested: 'headphones' } });
+  assert.match(c.says(), /looks like headphones/);
+});
+
+test('what the dashboard changes shows here, but not under a finger', async () => {
+  const c = await card({ state: ON }), duck = c.named('How far the music goes down while you sing'), voice = c.named('How loud you hear yourself');
+  const now = { ...SET, duck: 9, monitor: 44, reverb: true, mode: 'speakers' };
+  c.heard['mic-mix-settings']({ payload: now });
+  assert.deepEqual([duck.value, voice.value, c.named('Reverb').checked, c.named('What you listen on').value], ['9', '44', true, 'speakers']);
+  assert.match(c.says(), /Amount of reverb/);
+  assert.equal(c.sent('mic_mix_change').length, 0, 'and is not sent back');
+  duck.matches = () => true; duck.value = '10';
+  c.heard['mic-mix-settings']({ payload: { ...now, duck: 3 } });
+  assert.equal(duck.value, '10');
+});
+
+test('a howl under a finger is not undone by what is left of the press', async () => {
+  const c = await card({ set: { ...SET, monitor: 80 }, state: ON }), s = c.named('How loud you hear yourself');
+  s.matches = () => true;
+  c.heard['mic-mix']({ payload: { ...ON, held_low: 57, held_why: 'howl' } });
+  s.value = '81'; s.oninput(); s.onchange(); await wait(150);
+  assert.equal(c.sent('mic_mix_change').length, 0);
+  assert.equal(s.value, '57');
+  assert.match(c.says(), /because it was howling/);
 });
 
 test('a chosen device that is not there keeps its place in the list', async () => {
@@ -152,8 +198,8 @@ test('levels are asked for only while the mix runs and the page is looked at', a
   c.tick(); assert.equal(c.sent('mic_mix_watch').length, 0, 'off');
   c.heard['mic-mix']({ payload: ON });
   await wait(2); assert.equal(c.sent('mic_mix_watch').length, 1);
-  c.heard['mic-meter']({ payload: { in_peak: -1, in_rms: -30, out_peak: -90, reduction: 6 } });
-  assert.match(c.says(), /-1 dB.*6 dB.*silent/s);
+  c.heard['mic-meter']({ payload: { in_peak: -1, in_rms: -30, out_peak: -90, reduction: 6, duck: 11.6 } });
+  assert.match(c.says(), /-1 dB.*6 dB.*silent.*12 dB/s);
   c.tick(); await wait(2); assert.equal(c.sent('mic_mix_watch').length, 2);
   c.win.shown = false; c.tick(); await wait(2);
   assert.equal(c.sent('mic_mix_watch').length, 2, 'closed to the tray');

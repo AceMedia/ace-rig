@@ -61,7 +61,6 @@ pub struct Values {
 
 /// The controls on their way to the audio thread, and the levels on their way back. Each is a
 /// number by itself, so nobody waits for anybody.
-#[derive(Default)]
 pub struct Shared {
     gain: AtomicU32,
     monitor: AtomicU32,
@@ -72,6 +71,8 @@ pub struct Shared {
     duck: AtomicU32,
     /// How far the music is to be down now, in dB.
     down: AtomicU32,
+    /// How loud the others on this output play, from 0 to 1. Not a number where nobody knows.
+    others: AtomicU32,
     /// Goes up while the audio thread is at work.
     beat: AtomicU32,
     /// How often a howl was turned down, by half each time.
@@ -103,6 +104,13 @@ fn put(at: &AtomicU32, v: f32) {
 /// Bits of numbers from 0 up sort as the numbers do.
 fn raise(at: &AtomicU32, v: f32) {
     at.fetch_max(v.max(0.0).to_bits(), Relaxed);
+}
+
+impl Default for Shared {
+    fn default() -> Self {
+        let o = || AtomicU32::new(0);
+        Shared { gain: o(), monitor: o(), gate: o(), squeeze: o(), reverb: o(), speakers: o(), duck: o(), down: o(), others: AtomicU32::new(f32::NAN.to_bits()), beat: o(), howls: o(), in_peak: o(), in_rms: o(), reduction: o(), out_peak: o(), wait: o() }
+    }
 }
 
 impl Shared {
@@ -147,6 +155,11 @@ impl Shared {
     /// Whoever moved the level has heard the howl.
     pub fn forget_howls(&self) {
         self.howls.store(0, Relaxed);
+    }
+
+    /// How loud the others play.
+    pub fn hear(&self, others: Option<f32>) {
+        put(&self.others, others.unwrap_or(f32::NAN));
     }
 
     /// Nobody sings where nothing runs.
@@ -393,8 +406,8 @@ impl Limiter {
     }
 }
 
-/// So many howls in a row and nothing is played any more, until somebody moves the level.
-pub const ENOUGH: u32 = 3;
+/// However loud the room is, a voice this loud always gets through the gate.
+const LOUDEST: f32 = 0.08;
 /// Quieter than this is not singing, whatever the gate lets through.
 const FAINT: f32 = 0.0056;
 
@@ -448,8 +461,8 @@ impl Chain {
             self.room = Room::new(self.rate);
         }
         self.in_room = v.speakers;
-        let howls = shared.howls();
-        let monitor = if howls >= ENOUGH { 0.0 } else { v.monitor * 0.5f32.powi(howls as i32) };
+        let monitor = v.monitor * 0.5f32.powi(shared.howls().min(30) as i32);
+        let others = f32::from_bits(shared.others.load(Relaxed));
         let (mut down, mut howling) = (shared.down(), false);
         let (mut in_peak, mut out_peak, mut least) = (0f32, 0f32, 0f32);
         for ((x, l), r) in voice.iter().zip(left.iter_mut()).zip(right.iter_mut()) {
@@ -461,19 +474,21 @@ impl Chain {
             self.square = flush(self.square + (x * x - self.square) * self.square_step);
             let plain = self.high_pass.run(x);
             // On speakers there is always a gate, and it goes by what the room sounds like.
-            let opens = if v.speakers { v.gate.max(self.room.run(self.gate.level, down, self.gate.open)) } else { v.gate };
+            let room = if v.speakers { self.room.run(self.gate.level, others, down, self.gate.open) } else { 0.0 };
+            let opens = if room.is_finite() { v.gate.max(room.min(LOUDEST)) } else { room };
             let x = self.gate.run(plain, opens);
-            let sung = if opens.is_finite() { self.singing.run(x, FAINT.max(opens * if v.speakers { 1.4 } else { 2.0 })) } else { 0.0 };
+            // The music is not taken for a voice, even where it is loud enough for the gate.
+            let sung = self.singing.run(x, FAINT.max(v.gate * 2.0).max(room * 1.4));
             down = v.duck * sung;
             let x = self.compressor.run(x, &curve);
             let (a, b) = self.reverb.run(x, v.reverb);
             (*l, *r) = self.limiter.run(a * self.level, b * self.level);
             out_peak = out_peak.max(l.abs()).max(r.abs());
-            howling |= self.howl.run(raw, plain, l.abs().max(r.abs()), self.limiter.gain, v.speakers);
+            howling |= self.howl.run(raw, plain, l.abs().max(r.abs()), self.limiter.gain);
             let made_up = if self.gate.open { (curve.makeup - self.compressor.now).max(0.0) } else { 0.0 };
             least = least.max(made_up - to_db(self.limiter.gain));
         }
-        if howling && howls < ENOUGH {
+        if howling {
             shared.howl();
         }
         put(&shared.down, down);

@@ -107,13 +107,13 @@ impl MicMix {
         self
     }
 
-    fn values(&self, held_low: bool) -> Values {
+    /// `level` is how loud it is to be now, which may be less than it was set to.
+    fn values(&self, level: u8) -> Values {
         let share = |v: u8| v as f32 / 100.0;
-        let monitor = if held_low { self.monitor.min(self.mode.low()) } else { self.monitor };
         Values {
             gain: dsp::from_db(self.gain),
             // Even steps to the ear, up to the voice as it came.
-            monitor: share(monitor).powi(2),
+            monitor: share(level).powi(2),
             gate: if self.gate { dsp::from_db(self.gate_level) } else { 0.0 },
             squeeze: share(self.compressor),
             reverb: if self.reverb { share(self.reverb_amount) } else { 0.0 },
@@ -233,7 +233,7 @@ fn work<L: engine::Layer>(app: AppHandle, mut engine: Engine<L>, rx: mpsc::Recei
         engine.tick(ms());
         let ducks = engine.ducks();
         let on = ducks.as_ref().map(|(output, _)| output.clone());
-        if on != ducked && duck::want(ducks) {
+        if (on != ducked || on.is_some() && !duck::alive()) && duck::want(ducks) {
             ducked = on;
         }
         let mut state = engine.state().clone();
@@ -275,8 +275,6 @@ pub fn stop() {
     if tx.send(Ask::Quit(done)).is_ok() {
         let _ = wait.recv_timeout(Duration::from_secs(2));
     }
-    // In case it was just being started.
-    duck::stop();
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -472,16 +470,12 @@ mod tests {
     fn it_is_off_low_and_dry_until_told_otherwise() {
         let d = MicMix::default();
         assert!(!d.with_rig && !d.reverb && !d.steady && d.input.is_empty() && d.output.is_empty());
-        let v = d.values(false);
+        let v = d.values(d.monitor);
         assert_eq!((v.reverb, v.gain), (0.0, 1.0));
         assert!(v.duck == 0.0 && !v.speakers);
         assert!(v.monitor < 0.1, "{}", v.monitor);
         assert_eq!(State::default().phase, engine::Phase::Off);
-        // Held low, a loud choice is not heard and a quiet one stays as it is.
-        let loud = MicMix { monitor: 100, ..d.clone() };
-        assert_eq!(loud.values(false).monitor, 1.0);
-        assert!(loud.values(true).monitor < 0.05);
-        assert_eq!(MicMix { monitor: 5, ..d }.values(true).monitor, 0.05f32.powi(2));
+        assert_eq!((d.values(100).monitor, d.values(5).monitor), (1.0, 0.05f32.powi(2)));
     }
 
     #[test]

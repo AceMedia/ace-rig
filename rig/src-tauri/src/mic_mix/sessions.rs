@@ -2,9 +2,10 @@
 //! thread, the one of `duck`.
 
 use super::duck::{Found, Sessions};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 use windows::core::{Interface, HSTRING, PWSTR};
+use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL};
 
@@ -12,9 +13,11 @@ type Win<T> = windows::core::Result<T>;
 
 #[derive(Default)]
 pub struct Mixer {
-    output: Option<String>,
+    output: String,
     /// Kept while a stream is there, so that its volume can be put back without a search.
     volumes: HashMap<String, ISimpleAudioVolume>,
+    /// The others on the output that is meant, to hear how loud they are.
+    meters: HashMap<String, IAudioMeterInformation>,
     /// Whether a stream is Ace Rig's own, asked once for each.
     ours: HashMap<String, bool>,
 }
@@ -28,8 +31,8 @@ fn taken(p: Win<PWSTR>) -> Win<String> {
     }
 }
 
-/// Ace Rig itself, or something it started: its pages make their sounds in a process of their
-/// own.
+/// Ace Rig itself, or its pages, which make their sounds in processes of WebView2. Any other
+/// program that was started from the dock or the dashboard is not.
 fn is_ours(pid: u32) -> bool {
     let me = std::process::id();
     let mut at = pid;
@@ -43,7 +46,7 @@ fn is_ours(pid: u32) -> bool {
         }
         let p = Pid::from_u32(at);
         all.refresh_processes_specifics(ProcessesToUpdate::Some(&[p]), false, ProcessRefreshKind::nothing());
-        match all.process(p).and_then(|p| p.parent()) {
+        match all.process(p).filter(|p| p.name().eq_ignore_ascii_case("msedgewebview2.exe")).and_then(|p| p.parent()) {
             Some(up) => at = up.as_u32(),
             None => return false,
         }
@@ -64,14 +67,17 @@ impl Mixer {
                 }
                 // Windows' own sounds have no process of theirs.
                 let system = c.IsSystemSoundsSession().0 == 0;
-                if *self.ours.entry(key.clone()).or_insert_with(|| !system && c.GetProcessId().map_or(true, is_ours)) {
-                    continue;
-                }
+                let ours = *self.ours.entry(key.clone()).or_insert_with(|| !system && c.GetProcessId().map_or(true, is_ours));
                 if !self.volumes.contains_key(&key) {
                     let Ok(v) = c.cast::<ISimpleAudioVolume>() else { continue };
                     self.volumes.insert(key.clone(), v);
                 }
-                out.push(Found { key, id, sounding: state == AudioSessionStateActive });
+                if !ours && !self.meters.contains_key(&key) {
+                    if let Ok(m) = c.cast::<IAudioMeterInformation>() {
+                        self.meters.insert(key.clone(), m);
+                    }
+                }
+                out.push(Found { key, id, sounding: state == AudioSessionStateActive, ours });
             }
         }
         Ok(())
@@ -79,32 +85,34 @@ impl Mixer {
 }
 
 impl Sessions for Mixer {
-    fn aim(&mut self, output: Option<&str>) {
-        self.output = output.map(Into::into);
+    fn aim(&mut self, output: &str) {
+        self.output = output.into();
+        self.meters.clear();
     }
 
-    fn look(&mut self) -> Option<Vec<Found>> {
+    fn look(&mut self, everywhere: bool) -> Option<Vec<Found>> {
         let mut out = Vec::new();
         unsafe {
             let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
-            match self.output.clone() {
-                Some(id) => {
-                    let d = all.GetDevice(&HSTRING::from(id)).ok()?;
-                    self.on(&d, &mut out).ok()?;
-                }
-                None => {
-                    let every = all.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE).ok()?;
-                    for i in 0..every.GetCount().ok()? {
-                        if let Ok(d) = every.Item(i) {
-                            // One that will not answer does not hide the others.
-                            let _ = self.on(&d, &mut out);
-                        }
+            if everywhere {
+                let every = all.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE).ok()?;
+                let heard: HashSet<String> = self.meters.keys().cloned().collect();
+                for i in 0..every.GetCount().ok()? {
+                    if let Ok(d) = every.Item(i) {
+                        // One that will not answer does not hide the others.
+                        let _ = self.on(&d, &mut out);
                     }
                 }
+                self.meters.retain(|k, _| heard.contains(k));
+                return Some(out);
             }
+            let d = all.GetDevice(&HSTRING::from(&self.output)).ok()?;
+            self.on(&d, &mut out).ok()?;
         }
-        self.volumes.retain(|k, _| out.iter().any(|f| f.key == *k));
-        self.ours.retain(|k, ours| *ours || out.iter().any(|f| f.key == *k));
+        let there: HashSet<&String> = out.iter().map(|f| &f.key).collect();
+        self.volumes.retain(|k, _| there.contains(k));
+        self.meters.retain(|k, _| there.contains(k));
+        self.ours.retain(|k, _| there.contains(k));
         Some(out)
     }
 
@@ -114,5 +122,11 @@ impl Sessions for Mixer {
 
     fn set(&self, key: &str, to: f32) -> bool {
         self.volumes.get(key).is_some_and(|v| unsafe { v.SetMasterVolume(to, std::ptr::null()) }.is_ok())
+    }
+
+    fn peak(&self) -> Option<f32> {
+        let all: Vec<f32> = self.meters.values().filter_map(|m| unsafe { m.GetPeakValue() }.ok()).collect();
+        // Nobody there is silence. Nobody who answers is not.
+        (self.meters.is_empty() || !all.is_empty()).then(|| all.into_iter().fold(0.0, f32::max))
     }
 }
