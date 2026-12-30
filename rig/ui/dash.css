@@ -479,4 +479,23 @@ body.dash[data-look="dither"][data-flat~="bars"] .dash-tile .bar { background: v
 .kind-media .media-list:has(> .media-card:only-child) { align-content: stretch; overflow: hidden; }
 @container (max-height: 190px) { .kind-media .media-bar { margin-bottom: 2px; } .kind-media .media-bar span { display: none; } .media-card { padding-block: 6px; } }
 @container (max-height: 150px) { .dash-tile.kind-media > .label, .kind-media .media-app { display: none; } }
-@container (max-height: 96px) { .kind-media .media-list { overflow: hidden; } .kind-media .media-card ~ .media-card, .kind-media .media-bar, .kind-media .media-by { display: none; } .kind-media .media-card { border: 0; padding: 0; } body.dash .kind-media .media-card .ace-cassette > .cassette-aperture > .btn { --key: 52px; } }
+@container (max-height: 96px) { .kind-media .media-list { overflow: hidden; } .kind-media .media-card ~ .media-card, .kind-media .media-bar, .kind-media .media-by { display: none; } .kind-media .media-card { border: 0; padding: 0; } body.dash .kind-media .media-card .ace-cassette > .cassette-aperture > .btn { --key: 52px; } }/* ---------- OBS ----------
+   The tile says what OBS is doing in lines, the first of them the largest; a lower tile keeps
+   the first lines and lets the rest go. A key that waits for its second press says so. */
+.dash-tile > .obs-body { flex: 1 1 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; justify-content: center; gap: clamp(2px, 2cqh, 8px); }
+.obs-body > p { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: clamp(13px, 8cqh, 17px); color: var(--muted); flex: none; }
+.obs-body > .why { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+.obs-body > .obs-live { font-size: clamp(16px, min(17cqh, 10cqw), 34px); font-weight: 700; color: var(--fg, inherit); font-variant-numeric: tabular-nums; }
+.obs-body > .obs-live.on { color: #ff5a4f; }
+.obs-body > .obs-live.on::before { content: ""; display: inline-block; width: .5em; height: .5em; margin-right: .35em; background: currentColor; vertical-align: .08em; }
+.obs-body > .obs-scene { color: var(--dash-data, var(--accent)); }
+.obs-body > :is(.obs-rate, .obs-drop, .obs-rec) { font-variant-numeric: tabular-nums; }
+body.dash .obs-body .ace-cassette > .cassette-aperture > .btn { --key: 52px; }
+@container (max-height: 190px) { .obs-body > .obs-drop { display: none; } }
+@container (max-height: 150px) { .dash-tile.kind-obs > .label, .obs-body > .obs-rate { display: none; } }
+@container (max-height: 96px) { .obs-body > :is(.obs-scene, .obs-rec), .obs-body > .why { display: none; } .obs-body { flex-direction: row; align-items: center; } }
+.kind-key .btn.armed .key-face { width: 100%; }
+.kind-key .btn.armed .key-name { -webkit-line-clamp: 3; }
+.kind-key .btn.armed .key-left { flex: none; width: 76%; height: 4px; background: currentColor; transform-origin: left; animation: key-armed var(--left, 4000ms) linear forwards; }
+@keyframes key-armed { to { transform: scaleX(0); } }
+@media (prefers-reduced-motion: reduce) { .kind-key .btn.armed .key-left { animation: none; } }

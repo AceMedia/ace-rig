@@ -70,7 +70,7 @@ test('the words on a key of its own colour can be read, and every sign and colou
   assert.deepStrictEqual([d.dashKeyInk('#000000'), d.dashKeyInk('#ffffff'), d.dashKeyInk('#c9a227'), d.dashKeyInk('#2f6fb5')], ['#ffffff', '#16171a', '#16171a', '#ffffff']);
   assert.ok(d.DASH_KEY_COLOURS.every((c) => /^#[0-9a-f]{6}$/.test(c)));
   assert.ok(Object.entries(d.DASH_KEY_ICONS).every(([n, sign]) => /^[a-z]+$/.test(n) && [...sign].length === 1));
-  assert.deepStrictEqual(plain(d.DASH_KEY_DOES.map(([v]) => v)), ['open', 'link', 'keys', 'rig']);
+  assert.deepStrictEqual(plain(d.DASH_KEY_DOES.map(([v]) => v)), ['open', 'link', 'keys', 'rig', 'obs']);
 });
 
 test('the page only ever says which key was pressed, and only the set-up menu writes one', () => {
