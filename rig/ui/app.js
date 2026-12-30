@@ -577,6 +577,7 @@ const pages = {
       el('div', { class: 'card' },
         sw('close_to_tray', 'Close button keeps Ace Rig in the tray', 'Off: the close button quits Ace Rig.'),
         sw('click_sounds', 'Click sounds', 'A soft click when you press a key, a switch or a choice in any Ace Rig window. Only your own presses make it.'),
+        sel('click_volume', 'Click volume', 'How loud the click is.', [['50', 'Quiet'], ['100', 'Normal'], ['200', 'Loud'], ['400', 'Loudest']], true),
         sw('hover_open', 'Open the tray menu on hover', 'Resting the pointer on a tray icon opens the menu. Off: it opens on a click only.'),
         sw('match_taskbar', 'Tray menu matches the taskbar', 'The tray menu takes the taskbar\'s colour, transparency, corners and outline. Off: it uses the Ace Rig theme.'),
         sw('debug_link', 'Debug link', 'Lets a coding tool on this PC, such as Claude Code, look into Ace Rig while it runs: its state, its log, its settings and pictures of its own windows. It can show and hide Ace Rig\'s windows and change nothing else. Only programs running as you can reach it. Leave it off unless you are debugging.')),

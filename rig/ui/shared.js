@@ -290,3 +290,45 @@ function redrawKeeping(root, draw) {
   window.AceControls?.app?.scan(root);
   if (k) $(`[data-k="${CSS.escape(k)}"]`, root)?.focus({ preventScroll: true });
 }
+
+// The rim of a cassette lights where a key in it is down, and faintly under the pointer: under
+// the key, over it, and at the side when it is an end key. The kit does this itself, but only
+// for cassettes that are on the page with their keys when its script runs, and every cassette
+// here is made later. So the same is done here for each one as it reaches the page. A block of
+// several rows lights only the edges its keys lie against.
+function rimLight(box) {
+  box.classList.add('local-cassette');
+  const draw = () => {
+    const n = box.getBoundingClientRect();
+    if (!n.width || !n.height) return;
+    // The rim is drawn on a layer that starts a little below the top of the box.
+    const shell = parseFloat(getComputedStyle(box).getPropertyValue('--cassette-shell-top')) || 0;
+    const lit = [], keys = [...box.querySelectorAll('.cassette-aperture > .btn')], rects = keys.map((k) => k.getBoundingClientRect());
+    // The edges the keys lie against are those of the block they make together.
+    const edge = { left: Math.min(...rects.map((r) => r.left)), right: Math.max(...rects.map((r) => r.right)), top: Math.min(...rects.map((r) => r.top)), bottom: Math.max(...rects.map((r) => r.bottom)) };
+    for (const [i, k] of keys.entries()) {
+      const down = k.matches(':active, .arc-key-down');
+      if (!down && !k.matches(':hover')) continue;
+      const s = rects[i], near = s.height / 4;
+      const left = s.left - edge.left < near, right = edge.right - s.right < near, top = s.top - edge.top < near, bottom = edge.bottom - s.bottom < near;
+      const from = left ? 0 : 100 * (s.left - n.left) / n.width, to = right ? 100 : 100 * (s.right - n.left) / n.width, soft = Math.min((to - from) / 6, 3);
+      const colour = down ? 'var(--rim-bottom)' : 'color-mix(in srgb,var(--ink) 26%,transparent)';
+      const band = (c) => `linear-gradient(to right,transparent ${from}%,${c} ${left ? from : from + soft}% ${right ? to : to - soft}%,transparent ${to}%)`;
+      if (bottom) lit.push(band(colour) + ' bottom / 100% var(--cassette-rim) no-repeat');
+      if (down && top) lit.push(band('var(--rim-top)') + ' top / 100% var(--cassette-rim) no-repeat');
+      if (down && (left || right)) lit.push(`linear-gradient(var(--rim-side),var(--rim-side)) ${left ? '0' : '100%'} ${s.top - n.top - shell}px / 12px ${s.height}px no-repeat`);
+    }
+    box.style.setProperty('--local-rim', lit.join(',') || 'linear-gradient(transparent,transparent)');
+  };
+  const soon = () => requestAnimationFrame(draw);
+  new MutationObserver(soon).observe(box, { attributes: true, attributeFilter: ['class'], subtree: true, childList: true });
+  for (const n of ['pointerover', 'pointerout', 'pointerdown', 'pointerup', 'pointercancel', 'keydown', 'keyup', 'focusout']) box.addEventListener(n, soon);
+  new ResizeObserver(draw).observe(box);
+  draw();
+}
+if (typeof document !== 'undefined' && typeof MutationObserver !== 'undefined') {
+  let asked = false;
+  const look = () => { asked = false; document.querySelectorAll('.ace-cassette:not(.local-cassette)').forEach((c) => { if (c.querySelector('.cassette-aperture > .btn')) rimLight(c); }); };
+  const start = () => { new MutationObserver(() => { if (!asked) { asked = true; requestAnimationFrame(look); } }).observe(document.body, { childList: true, subtree: true }); look(); };
+  if (document.body) start(); else document.addEventListener('DOMContentLoaded', start, { once: true });
+}

@@ -177,3 +177,24 @@ test('each window with controls loads it before the kit, and the wallpaper has n
 test('nothing else in the app makes sound', () => {
   for (const f of fs.readdirSync(ui).filter((n) => n.endsWith('.js') && n !== 'sound.js')) assert.ok(!/AudioContext|new Audio\b/.test(read(f)), f);
 });
+
+test('the click volume sets how loud the kit\'s click goes out, and follows the setting', async () => {
+  const gains = [], on = {}; let told;
+  class AudioContext {
+    constructor() { this.state = 'running'; this.destination = { is: 'out' }; }
+    resume() { return Promise.resolve(); }
+    suspend() { return Promise.resolve(); }
+    createGain() { const g = { gain: { value: 1 }, to: null, connect(d) { this.to = d; } }; gains.push(g); return g; }
+    createBufferSource() { return { to: null, connect(d) { this.to = d; }, start() {} }; }
+  }
+  const window = { AudioContext, __TAURI__: { event: { listen: (n, f) => { told = f; } }, core: { invoke: async () => ({ click_sounds: true, click_volume: 200 }) } } };
+  vm.runInNewContext(read('sound.js'), { window, Element: class {}, performance: { now: () => 0 }, addEventListener: (n, f) => (on[n] ||= []).push(f), Promise, Set, console, setTimeout });
+  await new Promise((r) => setTimeout(r, 0));
+  const c = new window.AudioContext(), source = c.createBufferSource();
+  source.connect(c.destination);
+  assert.equal(gains.length, 1); assert.equal(source.to, gains[0]); assert.equal(gains[0].to, c.destination); assert.equal(gains[0].gain.value, 2);
+  told({ payload: { click_sounds: true, click_volume: 50 } }); assert.equal(gains[0].gain.value, .5);
+  told({ payload: { click_sounds: true, click_volume: 9000 } }); assert.equal(gains[0].gain.value, 4);
+  told({ payload: { click_sounds: true } }); assert.equal(gains[0].gain.value, 1);
+  const other = { is: 'elsewhere' }, second = c.createBufferSource(); second.connect(other); assert.equal(second.to, other);
+});

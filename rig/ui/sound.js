@@ -12,7 +12,14 @@ window.AceSound = (() => {
   // The kit plays the way up when the key has risen, up to 2.1 s after it was let go.
   const AFTER = 2400;
   const CONTROL = '.btn, button, a, input, select, label, [role="switch"]';
-  let on = false, left = 0, at = -Infinity, held = false;
+  let on = false, left = 0, at = -Infinity, held = false, loud = 1;
+  // Each context's volume: every click, the kit's and the ones from here, goes out through it.
+  const gains = new WeakMap();
+  function out(c) {
+    let g = gains.get(c);
+    if (!g && c.createGain) { g = c.createGain(); g.gain.value = loud; g.connect(c.destination); gains.set(c, g); }
+    return g || c.destination;
+  }
   const context = new Set();
   const control = (e) => e.target instanceof Element && !!e.target.closest(CONTROL);
   const now = () => performance.now();
@@ -51,7 +58,7 @@ window.AceSound = (() => {
       if (!on || own.state !== 'running' || now() - asked > 250) return;
       if (!buffer) { const wave = click(own.sampleRate); buffer = own.createBuffer(1, wave.length, own.sampleRate); buffer.getChannelData(0).set(wave); }
       const source = own.createBufferSource();
-      source.buffer = buffer; source.connect(own.destination); source.start();
+      source.buffer = buffer; source.connect(out(own)); source.start();
     } catch { /* no sound here */ }
   }
 
@@ -100,8 +107,11 @@ window.AceSound = (() => {
   }, true);
   for (const end of ['pointercancel', 'blur', 'pagehide']) addEventListener(end, (e) => { if (end !== 'blur' || e.target === window) { owed = false; key = null; } }, true);
 
-  function set(value) {
+  /** Whether the controls click, and how loud: 100 is the kit's own level. */
+  function set(value, percent) {
     on = value === true;
+    loud = Math.min(4, Math.max(.25, (Number(percent) || 100) / 100));
+    for (const c of context) { const g = gains.get(c); if (g) g.gain.value = loud; }
     if (!on) { left = 0; for (const c of context) c.suspend?.()?.catch?.(() => {}); }
   }
   if (Real) {
@@ -109,7 +119,8 @@ window.AceSound = (() => {
       constructor(...a) { super(...a); context.add(this); }
       resume() { return may() ? super.resume() : Promise.resolve(); }
       createBufferSource() {
-        const source = super.createBufferSource(), start = source.start.bind(source);
+        const source = super.createBufferSource(), start = source.start.bind(source), connect = source.connect.bind(source);
+        source.connect = (to, ...a) => connect(to === this.destination ? out(this) : to, ...a);
         source.start = (...a) => { if (!may()) return; left -= 1; start(...a); };
         return source;
       }
@@ -118,7 +129,7 @@ window.AceSound = (() => {
     if (window.webkitAudioContext) window.webkitAudioContext = Gated;
   }
   const T = window.__TAURI__;
-  T?.event.listen('settings', (e) => set(e.payload?.click_sounds));
-  T?.core.invoke('get_settings').then((s) => set(s?.click_sounds)).catch(() => {});
+  T?.event.listen('settings', (e) => set(e.payload?.click_sounds, e.payload?.click_volume));
+  T?.core.invoke('get_settings').then((s) => set(s?.click_sounds, s?.click_volume)).catch(() => {});
   return { set, click };
 })();

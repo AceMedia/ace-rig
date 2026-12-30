@@ -332,13 +332,13 @@ body.popup ::-webkit-scrollbar-track { background: var(--below); }
   --lo: color-mix(in srgb, var(--accent) calc(var(--key-mix, 46%) * .74), var(--bg));
   color: var(--ink);
 }
-:is(.pop-limits, .chooser) .ace-cassette > .cassette-aperture > .btn:is(.arc-key-down, :active) > .btn-text { clip-path: none; }
+.ace-cassette > .cassette-aperture > .btn:is(.arc-key-down, :active) > .btn-text { clip-path: none; }
 /* The kit trims the first and last key's lower lip at the cassette floor but not the middle
    keys', so only middle keys showed the dithered lip. Here every key shows it. */
-:root body :is(.pop-limits, .chooser) .ace-cassette > .cassette-aperture > .btn.btn.btn.btn:is(:first-child, :last-child):has(> .arc-recess-socket)::after { --cassette-layer-floor: 100%; }
+:root body .ace-cassette > .cassette-aperture > .btn.btn.btn.btn:is(:first-child, :last-child):has(> .arc-recess-socket)::after { --cassette-layer-floor: 100%; }
 /* Same trim on the held-down key's face: without this a pressed first or last key shows only
    a sliver of face with its label hanging below. */
-:root body :is(.pop-limits, .chooser) .ace-cassette > .cassette-aperture > .btn.btn.btn.btn:is(:first-child, :last-child):is(.arc-key-down, :active)::before { --cassette-layer-floor: 100%; }
+:root body .ace-cassette > .cassette-aperture > .btn.btn.btn.btn:is(:first-child, :last-child):is(.arc-key-down, :active)::before { --cassette-layer-floor: 100%; }
 
 /* The kit shapes the first and the last key of a group and has no shape for a key that is both:
    a lone key got the last key's, with a square left side. Here it has all four corners cut. */
