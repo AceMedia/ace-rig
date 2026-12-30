@@ -9,7 +9,7 @@ const vm = require('node:vm');
 const ui = (name) => fs.readFileSync(path.join(__dirname, '..', 'ui', name), 'utf8');
 const box = {};
 vm.createContext(box);
-vm.runInContext(ui('dashkinds.js') + ';this.d = { DASH_KINDS, DASH_ADDS, DASH_KEY_ICONS, DASH_KEY_COLOURS, DASH_KEY_DOES, dashRigChoices, dashKeyLit, dashKeyName, dashKeyArgs, dashKeyInk, dashNewTile };', box);
+vm.runInContext(ui('dashkinds.js') + ';this.d = { DASH_KINDS, DASH_ADDS, DASH_KEY_ICONS, DASH_KEY_COLOURS, DASH_KEY_DOES, dashRigChoices, dashKeyLit, dashKeyName, dashKeyArgs, dashKeyInk, dashNewTile, DASH_GLASS, DASH_VEIL, dashTileGlass, dashTileThin };', box);
 const d = box.d;
 const plain = (v) => JSON.parse(JSON.stringify(v));
 const quick = { muted: false, power: { mode: 'balanced', mode_off: null, plans: [{ guid: 'a-1', name: 'Balanced', active: true }, { guid: 'b-2', name: 'Ultimate', active: false }] }, modes: { active: 'quiet', modes: [{ id: 'game', name: 'Gaming' }, { id: 'quiet', name: 'Quiet' }] } };
@@ -88,4 +88,29 @@ test('the page only ever says which key was pressed, and only the set-up menu wr
   assert.ok(from > 0 && to > from && chat.includes('function chatSay(') && chat.includes('function chatDraw('));
   assert.ok(!/deck_|keyWrite|keyPress/.test(chat));
   for (const file of ['chat.js', 'assist.js', 'term.js'].filter((f) => fs.existsSync(path.join(__dirname, '..', 'ui', f)))) assert.ok(!/deck_(write|set|press)/.test(ui(file)), file);
+});
+test('a tile is as see-through as the look says, unless it has an amount of its own', () => {
+  const look = { back: 'clear', glass: 40 };
+  assert.strictEqual(d.dashTileGlass({ options: {} }, look), 40);
+  assert.strictEqual(d.dashTileGlass({ options: { glass: '' } }, look), 40);
+  assert.strictEqual(d.dashTileGlass({ options: { glass: '0' } }, look), 0, 'a solid tile among see-through ones');
+  assert.strictEqual(d.dashTileGlass({ options: { glass: '100' } }, look), 100);
+  assert.deepStrictEqual([d.dashTileGlass({ options: { glass: '900' } }, look), d.dashTileGlass({ options: { glass: '-4' } }, look), d.dashTileGlass({ options: { glass: 'lots' } }, look)], [100, 0, 40]);
+  assert.strictEqual(d.dashTileGlass({}, undefined), 0);
+  // Its words get an edge to be read by only where much shows through and there is something to show.
+  assert.deepStrictEqual([d.dashTileThin({ options: {} }, { back: 'clear', glass: 75 }), d.dashTileThin({ options: {} }, look), d.dashTileThin({ options: { glass: '100' } }, look), d.dashTileThin({ options: { glass: '100' } }, { back: '', glass: 0 })], [true, false, true, false]);
+  assert.deepStrictEqual(plain(d.DASH_GLASS.map(([v]) => v)), [0, 25, 50, 75, 100]);
+  assert.ok(d.DASH_VEIL.every(([v]) => v >= 0 && v <= 90));
+});
+
+test('a see-through dashboard paints nothing behind its tiles, and the choice is on the dashboard itself', () => {
+  const css = ui('dash.css'), dash = ui('dash.js');
+  assert.match(css, /html:has\(> body\.dash\[data-back="clear"\]\), body\.dash\[data-back="clear"\] \{ background: transparent !important; \}/);
+  assert.ok(dash.includes("['clear', 'See-through']"));
+  // The scene is not drawn a second time for it: only "wallpaper" asks for the scene.
+  assert.ok(!/look\.back === 'clear'[^\n]*wallpaper_get/.test(dash));
+  assert.ok(dash.includes("menuRow('Tiles', DASH_GLASS") && dash.includes("menuRow('Shade', DASH_VEIL") && dash.includes("menuRow('See-through'"));
+  // The kinds the app knows of and the page offers are the same.
+  const rust = fs.readFileSync(path.join(__dirname, '..', 'src-tauri', 'src', 'dash.rs'), 'utf8');
+  assert.match(rust, /pub const BACKS: \[&str; 4\] = \["", "picture", "wallpaper", "clear"\];/);
 });
