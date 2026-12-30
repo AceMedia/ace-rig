@@ -185,17 +185,20 @@ const Backdrop = (() => {
     const frame = (now) => {
       if (stopped) return;
       raf = requestAnimationFrame(frame);
-      // Held still, a scene keeps the frame it has. One that has none yet draws its first, so a
-      // scene picked while the wallpaper is held is not a blank screen until it is let go.
-      if ((held && drawn) || document.hidden || !canvas.isConnected && canvas.dataset.live) return;
-      if (now - last < 33) return;
+      if (document.hidden || !canvas.isConnected && canvas.dataset.live) return;
+      const w = canvas.clientWidth, h = canvas.clientHeight;
+      if (!w || !h) return;
+      // Held still, a scene keeps the frame it has. One that has none yet draws its first, and
+      // so does one whose screen has changed size: a wallpaper that starts or is given a new
+      // scene while it is held is not a blank screen until it is let go.
+      const fits = size === w + 'x' + h;
+      if (held && drawn && fits) return;
+      if (now - last < 33 && fits) return;
       const k = look(opts?.());
       // The scene's own clock, so a change of speed carries on from where it was.
       clock += Math.min(0.25, last ? (now - last) / 1000 : 0) * k.speed;
       last = now;
-      const w = canvas.clientWidth, h = canvas.clientHeight;
-      if (!w || !h) return;
-      if (size !== w + 'x' + h) { size = w + 'x' + h; canvas.width = w; canvas.height = h; state = {}; scene.init?.(state, w, h); }
+      if (!fits) { size = w + 'x' + h; canvas.width = w; canvas.height = h; state = {}; scene.init?.(state, w, h); }
       c.clearRect(0, 0, w, h);
       scene.draw(c, state, w, h, still.matches ? 3 : clock, k);
       drawn = true;

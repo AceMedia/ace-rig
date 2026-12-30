@@ -28,9 +28,10 @@ function stage(w = 2560, h = 1440, before = '', more = {}) {
     document: { documentElement: {}, hidden: false, body: { classList: { toggle() {} } }, getElementById: () => canvas, createElement: () => canvas },
     requestAnimationFrame: (f) => { next = f; return 1; }, cancelAnimationFrame() {}, setInterval: () => 0, clearInterval() {}, ...more,
   };
-  const Backdrop = vm.runInNewContext(before + source + '\nBackdrop', world);
+  const context = vm.createContext(world);
+  const Backdrop = vm.runInContext(before + source + '\nBackdrop', context);
   const frame = () => { drawn.length = 0; now += 40; next(now); return [...drawn]; };
-  return { Backdrop, canvas, frame };
+  return { Backdrop, canvas, frame, context, document: world.document };
 }
 
 test('settings that are missing or odd are the scene\'s own', () => {
@@ -142,4 +143,53 @@ test('a scene picked while the wallpaper is held still draws once, then keeps th
     Backdrop.hold(false);
     assert.ok(frame().length > 0, `${name} moves again when let go`);
   }
+});
+
+test('a held scene draws again when its screen changes size', () => {
+  const { Backdrop, canvas, frame } = stage(1920, 1080);
+  Backdrop.hold(true);
+  Backdrop.set('grid');
+  assert.ok(frame().length > 0);
+  assert.strictEqual(frame().length, 0);
+  canvas.clientWidth = 2560; canvas.clientHeight = 1440;
+  assert.ok(frame().length > 0, 'drawn for the new size');
+  assert.strictEqual(canvas.width, 2560);
+  assert.strictEqual(frame().length, 0);
+});
+
+// The wallpaper window's own page, with Ace Rig answering as it would for a screen that is
+// held still from the moment the window opens, as the touchscreen under the dashboard is.
+test('a wallpaper window that opens held, in the room, shows every scene it is given', async () => {
+  const dir = path.join(__dirname, '..', 'ui');
+  const page = fs.readFileSync(path.join(dir, 'space.js'), 'utf8') + '\n';
+  const heard = {};
+  const placed = { eye: [0, 0, 600], screen: { x: 7.9, y: -261.2, z: 51.1, yaw: 0, pitch: 27.5, roll: 0, width: 337.7, height: 126.7 } };
+  const answers = { colour_app: '#ff4fd8', wallpaper_paused: true, wallpaper_panel: placed, wallpaper_get: { kind: 'scene', scene: 'rain', tune: { rain: { size: 2.2 } } } };
+  const video = { hidden: true, dataset: {}, pause() {}, load() {}, removeAttribute() {}, play: () => Promise.resolve() };
+  const s = stage(1920, 720, page, {
+    window: { __TAURI__: { core: { invoke: (name) => Promise.resolve(answers[name]), convertFileSrc: (f) => f }, event: { listen: (name, f) => { (heard[name] ||= []).push(f); } } } },
+  });
+  // The page's script runs in the same world as the scenes.
+  const run = (code) => vm.runInContext(code, s.context);
+  s.document.getElementById = (id) => (id === 'video' ? video : s.canvas);
+  s.document.documentElement.style = { setProperty() {} };
+  run(fs.readFileSync(path.join(dir, 'wallpaper.js'), 'utf8'));
+  const settle = () => new Promise((r) => setImmediate(r));
+  await settle();
+  const marks = (list) => list.length;
+  assert.ok(marks(s.frame()) > 0, 'the scene it opened with is on the screen');
+  assert.strictEqual(s.frame().length, 0, 'and is then held');
+  for (const [name] of s.Backdrop.names()) {
+    for (const f of heard.wallpaper) f({ payload: { kind: 'scene', scene: name, tune: {} } });
+    await settle();
+    assert.ok(marks(s.frame()) > 0, `${name} shows when picked while held`);
+  }
+  // Let go, it moves; a new place in the room does not stop it.
+  answers.wallpaper_paused = false;
+  for (const f of heard['wallpaper-pause']) f({});
+  answers.wallpaper_panel = { ...placed, screen: { ...placed.screen, yaw: 30 } };
+  for (const f of heard['wallpaper-screens']) f({});
+  await settle();
+  assert.ok(s.frame().length > 0);
+  assert.ok(s.frame().length > 0);
 });
