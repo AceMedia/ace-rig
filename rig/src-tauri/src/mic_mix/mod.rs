@@ -32,6 +32,8 @@ pub struct MicMix {
     pub output: String,
     /// How loud the voice is played back, from 0 to 100.
     pub monitor: u8,
+    /// The output that level was set for. On another one it is held low at first.
+    pub level_for: String,
     /// Added to the microphone, in dB.
     pub gain: f32,
     pub gate: bool,
@@ -50,7 +52,7 @@ pub struct MicMix {
 
 impl Default for MicMix {
     fn default() -> Self {
-        MicMix { input: String::new(), output: String::new(), monitor: 30, gain: 0.0, gate: true, gate_level: -50.0, compressor: 30, reverb: false, reverb_amount: 25, steady: false, with_rig: false }
+        MicMix { input: String::new(), output: String::new(), monitor: 30, level_for: String::new(), gain: 0.0, gate: true, gate_level: -50.0, compressor: 30, reverb: false, reverb_amount: 25, steady: false, with_rig: false }
     }
 }
 
@@ -67,7 +69,7 @@ impl MicMix {
         self.reverb_amount = self.reverb_amount.min(100);
         self.gain = within(self.gain, -12.0, 30.0, 0.0);
         self.gate_level = within(self.gate_level, -70.0, -20.0, -50.0);
-        for id in [&mut self.input, &mut self.output] {
+        for id in [&mut self.input, &mut self.output, &mut self.level_for] {
             if id.len() > 300 || id.contains('\0') {
                 id.clear();
             }
@@ -107,7 +109,8 @@ enum Ask {
     /// By itself, at the start of Ace Rig, or because somebody pressed the key.
     Start { by_itself: bool, reply: Option<mpsc::Sender<State>> },
     Stop(mpsc::Sender<State>),
-    Set(MicMix),
+    /// And whether it was the monitor level that was moved.
+    Set(MicMix, bool),
     /// A page shows the meters. It says so again every few seconds.
     Watch,
     Quit(mpsc::Sender<()>),
@@ -116,6 +119,10 @@ enum Ask {
 /// The thread that starts and stops the mix. It is made when it is first needed.
 static WORKER: Mutex<Option<mpsc::Sender<Ask>>> = Mutex::new(None);
 static NOW: Mutex<Option<State>> = Mutex::new(None);
+
+/// Held from the first to the last of a change, so that two never pass each other on their way
+/// to the file and to the mix.
+static ORDER: Mutex<()> = Mutex::new(());
 
 /// Between two looks at the meters: 25 a second, or a little fewer.
 const METER: Duration = Duration::from_millis(40);
@@ -168,7 +175,7 @@ fn work<L: engine::Layer>(app: AppHandle, mut engine: Engine<L>, rx: mpsc::Recei
                 engine.stop();
                 answer = Some(reply);
             }
-            Ok(Ask::Set(set)) => engine.set(set, ms()),
+            Ok(Ask::Set(set, level)) => engine.set(set, level, ms()),
             Ok(Ask::Watch) => watched = Some(Instant::now()),
             Ok(Ask::Quit(done)) => {
                 drop(engine);
@@ -245,12 +252,27 @@ pub fn mic_mix_settings(app: AppHandle, window: WebviewWindow) -> Result<MicMix,
     Ok(saved(&app))
 }
 
+/// The output that a level set now is for: the one in use, or else the one it would start on.
+fn output_now(set: &MicMix) -> String {
+    let used = NOW.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|s| s.output_id.clone()).unwrap_or_default();
+    if !used.is_empty() || !set.output.is_empty() {
+        return if used.is_empty() { set.output.clone() } else { used };
+    }
+    #[cfg(windows)]
+    return engine::Layer::usual(&os::Windows::new(), engine::Side::Output).map(|d| d.id).unwrap_or_default();
+    #[cfg(not(windows))]
+    String::new()
+}
+
 /// Takes effect at once. `keep` is false while a slider is still being moved, which leaves the
-/// settings file alone.
+/// settings file alone. `level` says that it is the monitor level that was moved.
 #[tauri::command(async)]
-pub fn mic_mix_set(app: AppHandle, window: WebviewWindow, set: MicMix, keep: bool) -> Result<MicMix, String> {
+pub fn mic_mix_set(app: AppHandle, window: WebviewWindow, set: MicMix, keep: bool, level: bool) -> Result<MicMix, String> {
     crate::quick::from_our_controls(window.label())?;
-    let new = set.tidy();
+    let _order = ORDER.lock().unwrap_or_else(|e| e.into_inner());
+    let mut new = set.tidy();
+    // The page does not decide this.
+    new.level_for = if level { output_now(&new) } else { saved(&app).level_for };
     if keep {
         let st = app.state::<AppState>();
         let mut s = st.settings.lock().unwrap();
@@ -262,7 +284,7 @@ pub fn mic_mix_set(app: AppHandle, window: WebviewWindow, set: MicMix, keep: boo
     }
     // Where it has not run yet there is nobody to tell: it reads the settings when it starts.
     if let Some(tx) = &*WORKER.lock().unwrap_or_else(|e| e.into_inner()) {
-        let _ = tx.send(Ask::Set(new.clone()));
+        let _ = tx.send(Ask::Set(new.clone(), level));
     }
     Ok(new)
 }

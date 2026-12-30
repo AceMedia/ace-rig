@@ -74,6 +74,9 @@ pub struct State {
     pub held_low: Option<u8>,
     /// Why it is not running, where that is not because it was switched off.
     pub error: String,
+    /// Windows' name for the output in use.
+    #[serde(skip)]
+    pub output_id: String,
 }
 
 struct Live {
@@ -93,8 +96,10 @@ pub struct Engine<L: Layer> {
     losses: Vec<u64>,
     looked: u64,
     tried: u64,
-    /// The output last played on, to tell when it is another.
-    heard_on: String,
+    /// It has run since it was last started.
+    ran: bool,
+    /// It started by itself, and nobody has touched the level since.
+    alone: bool,
     held: bool,
     state: State,
 }
@@ -108,19 +113,19 @@ const LOSSES: usize = 5;
 const SPAN: u64 = 30_000;
 
 /// Inputs that are not a microphone but what an output plays.
-const LOOPS: [&str; 9] = ["stereo mix", "stereomix", "what u hear", "what you hear", "wave out mix", "mixage stéréo", "mixage stereo", "mezcla estéreo", "loopback"];
+const LOOPS: [&str; 12] = ["missaggio stereo", "mixagem estéreo", "mistura estéreo", "stereo mix", "stereomix", "what u hear", "what you hear", "wave out mix", "mixage stéréo", "mixage stereo", "mezcla estéreo", "loopback"];
 
 /// Whether this input is fed by that output, as far as their names tell: a sound card's own
 /// "Stereo Mix", or the two ends of one virtual cable. Playing it there would go round for ever.
 pub fn loops(input: &Device, output: &Device) -> bool {
     let (name, one, other) = (input.name.to_lowercase(), input.adapter.to_lowercase(), output.adapter.to_lowercase());
     let same = one == other || one.is_empty() || other.is_empty();
-    same && (LOOPS.iter().any(|l| name.contains(l)) || one.contains("virtual cable") || one.contains("virtual audio cable"))
+    same && (LOOPS.iter().any(|l| name.contains(l)) || ["virtual cable", "virtual audio cable", "vb-audio", "voicemeeter"].iter().any(|c| one.contains(c)))
 }
 
 impl<L: Layer> Engine<L> {
     pub fn new(layer: L, set: MicMix) -> Self {
-        Engine { layer, set, shared: Arc::default(), live: None, until: None, losses: Vec::new(), looked: 0, tried: 0, heard_on: String::new(), held: false, state: State::default() }
+        Engine { layer, set, shared: Arc::default(), live: None, until: None, losses: Vec::new(), looked: 0, tried: 0, ran: false, alone: false, held: false, state: State::default() }
     }
 
     pub fn state(&self) -> &State {
@@ -147,8 +152,7 @@ impl<L: Layer> Engine<L> {
             return;
         }
         self.losses.clear();
-        self.held = by_itself && self.set.monitor > LOW;
-        self.heard_on.clear();
+        (self.alone, self.ran) = (by_itself, false);
         // At sign-in the devices may still be on their way.
         let wait = by_itself.then_some(now + 4 * PATIENCE);
         self.open(now, wait);
@@ -160,10 +164,16 @@ impl<L: Layer> Engine<L> {
         self.state = State::default();
     }
 
-    pub fn set(&mut self, set: MicMix, now: u64) {
+    /// `level` says that the monitor level is what was moved, even if to what it was before.
+    pub fn set(&mut self, set: MicMix, level: bool, now: u64) {
         let was = std::mem::replace(&mut self.set, set);
-        if was.monitor != self.set.monitor {
-            self.held = false;
+        if level {
+            (self.alone, self.held) = (false, false);
+            if let Some(live) = &self.live {
+                self.set.level_for = live.output.id.clone();
+            }
+        } else if self.set.level_for.is_empty() {
+            self.set.level_for = was.level_for.clone();
         }
         self.share();
         if self.busy() && (&was.input, &was.output, was.steady) != (&self.set.input, &self.set.output, self.set.steady) {
@@ -241,7 +251,7 @@ impl<L: Layer> Engine<L> {
         }
         // One that was chosen by name is not swapped for another.
         let gone = |fault| (fault, format!("The chosen {what} is not connected."));
-        self.layer.list(side).into_iter().find(|d| d.id == *chosen).ok_or_else(|| gone(if self.heard_on.is_empty() { Fault::Lost } else { Fault::Other(String::new()) }))
+        self.layer.list(side).into_iter().find(|d| d.id == *chosen).ok_or_else(|| gone(if !self.ran { Fault::Lost } else { Fault::Other(String::new()) }))
     }
 
     /// Opens the devices as they are now. Until `until` a device that is not there is waited
@@ -256,15 +266,16 @@ impl<L: Layer> Engine<L> {
         if loops(&input, &output) {
             return self.fail(format!("{} is what {} plays, not a microphone. Mixing it back in would go round and round and howl, so it was not started. Choose a microphone.", input.name, output.name));
         }
-        // Nobody chose how loud it is to be on this one.
-        if !self.heard_on.is_empty() && self.heard_on != output.id && self.set.monitor > LOW {
-            self.held = true;
+        if self.set.level_for.is_empty() {
+            self.set.level_for = output.id.clone();
         }
+        // Held where nobody has chosen how loud it is to be on this output.
+        self.held = self.set.monitor > LOW && (self.alone || self.set.level_for != output.id);
         self.shared.set(self.set.values(self.held));
         self.shared.wait.store(0, Relaxed);
         match self.layer.open(&input, &output, self.set.steady, self.shared.clone()) {
             Ok(session) => {
-                self.heard_on = output.id.clone();
+                self.ran = true;
                 (self.until, self.looked) = (None, now);
                 self.state = State {
                     phase: Phase::On,
@@ -274,6 +285,7 @@ impl<L: Layer> Engine<L> {
                     windows_listens: self.layer.listens(&input),
                     held_low: self.held.then_some(LOW),
                     error: String::new(),
+                    output_id: output.id.clone(),
                 };
                 self.live = Some(Live { session, input, output });
             }
@@ -436,12 +448,36 @@ mod tests {
         assert_eq!((e.state().output.as_str(), e.state().held_low), ("The speakers", Some(LOW)));
         assert_eq!(e.shared.values().monitor, (LOW as f32 / 100.0).powi(2));
         // Another setting leaves it low. Moving the level does not.
-        e.set(MicMix { gain: 3.0, ..loud() }, 2_300);
+        e.set(MicMix { gain: 3.0, ..loud() }, false, 2_300);
         assert_eq!(e.state().held_low, Some(LOW));
-        e.set(MicMix { monitor: 60, ..loud() }, 2_400);
+        e.set(MicMix { monitor: 60, ..loud() }, true, 2_400);
         assert_eq!((e.state().held_low, e.shared.values().monitor), (None, 0.6f32.powi(2)));
-        assert_eq!(w.lock().unwrap().opened, ["mic>phones", "webcam>phones", "webcam>speakers"]);
+        // From then on that is the output the level is for, also after a stop.
+        e.stop();
+        e.start(2_500, false);
+        assert_eq!(e.state().held_low, None);
+        assert_eq!(w.lock().unwrap().opened, ["mic>phones", "webcam>phones", "webcam>speakers", "webcam>speakers"]);
         assert_eq!(w.lock().unwrap().most_at_once, 1, "one is closed before the next is opened");
+    }
+
+    #[test]
+    fn a_level_set_for_headphones_is_not_used_on_speakers_after_a_new_start() {
+        let (mut e, w) = engine(loud());
+        e.start(0, false);
+        w.lock().unwrap().usual_out = "speakers".into();
+        e.tick(1_100);
+        assert_eq!(e.state().held_low, Some(LOW));
+        e.stop();
+        e.start(1_200, false);
+        assert_eq!((e.state().output.as_str(), e.state().held_low), ("The speakers", Some(LOW)));
+        // Moved to the very value it had, it is as loud as that.
+        e.set(loud(), true, 1_300);
+        assert_eq!((e.state().held_low, e.shared.values().monitor), (None, 0.8f32 * 0.8));
+        // Back on the headphones the level is now the speakers' own. And what is in the
+        // settings counts from the first start on.
+        let (mut e, _) = engine(MicMix { level_for: "speakers".into(), ..loud() });
+        e.start(0, false);
+        assert_eq!(e.state().held_low, Some(LOW));
     }
 
     #[test]
@@ -545,16 +581,16 @@ mod tests {
     #[test]
     fn another_choice_while_it_runs_moves_it_across() {
         let (mut e, w) = engine(loud());
-        e.set(MicMix { gain: 2.0, ..loud() }, 0);
+        e.set(MicMix { gain: 2.0, ..loud() }, false, 0);
         assert!(!e.busy(), "a setting does not start it");
         e.start(0, false);
-        e.set(MicMix { output: "speakers".into(), ..loud() }, 100);
+        e.set(MicMix { output: "speakers".into(), ..loud() }, false, 100);
         assert_eq!((e.state().output.as_str(), e.state().held_low), ("The speakers", Some(LOW)));
-        e.set(MicMix { output: "speakers".into(), steady: true, ..loud() }, 200);
+        e.set(MicMix { output: "speakers".into(), steady: true, ..loud() }, false, 200);
         assert!(w.lock().unwrap().steady);
         assert_eq!(w.lock().unwrap().opened, ["mic>phones", "mic>speakers", "mic>speakers"]);
         e.stop();
-        e.set(loud(), 300);
+        e.set(loud(), false, 300);
         assert!(!e.busy());
     }
 

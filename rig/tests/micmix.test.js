@@ -11,7 +11,7 @@ const OFF = { phase: 'off', input: '', output: '', latency_ms: null, windows_lis
 const ON = { ...OFF, phase: 'on', input: 'Mic', output: 'Phones', latency_ms: 22.5 };
 const DEVICES = { inputs: [{ id: 'm1', name: 'Mic' }], outputs: [{ id: 'p1', name: 'Phones' }] };
 
-async function card({ set = SET, state = OFF, start = ON, missing = false } = {}) {
+async function card({ set = SET, state = OFF, start = ON, missing = false, slow = 0 } = {}) {
   const calls = [], heard = {}, toasts = [];
   const el = (tag, attrs = {}, ...kids) => {
     const e = {
@@ -28,15 +28,16 @@ async function card({ set = SET, state = OFF, start = ON, missing = false } = {}
     e.append(...kids);
     return e;
   };
-  const document = { hidden: false }; let timers = [];
+  const document = { hidden: false }, win = { shown: true, isVisible: async () => win.shown }; let timers = [];
   const g = {
-    $: () => null, el, key: (label, act) => el('button', { onclick: act }, label), cassette: (...k) => el('div', {}, ...k), document, Date, Promise, JSON, Math, Number,
+    $: () => null, el, key: (label, act) => el('button', { onclick: act }, label), cassette: (...k) => el('div', {}, ...k), document, win, Date, Promise, JSON, Math, Number,
     toast: (m) => toasts.push(m), listen: (n, f) => { heard[n] = f; }, isMissing: (e) => /not found/.test(e),
     setTimeout: (f, ms) => { if (ms === 2000) { timers.push(f); return f; } return setTimeout(f, ms); },
     clearTimeout: (t) => { if (typeof t === 'function') timers = timers.filter((f) => f !== t); else clearTimeout(t); },
     invoke: async (name, args) => {
       calls.push([name, args && JSON.parse(JSON.stringify(args))]);
       if (missing) throw 'command mic_mix_settings not found';
+      if (name === 'mic_mix_set' && slow) await wait(slow);
       return { mic_mix_settings: { ...set }, mic_mix_state: state, mic_mix_devices: DEVICES, mic_mix_start: start, mic_mix_stop: OFF }[name];
     },
   };
@@ -46,7 +47,7 @@ async function card({ set = SET, state = OFF, start = ON, missing = false } = {}
   const all = (e = body) => (typeof e === 'object' ? [e, ...e.kids.flatMap(all)] : []);
   const named = (label) => all().find((e) => e.attrs['aria-label'] === label);
   const says = (e = body) => (typeof e === 'string' ? e : e.hidden ? '' : e.kids.map(says).join(' '));
-  return { calls, heard, toasts, body, document, named, says, all, tick: () => timers.splice(0).forEach((f) => f()), press: () => all().find((e) => e.tag === 'button' && /^(Start|Stop)$/.test(e.textContent)).onclick(), button: () => all().find((e) => e.tag === 'button').textContent, sent: (n) => calls.filter(([c]) => c === n).map(([, a]) => a) };
+  return { calls, heard, toasts, body, document, win, named, says, all, tick: () => timers.splice(0).forEach((f) => f()), press: () => all().find((e) => e.tag === 'button' && /^(Start|Stop)$/.test(e.textContent)).onclick(), button: () => all().find((e) => e.tag === 'button').textContent, sent: (n) => calls.filter(([c]) => c === n).map(([, a]) => a) };
 }
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -95,6 +96,27 @@ test('a slider is heard while it moves and saved once, when it is let go', async
   assert.deepEqual(sent.at(-1).set, { ...SET, monitor: 60 });
 });
 
+test('with a slow core the last change is still the last to arrive, and it is saved', async () => {
+  const c = await card({ slow: 25 }), s = c.named('How loud you hear yourself');
+  // As an arrow key held down does it.
+  for (const v of [31, 32, 33, 34, 35]) { s.value = String(v); s.oninput(); s.onchange(); await wait(3); }
+  await wait(80);
+  const sent = c.sent('mic_mix_set');
+  assert.ok(sent.length <= 3, `${sent.length}`);
+  assert.deepEqual([sent.at(-1).set.monitor, sent.at(-1).keep, sent.at(-1).level], [35, true, true]);
+});
+
+test('held low, the slider stands where it is heard, and the saved level is kept until it is moved', async () => {
+  const c = await card({ set: { ...SET, monitor: 80 }, state: { ...ON, held_low: 20 } }), s = c.named('How loud you hear yourself');
+  assert.equal(s.value, '20');
+  const gate = c.named('Noise gate'); gate.checked = false; gate.onchange(); await wait(2);
+  assert.deepEqual([c.sent('mic_mix_set')[0].set.monitor, c.sent('mic_mix_set')[0].level], [80, false]);
+  s.value = '21'; s.onchange(); await wait(2);
+  assert.deepEqual([c.sent('mic_mix_set')[1].set.monitor, c.sent('mic_mix_set')[1].level], [21, true]);
+  c.heard['mic-mix']({ payload: ON });
+  assert.equal(s.value, '21');
+});
+
 test('reverb is off, and its amount only shows once it is on', async () => {
   const c = await card(), s = c.named('Reverb');
   assert.equal(s.checked, false);
@@ -114,13 +136,15 @@ test('levels are asked for only while the mix runs and the page is looked at', a
   const c = await card();
   c.tick(); assert.equal(c.sent('mic_mix_watch').length, 0, 'off');
   c.heard['mic-mix']({ payload: ON });
-  assert.equal(c.sent('mic_mix_watch').length, 1);
+  await wait(2); assert.equal(c.sent('mic_mix_watch').length, 1);
   c.heard['mic-meter']({ payload: { in_peak: -1, in_rms: -30, out_peak: -90, reduction: 6 } });
   assert.match(c.says(), /-1 dB.*6 dB.*silent/s);
-  c.tick(); assert.equal(c.sent('mic_mix_watch').length, 2);
-  c.document.hidden = true; c.tick();
+  c.tick(); await wait(2); assert.equal(c.sent('mic_mix_watch').length, 2);
+  c.win.shown = false; c.tick(); await wait(2);
+  assert.equal(c.sent('mic_mix_watch').length, 2, 'closed to the tray');
+  c.win.shown = true; c.document.hidden = true; c.tick(); await wait(2);
   assert.equal(c.sent('mic_mix_watch').length, 2, 'the window is put away');
-  c.document.hidden = false; c.body.isConnected = false; c.tick(); c.tick();
+  c.document.hidden = false; c.body.isConnected = false; c.tick(); c.tick(); await wait(2);
   assert.equal(c.sent('mic_mix_watch').length, 2, 'another page is open');
 });
 

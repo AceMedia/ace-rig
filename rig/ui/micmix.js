@@ -3,6 +3,8 @@
 const MicMix = (() => {
   // What is on the page now. Null while the card is not shown.
   let view = null;
+  // The newest the core has said, which may come before there is a card to show it on.
+  let last = null;
   const OFF = { phase: 'off', input: '', output: '', latency_ms: null, windows_listens: false, held_low: null, error: '' };
   const db = (v) => `${v > 0 ? '+' : ''}${Number(v).toFixed(v % 1 ? 1 : 0)} dB`;
   const percent = (v) => v + '%';
@@ -20,29 +22,39 @@ const MicMix = (() => {
       body.replaceChildren(el('p', { class: 'muted' }, isMissing(e) ? 'Mic mix needs a newer version of Ace Rig.' : String(e?.message ?? e)));
       return;
     }
-    if (body.isConnected) draw(body, set, state || OFF, devices);
+    if (body.isConnected) draw(body, set, last || state || OFF, devices);
   }
 
   function draw(body, set, state, devices) {
-    const v = view = { body, set, state, meters: {}, sent: null, last: 0, timer: 0 };
+    const v = view = { body, set, state, meters: {}, sent: null, last: 0, timer: 0, busy: false, next: null };
 
     // While a slider moves it is heard at once, a few times a second, and saved when it is let go.
-    const send = async (keep) => {
+    // One change is on its way at a time, and what comes meanwhile goes after it as one, so that
+    // an older one never arrives last.
+    const send = async (keep, level = false) => {
       clearTimeout(v.timer);
-      const now = JSON.stringify(v.set);
-      if (!keep && now === v.sent) return;
-      v.sent = now; v.last = Date.now();
-      try { await invoke('mic_mix_set', { set: v.set, keep }); } catch (e) { toast(e?.message ?? e, true); }
+      if (!keep && !v.next && JSON.stringify(v.set) === v.sent) return;
+      v.next = { keep: keep || !!v.next?.keep, level: level || !!v.next?.level };
+      if (v.busy) return;
+      v.busy = true;
+      while (v.next) {
+        const how = v.next;
+        v.next = null; v.sent = JSON.stringify(v.set); v.last = Date.now();
+        try { await invoke('mic_mix_set', { set: JSON.parse(v.sent), ...how }); } catch (e) { toast(e?.message ?? e, true); }
+      }
+      v.busy = false;
     };
-    const soon = () => { clearTimeout(v.timer); const wait = v.last + 100 - Date.now(); if (wait <= 0) send(false); else v.timer = setTimeout(() => send(false), wait); };
+    const soon = (level) => { clearTimeout(v.timer); const wait = v.last + 100 - Date.now(); if (wait <= 0) send(false, level); else v.timer = setTimeout(() => send(false, level), wait); };
     const field = (name, help, control) => el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, name), help ? el('div', { class: 'help' }, help) : null), control);
     const slider = (k, label, min, max, step, words) => {
       const out = el('b'), input = el('input', { type: 'range', 'data-ace': true, min, max, step, 'aria-label': label, 'data-k': 'mic-' + k });
       const show = () => { out.textContent = words(Number(input.value)); input.setAttribute('aria-valuetext', out.textContent); };
       input.value = v.set[k];
-      input.oninput = () => { v.set[k] = Number(input.value); show(); soon(); };
-      input.onchange = () => { v.set[k] = Number(input.value); show(); send(true); };
+      input.oninput = () => { v.set[k] = Number(input.value); show(); soon(k === 'monitor'); };
+      input.onchange = () => { v.set[k] = Number(input.value); show(); send(true, k === 'monitor'); };
       show();
+      // Held low, it stands where it is heard, so that a small move is a small change.
+      if (k === 'monitor') v.level = (held) => { if (input.matches?.(':active')) return; const to = String(held == null ? v.set.monitor : Math.min(held, v.set.monitor)); if (input.value !== to) { input.value = to; show(); } };
       return el('div', { class: 'slide' }, out, input);
     };
     const toggle = (k, label, then) => {
@@ -107,9 +119,10 @@ const MicMix = (() => {
 
   /** The core says how it is going. */
   function heard(state) {
+    last = state || OFF;
     if (!shown()) { view = null; return; }
     const v = view, was = v.state;
-    v.state = state || OFF;
+    v.state = last;
     const s = v.state, on = s.phase === 'on';
     // The kit keeps a key's words in a layer of its own, once it has dressed it.
     ($('.btn-text', v.key) || v.key).textContent = s.phase === 'off' ? 'Start' : 'Stop';
@@ -119,6 +132,7 @@ const MicMix = (() => {
     v.error.hidden = !s.error; v.error.firstChild.textContent = s.error;
     v.warn.hidden = !s.windows_listens;
     v.levels.hidden = !on;
+    v.level(s.held_low);
     if (on && was.phase !== 'on') watch();
     // A device came or went.
     if (was.phase !== s.phase || was.input !== s.input || was.output !== s.output) {
@@ -128,11 +142,13 @@ const MicMix = (() => {
 
   // The levels are sent only while this says that somebody is looking.
   let timer = 0;
-  function watch() {
+  async function watch() {
     clearTimeout(timer);
     if (!shown()) { view = null; return; }
-    if (view.state.phase === 'on' && !document.hidden) invoke('mic_mix_watch').catch(() => {});
     timer = setTimeout(watch, 2000);
+    // A window that is closed to the tray does not count as hidden, so that is asked as well.
+    if (view.state.phase !== 'on' || document.hidden) return;
+    if ((await win.isVisible?.().catch(() => true)) !== false) invoke('mic_mix_watch').catch(() => {});
   }
   const share = (level) => Math.max(0, Math.min(1, (level + 60) / 60));
   function levels(l) {

@@ -116,7 +116,7 @@ impl Layer for Windows {
                 // Told when this thread is over and its devices are free, however it ends.
                 let _done = done;
                 let _com = Com::new();
-                let (mut ends, mut pump, beyond) = match Wasapi::open(&input, &output, steady, thread_stop, shared) {
+                let (mut ends, mut pump, opened) = match Wasapi::open(&input, &output, steady, thread_stop, shared) {
                     Ok(all) => all,
                     Err(fault) => {
                         let _ = ready.send(Err(fault));
@@ -124,7 +124,7 @@ impl Layer for Windows {
                     }
                 };
                 // Nobody waited that long.
-                if ready.send(Ok(beyond)).is_err() {
+                if ready.send(Ok(opened)).is_err() {
                     return;
                 }
                 // Ahead of everything that does not play sound.
@@ -142,7 +142,10 @@ impl Layer for Windows {
             })
             .map_err(|e| Fault::Other(format!("The mix could not be started: {e}")))?;
         match wait.recv_timeout(Duration::from_secs(5)) {
-            Ok(Ok(beyond)) => Ok(Box::new(Running { stop, ended, over: Mutex::new(over), beyond })),
+            Ok(Ok((beyond, words))) => {
+                crate::game::log(&crate::data_dir(), &words);
+                Ok(Box::new(Running { stop, ended, over: Mutex::new(over), beyond }))
+            }
             Ok(Err(fault)) => Err(fault),
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 stop.set();
@@ -162,7 +165,9 @@ struct Running {
 
 impl Session for Running {
     fn ended(&self) -> Option<Fault> {
-        self.ended.get().cloned()
+        // Told after the reason, if there is one. Over without any, the thread has failed.
+        let over = matches!(self.over.lock().unwrap_or_else(|e| e.into_inner()).try_recv(), Err(mpsc::TryRecvError::Disconnected));
+        self.ended.get().cloned().or_else(|| over.then(|| Fault::Other("The mix stopped because of a fault in Ace Rig.".into())))
     }
 
     fn beyond(&self) -> f32 {
@@ -226,6 +231,8 @@ struct Opened {
     format: Format,
     period: u32,
     buffer: u32,
+    /// Why the shortest turns could not be had.
+    long: Option<i32>,
 }
 
 impl Opened {
@@ -242,9 +249,11 @@ impl Opened {
             let short = client.cast::<IAudioClient3>().and_then(|c| {
                 let (mut usual, mut unit, mut least, mut most) = (0, 0, 0, 0);
                 c.GetSharedModeEnginePeriod(wave.0, &mut usual, &mut unit, &mut least, &mut most)?;
-                c.InitializeSharedAudioStream(flags, least, wave.0, None)?;
+                // This call takes no other flag.
+                c.InitializeSharedAudioStream(AUDCLNT_STREAMFLAGS_EVENTCALLBACK, least, wave.0, None)?;
                 Ok(least)
             });
+            let long = short.as_ref().err().map(|e| e.code().0);
             let period = match short {
                 Ok(p) if p > 0 => p,
                 _ => {
@@ -258,8 +267,14 @@ impl Opened {
             };
             client.SetEventHandle(HANDLE(event.0)).map_err(bad)?;
             let buffer = client.GetBufferSize().map_err(bad)?;
-            Ok(Opened { client, format, period, buffer })
+            Ok(Opened { client, format, period, buffer, long })
         }
+    }
+
+    /// For the log.
+    fn words(&self) -> String {
+        let why = self.long.map(|c| format!(", the usual ones (0x{c:08X})")).unwrap_or_default();
+        format!("{:?} at {} Hz, {} channels, turns of {:.1} ms{why}", self.format.kind, self.format.rate, self.format.channels, self.secs() * 1000.0)
     }
 
     fn secs(&self) -> f64 {
@@ -315,7 +330,7 @@ fn spare(chunk: f64, steady: bool) -> f64 {
 }
 
 impl Wasapi {
-    fn open(input: &str, output: &str, steady: bool, stop: Arc<Event>, shared: Arc<Shared>) -> Result<(Self, Pump, f32), Fault> {
+    fn open(input: &str, output: &str, steady: bool, stop: Arc<Event>, shared: Arc<Shared>) -> Result<(Self, Pump, (f32, String)), Fault> {
         let (heard, wanted) = (Event::new()?, Event::new()?);
         let mic = Opened::new(input, Side::Input, &heard)?;
         let phones = Opened::new(output, Side::Output, &wanted)?;
@@ -332,12 +347,10 @@ impl Wasapi {
             w.mic.client.Start().map_err(|e| fault(e, Side::Input))?;
             w.phones.client.Start().map_err(|e| fault(e, Side::Output))?;
         }
-        Ok((w, pump, beyond as f32))
+        let words = format!("mic mix: microphone {}; output {}", w.mic.words(), w.phones.words());
+        Ok((w, pump, (beyond as f32, words)))
     }
 
-    fn now(&self) -> f64 {
-        self.began.elapsed().as_secs_f64()
-    }
 }
 
 impl Drop for Wasapi {
@@ -366,8 +379,12 @@ impl Ends for Wasapi {
         }
     }
 
-    fn capture(&mut self, pump: &mut Pump) -> Result<(), Fault> {
-        let size = self.mic.format.frame();
+    fn now(&self) -> f64 {
+        self.began.elapsed().as_secs_f64()
+    }
+
+    fn capture(&mut self, pump: &mut Pump) -> Result<bool, Fault> {
+        let (size, mut any) = (self.mic.format.frame(), false);
         // A device that never runs out must not keep the output waiting.
         for _ in 0..32 {
             unsafe {
@@ -381,12 +398,13 @@ impl Ends for Wasapi {
                 let heard = (!silent).then(|| std::slice::from_raw_parts(data, frames as usize * size));
                 pump.captured(heard, frames as usize, self.now());
                 self.capture.ReleaseBuffer(frames).map_err(bad)?;
+                any = true;
             }
         }
-        Ok(())
+        Ok(any)
     }
 
-    fn play(&mut self, pump: &mut Pump) -> Result<(), Fault> {
+    fn play(&mut self, pump: &mut Pump) -> Result<bool, Fault> {
         unsafe {
             let bad = |e| fault(e, Side::Output);
             let room = self.queue.saturating_sub(self.phones.client.GetCurrentPadding().map_err(bad)?);
@@ -395,8 +413,8 @@ impl Ends for Wasapi {
                 pump.play(std::slice::from_raw_parts_mut(data, room as usize * self.phones.format.frame()), self.now());
                 self.render.ReleaseBuffer(room, 0).map_err(bad)?;
             }
+            Ok(room > 0)
         }
-        Ok(())
     }
 
     fn silent(&self) -> Fault {

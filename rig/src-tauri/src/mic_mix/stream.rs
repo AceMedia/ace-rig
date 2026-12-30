@@ -95,6 +95,11 @@ const PULL: f64 = 0.25;
 const TOO_LATE: f64 = 0.02;
 /// The room that a rough device can earn itself, in seconds.
 const MOST_SPARE: f64 = 0.04;
+/// After this long without a gap that room is slowly given back, so that a few hiccups in an
+/// evening do not add up to a delay that is heard.
+const CALM: f64 = 60.0;
+/// About how long giving it back takes.
+const GIVE_BACK: f64 = 120.0;
 
 /// Between the microphone's clock and the headphones'. Places are counted in samples of the
 /// microphone since the start; `now` is any clock that goes evenly, in seconds.
@@ -115,8 +120,10 @@ pub struct Bridge {
     fed: f64,
     chunk: f64,
     spare: f64,
+    /// What `spare` goes back to. It goes up only where one gap soon follows another.
+    least: f64,
+    gap_at: f64,
     running: bool,
-    ever: bool,
     drift: f64,
     last: f32,
     /// A step in the sound that is being smoothed over.
@@ -160,8 +167,9 @@ impl Bridge {
             fed: 0.0,
             chunk,
             spare,
+            least: spare,
+            gap_at: f64::NEG_INFINITY,
             running: false,
-            ever: false,
             drift: 0.0,
             last: 0.0,
             mend: 0.0,
@@ -208,7 +216,6 @@ impl Bridge {
             if from >= 0.0 && from + take + self.half as f64 + 1.0 <= self.written as f64 {
                 (self.at, self.running, self.drift) = (from, true, 0.0);
                 self.mend = self.last - self.sample();
-                self.ever = true;
             }
         }
         let mut done = 0;
@@ -225,10 +232,17 @@ impl Bridge {
             if done > 0 {
                 self.last = out[done - 1];
             }
+            if now - self.gap_at > CALM {
+                self.spare -= (self.spare - self.least) * out.len() as f64 / self.rate_out / GIVE_BACK;
+            }
             if done < out.len() {
                 // It ran dry. This device needs more in hand.
                 self.running = false;
                 self.gaps += 1;
+                if now - self.gap_at < CALM * 3.0 {
+                    self.least = self.spare;
+                }
+                self.gap_at = now;
                 self.spare = (self.spare * 1.3 + 0.0005).min(MOST_SPARE.max(self.spare));
             }
         }
@@ -354,43 +368,63 @@ pub enum Wake {
 }
 
 pub const IDLE_MS: u32 = 200;
-/// After this many waits in vain the devices are taken to be gone.
-const IDLE_MOST: u32 = 15;
+/// A device that has done nothing for this long, in seconds, is taken to be gone.
+const SILENT: f64 = 3.0;
+/// The fade at the end is given this long to be heard, whatever the output does.
+const LAST: f64 = 0.25;
 
 /// The two devices of a running mix. A stand-in takes their place in the tests.
 pub trait Ends {
     type Fault;
     fn wait(&mut self) -> Wake;
-    /// Hands over all that the microphone has.
-    fn capture(&mut self, pump: &mut Pump) -> Result<(), Self::Fault>;
-    /// Fills what room there is at the headphones.
-    fn play(&mut self, pump: &mut Pump) -> Result<(), Self::Fault>;
+    /// Any clock that goes evenly, in seconds.
+    fn now(&self) -> f64;
+    /// Hands over all that the microphone has. False when that was nothing.
+    fn capture(&mut self, pump: &mut Pump) -> Result<bool, Self::Fault>;
+    /// Fills what room there is at the headphones. False when there was none.
+    fn play(&mut self, pump: &mut Pump) -> Result<bool, Self::Fault>;
     /// The devices have gone quiet for good.
     fn silent(&self) -> Self::Fault;
 }
 
 /// The audio thread's whole life. None when it was asked to stop.
 pub fn run<E: Ends>(ends: &mut E, pump: &mut Pump) -> Option<E::Fault> {
-    let mut idle = 0;
-    while !pump.ended() {
-        match ends.wait() {
-            Wake::Stop => pump.end(),
-            Wake::Sound => idle = 0,
-            Wake::Idle if pump.ending => return None,
-            Wake::Idle => {
-                idle += 1;
-                if idle == IDLE_MOST {
-                    return Some(ends.silent());
+    let began = ends.now();
+    // Each device by itself: one that has stopped is not covered for by the other.
+    let (mut heard, mut played) = (began, began);
+    // When the end began, and why, where nobody asked for it.
+    let (mut ending, mut why) = (None::<f64>, None);
+    loop {
+        if ends.wait() == Wake::Stop && ending.is_none() {
+            pump.end();
+            ending = Some(ends.now());
+        }
+        // Without a microphone there is still a fade to play.
+        if why.is_none() {
+            match ends.capture(pump) {
+                Ok(true) => heard = ends.now(),
+                Ok(false) => {}
+                Err(fault) => {
+                    pump.end();
+                    ending = ending.or(Some(ends.now()));
+                    why = Some(fault);
                 }
             }
         }
-        if let Err(fault) = ends.capture(pump).and_then(|_| ends.play(pump)) {
-            return Some(fault);
+        match ends.play(pump) {
+            Ok(true) => played = ends.now(),
+            Ok(false) => {}
+            Err(fault) => return Some(why.unwrap_or(fault)),
+        }
+        let now = ends.now();
+        if pump.ended() || ending.is_some_and(|t| now - t > LAST) {
+            return why;
+        }
+        if ending.is_none() && now - heard.min(played) > SILENT {
+            return Some(ends.silent());
         }
     }
-    None
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -539,6 +573,23 @@ mod tests {
     }
 
     #[test]
+    fn room_that_was_earned_is_given_back_after_a_calm_spell() {
+        let mut b = Bridge::new(8_000, 8_000, 0.01, 0.0025);
+        let mut out = [0.0; 80];
+        for tick in 0..60_000 {
+            // One hiccup, a minute in.
+            if !(6_000..6_005).contains(&tick) {
+                b.feed(&[0.1; 80], tick as f64 * 0.01);
+            }
+            b.read(&mut out, tick as f64 * 0.01 + 0.002);
+            if tick == 6_100 {
+                assert!(b.gaps == 1 && b.spare > 0.0035);
+            }
+        }
+        assert!(b.gaps == 1 && b.spare < 0.0028, "{} {}", b.gaps, b.spare);
+    }
+
+    #[test]
     fn a_microphone_that_stops_fades_to_silence_without_a_click() {
         let mut b = Bridge::new(48_000, 48_000, 0.01, 0.0025);
         let tone = |i: usize| (0.5 * (2.0 * PI * 200.0 * i as f64 / 48_000.0).sin()) as f32;
@@ -577,7 +628,10 @@ mod tests {
         turn: usize,
         stop_at: usize,
         lost_at: usize,
+        /// Neither device says anything.
         deaf: bool,
+        /// The output takes nothing any more, while the microphone goes on.
+        stuck: bool,
         heard: Vec<u8>,
     }
 
@@ -591,19 +645,28 @@ mod tests {
                 _ => Wake::Sound,
             }
         }
-        fn capture(&mut self, pump: &mut Pump) -> Result<(), &'static str> {
+        fn now(&self) -> f64 {
+            self.turn as f64 * if self.deaf { IDLE_MS as f64 / 1000.0 } else { 0.01 }
+        }
+        fn capture(&mut self, pump: &mut Pump) -> Result<bool, &'static str> {
+            if self.deaf {
+                return Ok(false);
+            }
             if self.turn >= self.lost_at {
                 return Err("lost");
             }
             let n = self.from.rate as usize / 100;
             pump.captured(Some(&sung(self.from, self.turn * n..(self.turn + 1) * n, 500.0)), n, self.turn as f64 * 0.01);
-            Ok(())
+            Ok(true)
         }
-        fn play(&mut self, pump: &mut Pump) -> Result<(), &'static str> {
+        fn play(&mut self, pump: &mut Pump) -> Result<bool, &'static str> {
+            if self.deaf || self.stuck {
+                return Ok(false);
+            }
             let mut out = vec![0xAA; self.to.rate as usize / 100 * self.to.frame()];
             pump.play(&mut out, self.turn as f64 * 0.01 + 0.002);
             self.heard.extend(out);
-            Ok(())
+            Ok(true)
         }
         fn silent(&self) -> &'static str {
             "silent"
@@ -611,8 +674,12 @@ mod tests {
     }
 
     fn go(from: Format, to: Format, stop_at: usize, lost_at: usize, deaf: bool) -> (Option<&'static str>, Fake) {
+        go_with(from, to, stop_at, lost_at, deaf, false)
+    }
+
+    fn go_with(from: Format, to: Format, stop_at: usize, lost_at: usize, deaf: bool, stuck: bool) -> (Option<&'static str>, Fake) {
         let mut pump = Pump::new(from, to, 0.01, 0.0025, 480, 480, values(1.0));
-        let mut fake = Fake { from, to, turn: 0, stop_at, lost_at, deaf, heard: Vec::new() };
+        let mut fake = Fake { from, to, turn: 0, stop_at, lost_at, deaf, stuck, heard: Vec::new() };
         (run(&mut fake, &mut pump), fake)
     }
 
@@ -647,11 +714,20 @@ mod tests {
     #[test]
     fn a_device_that_goes_ends_the_run_with_its_reason() {
         let never = usize::MAX;
-        assert_eq!(go(F48, F48, never, 50, false).0, Some("lost"));
+        let (fault, fake) = go(F48, F48, never, 50, false);
+        assert_eq!(fault, Some("lost"));
+        // The voice is faded out first, and not cut off.
+        let left = channel(F48, &fake.heard, 0);
+        assert!(left.iter().any(|v| v.abs() > 0.1) && left[left.len() - 480..].iter().all(|v| *v == 0.0));
+        assert!(left.windows(2).all(|w| (w[1] - w[0]).abs() < 0.03));
         let (fault, fake) = go(F48, F48, never, never, true);
-        assert_eq!((fault, fake.turn), (Some("silent"), IDLE_MOST as usize));
+        assert!(fault == Some("silent") && (15..=17).contains(&fake.turn), "{}", fake.turn);
         // Asked to stop with devices that say nothing, it does not wait for them.
-        assert_eq!(go(F48, F48, 3, never, true).1.turn, 4);
+        assert!(go(F48, F48, 3, never, true).1.turn <= 5);
+        // The same with an output that is stuck while the microphone goes on.
+        let (fault, fake) = go_with(F48, F48, 50, never, false, true);
+        assert!(fault.is_none() && fake.turn < 80, "{}", fake.turn);
+        assert_eq!(go_with(F48, F48, never, never, false, true).0, Some("silent"));
     }
 
     #[test]
