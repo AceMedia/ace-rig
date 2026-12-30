@@ -1282,7 +1282,7 @@ async function townFind(t, x, y) {
   menuOf = null; writing = true;
   box.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(); });
   const take = async () => { try { await invoke('dash_keyboard', { on: true }); } catch { /* typing then does nothing */ } input.focus(); };
-  input.addEventListener('pointerdown', () => { if (!document.hasFocus()) take(); });
+  input.addEventListener('pointerdown', () => take());
   await take();
 }
 // A note written here: its name and its words, with the PC's keyboard. `t` is the tile, which
@@ -1302,7 +1302,7 @@ async function noteWrite(t, n, x, y) {
   const take = async (field) => { try { await invoke('dash_keyboard', { on: true }); } catch { /* it says so when typing does nothing */ } field.focus(); };
   // Ctrl+Enter saves, Escape leaves it.
   box.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(); else if (e.key === 'Enter' && e.ctrlKey) { e.preventDefault(); keep(); } });
-  for (const f of [name, text]) f.addEventListener('pointerdown', () => { if (!document.hasFocus()) take(f); });
+  for (const f of [name, text]) f.addEventListener('pointerdown', () => take(f));
   await take(text);
   text.setSelectionRange(text.value.length, text.value.length);
 }
@@ -1349,6 +1349,8 @@ function keyWrite(t, k, x, y, d) {
   }).catch((e) => toast(e?.message ?? e, true));
   const box = el('div', { class: 'note-write key-write' }, name, what, args);
   // Drawn anew for a choice, it keeps the keyboard it has.
+  // and stays where it was scrolled to.
+  const was = first ? 0 : menu?.scrollTop || 0;
   if (!first) writing = false;
   openMenu(x, y, k ? 'Set up the key' : 'A new key', [
     box,
@@ -1359,9 +1361,14 @@ function keyWrite(t, k, x, y, d) {
     obsRows.length ? el('div', { class: 'key-rig key-obs' }, obsRows) : null,
     el('div', { class: 'dash-menu-row key-save' }, cassette([menuKey('Save', () => keep()), menuKey('Cancel', closeMenu)]))]);
   menuOf = null; writing = true;
+  // Once more when its keys have their full size: until then it is too short to scroll that far.
+  const mine = menu, put = () => { if (menu === mine) mine.scrollTop = was; };
+  put();
+  if (was) requestAnimationFrame(() => requestAnimationFrame(put));
   const take = async (f) => { try { await invoke('dash_keyboard', { on: true }); } catch { /* it says so when typing does nothing */ } f.focus(); };
   box.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(); else if (e.key === 'Enter' && (e.ctrlKey || e.target !== args)) { e.preventDefault(); keep(); } });
-  for (const f of [name, what, args, typed]) f?.addEventListener('pointerdown', () => { if (!document.hasFocus()) take(f); });
+  // Asked for at every press: the page can think it has the keyboard when Windows has taken it away.
+  for (const f of [name, what, args, typed]) f?.addEventListener('pointerdown', () => take(f));
   // A name put right after its use was chosen is the name that is saved.
   typed?.addEventListener('input', () => { const use = DASH_OBS_NAMED.find(([v]) => d.what.startsWith(v)); if (!use) return; const n = typed.value.trim(); d.what = n ? use[0] + n : ''; const now = $('.key-obs-now', menu); if (now) now.textContent = d.what ? `This key: ${dashObsWords(d.what)}.` : 'Choose what the key does.'; });
   typed?.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(); else if (e.key === 'Enter') { e.preventDefault(); keep(); } });
@@ -1432,7 +1439,8 @@ function boardMenu(x, y) {
   const add = ([kind, text, options]) => menuKey(text, () => { const t = dashNewTile(p, kind, { ...options }); if (typeof t === 'string') toast(t, true); else { save(); build(); boardMenu(x, y); } });
   openMenu(x, y, p.name, [
     menuRow('Add a chart', DASH_ADDS.filter(([k]) => k === 'chart').map(add)),
-    menuRow('Add', DASH_ADDS.filter(([k]) => k !== 'chart').map(add)),
+    // In rows of five, so that none runs off the side of the menu.
+    ...dashRows(DASH_ADDS.filter(([k]) => k !== 'chart'), 5).map((some, i) => menuRow(i ? '\u00a0' : 'Add', some.map(add))),
     pages.length > 1 ? menuRow('Page', pages.map((pg, i) => menuKey(pg.name, () => turn(i), i === at))) : null,
     menuRow('Look', LOOKS.map(([v, text]) => menuKey(text, () => setLook({ style: v }).then(() => boardMenu(x, y)), look.style === v))),
     menuRow('Behind', BACKS.filter(([v]) => v !== 'picture' || look.picture).map(([v, text]) => menuKey(text, () => setLook({ back: v }).then(() => boardMenu(x, y)), look.back === v))),

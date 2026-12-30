@@ -108,6 +108,12 @@ function dashNewTile(page, kind, options = {}) {
 }
 // What to add, in the order it is offered: [kind, name, options].
 const DASH_ADDS = [...DASH_METRICS.map(([m, text]) => ['chart', text, { metric: m }]), ...Object.entries(DASH_KINDS).filter(([k]) => k !== 'chart').flatMap(([k, v]) => (k === 'assist' ? [[k, 'Claude', { app: 'claude' }], [k, 'ChatGPT', { app: 'gpt' }]] : [[k, v.name, {}]]))];
+// A list in rows of at most `n`.
+function dashRows(all, n) {
+  const rows = [];
+  for (let i = 0; i < all.length; i += n) rows.push(all.slice(i, i + n));
+  return rows;
+}
 // ---------- a key of your own, one to a tile ----------
 // The icons a key can have, by the names `ICONS` in src-tauri/src/deck.rs keeps: each a sign that
 // the Segoe UI Symbol font draws in one colour.
