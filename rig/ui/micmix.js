@@ -28,7 +28,7 @@ const MicMix = (() => {
   }
 
   function draw(body, set, state, devices) {
-    const v = view = { body, set, state, meters: {}, change: {}, heard: '', last: 0, timer: 0, busy: false, next: null, stale: false, follow: [] };
+    const v = view = { body, set, state, meters: {}, change: {}, heard: '', last: 0, timer: 0, busy: false, next: null, stale: false, moved: false, unsaved: false, other: null, follow: [] };
 
     // While a slider moves it is heard at once, a few times a second, and saved when it is let go.
     // One change is on its way at a time, and what comes meanwhile goes after it as one, so that
@@ -43,18 +43,20 @@ const MicMix = (() => {
       let now = null;
       while (v.next) {
         const change = v.change, { keep } = v.next;
-        v.next = null; v.change = {}; v.last = Date.now();
+        v.next = null; v.change = {}; v.last = Date.now(); v.unsaved = !keep;
         try { now = await invoke('mic_mix_change', { change, keep, heard: 'monitor' in change ? v.heard : null }); } catch (e) { now = null; toast(e?.message ?? e, true); }
       }
       v.busy = false;
       // What was refused is shown as it is, and not as it was meant.
-      try { v.take(now || await invoke('mic_mix_settings')); } catch { /* it stays as it is shown */ }
+      const newest = v.other || now; v.other = null;
+      try { v.take(newest || await invoke('mic_mix_settings')); } catch { /* it stays as it is shown */ }
     };
     const soon = () => { clearTimeout(v.timer); const wait = v.last + 100 - Date.now(); if (wait <= 0) send(false); else v.timer = setTimeout(() => send(false), wait); };
     const put = (k, to) => { v.set[k] = v.change[k] = to; };
     /** The settings as they are now, from here or from another window. What is still on its way from here is newer. */
     v.take = (now) => {
-      if (!now || v.busy || v.next || v.timer || Object.keys(v.change).length) return;
+      if (v.busy) { v.other = now; return; }
+      if (v.next || v.timer || Object.keys(v.change).length) return;
       Object.assign(v.set, now);
       v.follow.forEach((f) => f());
     };
@@ -64,24 +66,27 @@ const MicMix = (() => {
       const show = () => { out.textContent = words(Number(input.value)); input.setAttribute('aria-valuetext', out.textContent); };
       input.value = v.set[k];
       const level = k === 'monitor';
+      let settle = null;
       // The level is for the output that is in use as it is moved.
-      const take = () => { put(k, Number(input.value)); if (level) v.heard = v.state.output_id || ''; show(); };
+      const take = () => { put(k, Number(input.value)); if (level) { v.heard = v.state.output_id || ''; v.moved = true; } show(); };
       const pressed = () => input.matches?.(':active');
+      // Let go where it was taken hold of, it has missed what came meanwhile.
+      input.onpointerup = input.onpointercancel = () => setTimeout(() => { if (level && v.stale) settle(); else v.take({}); }, 50);
       input.oninput = () => { if (level && v.stale) return; take(); soon(); };
       input.onchange = () => { if (level && v.stale) { settle(); return; } take(); send(true); };
       show();
       if (!level) v.follow.push(() => { if (!pressed() && input.value !== String(v.set[k])) { input.value = String(v.set[k]); show(); } });
       if (!level) return el('div', { class: 'slide' }, out, input);
       // Held low, it stands where it is heard, so that a small move is a small change.
-      const stand = () => { const held = v.state.held_low, to = String(held == null ? v.set.monitor : Math.min(held, v.set.monitor)); if (input.value !== to) { input.value = to; show(); } };
-      const settle = () => { v.stale = false; stand(); };
+      const stand = () => { const held = v.moved ? null : v.state.held_low, to = String(held == null ? v.set.monitor : Math.min(held, v.set.monitor)); if (input.value !== to) { input.value = to; show(); } };
+      settle = () => { v.stale = false; stand(); };
       // The output changed under a finger, or it howled: what is left of that press says nothing about the new one.
       v.level = (moved) => {
         if (!pressed()) { settle(); return; }
-        if (moved) { v.stale = true; delete v.change.monitor; }
+        // What was heard of it until now was meant, for what it was heard on.
+        if (moved) { v.stale = true; delete v.change.monitor; if (v.unsaved) send(true); }
       };
       v.follow.push(() => v.level(false));
-      input.onpointerup = input.onpointercancel = () => { if (v.stale) setTimeout(() => { if (v.stale) settle(); }, 50); };
       return el('div', { class: 'slide' }, out, input);
     };
     const toggle = (k, label, then) => {
@@ -169,7 +174,7 @@ const MicMix = (() => {
     last = state || OFF;
     if (!shown()) { view = null; return; }
     const v = view, was = v.state;
-    v.state = last;
+    v.state = last; v.moved = false;
     const s = v.state, on = s.phase === 'on';
     // The kit keeps a key's words in a layer of its own, once it has dressed it.
     ($('.btn-text', v.key) || v.key).textContent = s.phase === 'off' ? 'Start' : 'Stop';

@@ -30,8 +30,16 @@ pub struct Room {
     quiet: f32,
     /// The microphone over the music, in dB, once some was heard.
     share: Option<f32>,
-    /// What that was before the music was turned down.
-    before: f32,
+    /// The part of it that no voice had a hand in. It falls slowly: a stretch of bass, which a
+    /// microphone hardly hears, says nothing about what comes after it.
+    sure: f32,
+    /// How long music has been heard.
+    heard: f32,
+    /// How long the music has been down, and how loud the microphone and the music were as that
+    /// began. If the microphone gets quieter with the music, that is what it heard.
+    since: f32,
+    onset: (f32, f32),
+    loudest: f32,
     music: f32,
     mic: f32,
     quiet_left: f32,
@@ -48,7 +56,7 @@ pub struct Room {
 impl Room {
     pub fn new(rate: f32) -> Self {
         let every = (rate / 200.0) as u32;
-        Room { quiet: 0.0, share: None, before: -90.0, music: -90.0, mic: -90.0, quiet_left: LISTENS, music_left: LISTENS, up: 1.0, every, count: 0, dt: every as f32 / rate, opens: f32::INFINITY }
+        Room { quiet: 0.0, share: None, sure: -200.0, heard: 0.0, since: 0.0, onset: (-90.0, -90.0), loudest: -90.0, music: -90.0, mic: -90.0, quiet_left: LISTENS, music_left: LISTENS, up: 1.0, every, count: 0, dt: every as f32 / rate, opens: f32::INFINITY }
     }
 
     /// `level` is what the gate goes by and `others` how loud the others play, or no number.
@@ -88,14 +96,24 @@ impl Room {
                 }
             } else if let Some(s) = &mut self.share {
                 // Whether Windows says how loud a program is before or after it was turned down
-                // is not written anywhere. So meanwhile it never gets lower than it was, only a
-                // little higher, which ends a voice that is none.
+                // is not written anywhere. So meanwhile it never gets lower than is sure.
                 let ducked = self.up < 0.5;
+                self.heard += dt;
+                if !ducked && !open {
+                    // At first what was learned may still have been a voice.
+                    let fall = if self.heard < 10.0 { 20.0 } else { 2.5 };
+                    self.sure = share.clamp(self.sure.max(*s - 40.0) - fall * dt, self.sure.max(*s - 40.0) + 6.0 * dt);
+                }
                 let rise = if ducked { 0.5 } else if open { 1.0 } else { 6.0 };
-                let low = if ducked { self.before.min(*s) } else { -200.0 };
-                *s = share.clamp((*s - 20.0 * dt).max(low), *s + rise * dt);
-                if !ducked {
-                    self.before = *s;
+                *s = share.clamp((*s - 20.0 * dt).max(self.sure.min(*s)), *s + rise * dt);
+                self.since = if down > 0.5 { self.since + dt } else { 0.0 };
+                if down <= 0.5 {
+                    (self.onset, self.loudest) = ((self.mic, self.music), -90.0);
+                } else if (0.15..0.4).contains(&self.since) {
+                    self.loudest = self.loudest.max(now);
+                } else if (0.4..0.4 + dt).contains(&self.since) && down > 5.0 && self.loudest < self.onset.0 - 0.6 * down {
+                    self.sure = self.sure.max(self.onset.0 - self.onset.1);
+                    *s = s.max(self.sure);
                 }
             }
         }
@@ -151,6 +169,8 @@ const HOP: usize = POINTS / 2;
 const ALONE: f32 = 0.8;
 const AMONG: f32 = 2.0;
 const PRESSED: f32 = 3.0;
+/// In a room it may get there by a few steps, so less is enough.
+const PRESSED_ROOM: f32 = 1.5;
 /// And for a sound that stays just as loud, where several tones howl at once.
 const EVEN: f32 = 3.0;
 
@@ -183,10 +203,17 @@ pub struct Howl {
     /// So many of them stood alone.
     alone: u32,
     pressed: u32,
+    /// By the limiter alone.
+    limited: u32,
     square: f32,
     /// How loud what is played is over all of `even`, in dB.
     mean: f32,
     even: u32,
+    /// How loud the microphone was when that was taken for a howl, and how long ago. A howl gets
+    /// quieter when it is turned down. A fan does not, and is not taken for one again.
+    mic: f32,
+    asked: Option<(f32, u32)>,
+    fan: bool,
 }
 
 impl Howl {
@@ -213,19 +240,24 @@ impl Howl {
             steady: 0,
             alone: 0,
             pressed: 0,
+            limited: 0,
             square: 0.0,
             mean: 0.0,
             even: 0,
+            mic: 0.0,
+            asked: None,
+            fan: false,
         }
     }
 
     /// `raw` is the microphone as it came and `x` after its gain, `out` what is played and
     /// `limit` what the limiter leaves of it. True once for each howl it is sure of.
-    pub fn run(&mut self, raw: f32, x: f32, out: f32, limit: f32) -> bool {
+    pub fn run(&mut self, raw: f32, x: f32, out: f32, limit: f32, speakers: bool) -> bool {
         self.loud = self.loud.max(out.abs());
         self.limit = self.limit.max(limit);
         self.raw = self.raw.max(raw.abs());
         self.square += out * out;
+        self.mic += x * x;
         self.sum += x;
         self.count += 1;
         if self.count < self.skip {
@@ -242,6 +274,7 @@ impl Howl {
         // Quieter than this it does nobody harm yet.
         let heard = self.loud > 0.01;
         self.pressed = if heard && (self.limit < 0.7 || self.raw > 0.95) { self.pressed + 1 } else { 0 };
+        self.limited = if heard && self.limit < 0.7 { self.limited + 1 } else { 0 };
         let level = to_db((self.square / (HOP as f32 * self.skip as f32)).sqrt());
         if level > -38.0 && (self.even == 0 || (level - self.mean).abs() < 1.5) {
             self.even += 1;
@@ -249,16 +282,29 @@ impl Howl {
         } else {
             self.even = 0;
         }
-        (self.loud, self.limit, self.raw, self.square) = (0.0, 0.0, 0.0, 0.0);
+        let mic = to_db((self.mic / (HOP as f32 * self.skip as f32)).sqrt());
+        if let Some((was, looks)) = &mut self.asked {
+            *looks += 1;
+            if *looks as f32 * HOP as f32 / self.hz > 1.0 {
+                self.fan |= mic > *was - 3.0;
+                self.asked = None;
+            }
+        }
+        (self.loud, self.limit, self.raw, self.square, self.mic) = (0.0, 0.0, 0.0, 0.0, 0.0);
         if heard {
             self.look();
         } else {
             (self.steady, self.alone) = (0, 0);
         }
         let lasted = |n: u32, secs: f32| n as f32 * HOP as f32 / self.hz >= secs;
-        let sure = lasted(self.alone, ALONE) || lasted(self.steady, AMONG) || lasted(self.pressed, PRESSED) || lasted(self.even, EVEN);
+        let certain = lasted(self.alone, ALONE) || lasted(self.steady, AMONG) || lasted(self.pressed, PRESSED) || speakers && lasted(self.limited, PRESSED_ROOM);
+        let even = !self.fan && lasted(self.even, EVEN);
+        if even && !certain {
+            self.asked = Some((mic, 0));
+        }
+        let sure = certain || even;
         if sure {
-            (self.steady, self.alone, self.pressed, self.even) = (0, 0, 0, 0);
+            (self.steady, self.alone, self.pressed, self.limited, self.even) = (0, 0, 0, 0, 0);
         }
         sure
     }
@@ -346,7 +392,7 @@ mod tests {
         (0..(secs * RATE) as usize)
             .filter(|i| {
                 let x = f(*i as f32 / RATE);
-                h.run(x, x, x, 1.0)
+                h.run(x, x, x, 1.0, false)
             })
             .count()
     }
@@ -377,6 +423,13 @@ mod tests {
         assert_eq!(howls(8.0, |t| voice(t, 1.2, 0.05)), 0);
         assert_eq!(howls(8.0, |t| 0.4 * song(t)), 0);
         assert_eq!(howls(8.0, |_| 0.0), 0);
+        // A fan is turned down once at the most, and does not stop the mix.
+        let seed = std::cell::Cell::new(9u32);
+        let fan = howls(60.0, |_| {
+            seed.set(seed.get().wrapping_mul(1_664_525).wrapping_add(1_013_904_223));
+            (seed.get() as f32 / u32::MAX as f32 - 0.5) * 0.3
+        });
+        assert!(fan <= 1, "{fan}");
         // One that dies away, or cannot be heard, is left alone.
         assert_eq!(howls(5.0, |t| 0.3 * (-6.0 * t).exp() * sine(700.0, t)), 0);
         assert_eq!(howls(5.0, |t| 0.005 * sine(700.0, t)), 0);
@@ -442,6 +495,32 @@ mod tests {
                     assert!(wrong < 0.03 && right > 0.8, "dips of {dip}, at {at}, {after}: down {wrong} without and {right} with a voice");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_change_in_the_music_is_no_voice_for_long() {
+        // How much of the music reaches the microphone hangs on what is played: bass hardly does.
+        let bass = |t: f32| match t {
+            _ if t < 15.0 => 20.0,
+            _ if (t % 30.0) < 6.0 => 20.0,
+            // Kick against voices, twice a second.
+            _ if (t % 0.5) < 0.2 => 12.0,
+            _ => 0.0,
+        };
+        for after in [true, false] {
+            let hears = |t: f32, down: f32| (from_db(-25.0 - bass(t) - down) + from_db(-60.0), 0.5 * if after { from_db(-down) } else { 1.0 });
+            let (wrong, _) = evening(120.0, 12.0, |t, down| {
+                let (mic, others) = hears(t, down);
+                (mic, others, false)
+            });
+            assert!(wrong < 0.08, "{after}: down {wrong} of the time");
+            let (_, right) = evening(120.0, 12.0, |t, down| {
+                let (mic, others) = hears(t, down);
+                let sings = t > 40.0 && t < 80.0 && t % 5.0 < 4.0;
+                (mic.max(if sings { from_db(-12.0) } else { 0.0 }), others, sings)
+            });
+            assert!(right > 0.75, "{after}: down {right} with a voice");
         }
     }
 

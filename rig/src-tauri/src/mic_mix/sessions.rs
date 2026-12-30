@@ -5,7 +5,7 @@ use super::duck::{Found, Sessions};
 use std::collections::{HashMap, HashSet};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 use windows::core::{Interface, HSTRING, PWSTR};
-use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
+use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioMeterInformation};
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL};
 
@@ -15,7 +15,9 @@ type Win<T> = windows::core::Result<T>;
 pub struct Mixer {
     output: String,
     /// Kept while a stream is there, so that its volume can be put back without a search.
-    volumes: HashMap<String, ISimpleAudioVolume>,
+    volumes: HashMap<String, (IAudioSessionControl2, ISimpleAudioVolume)>,
+    /// Only ever read: how loud that output is set, which is part of how loud the room gets.
+    main: Option<IAudioEndpointVolume>,
     /// The others on the output that is meant, to hear how loud they are.
     meters: HashMap<String, IAudioMeterInformation>,
     /// Whether a stream is Ace Rig's own, asked once for each.
@@ -68,16 +70,20 @@ impl Mixer {
                 // Windows' own sounds have no process of theirs.
                 let system = c.IsSystemSoundsSession().0 == 0;
                 let ours = *self.ours.entry(key.clone()).or_insert_with(|| !system && c.GetProcessId().map_or(true, is_ours));
-                if !self.volumes.contains_key(&key) {
+                // One that ended leaves what was kept of it deaf, even if it began again under
+                // the same name.
+                let ended = self.volumes.get(&key).map(|(c, _)| c.GetState().map_or(true, |s| s == AudioSessionStateExpired));
+                if ended != Some(false) {
                     let Ok(v) = c.cast::<ISimpleAudioVolume>() else { continue };
-                    self.volumes.insert(key.clone(), v);
+                    self.volumes.insert(key.clone(), (c.clone(), v));
+                    self.meters.remove(&key);
                 }
                 if !ours && !self.meters.contains_key(&key) {
                     if let Ok(m) = c.cast::<IAudioMeterInformation>() {
                         self.meters.insert(key.clone(), m);
                     }
                 }
-                out.push(Found { key, id, sounding: state == AudioSessionStateActive, ours });
+                out.push(Found { key, id, sounding: state == AudioSessionStateActive, ours, again: ended == Some(true) });
             }
         }
         Ok(())
@@ -88,6 +94,7 @@ impl Sessions for Mixer {
     fn aim(&mut self, output: &str) {
         self.output = output.into();
         self.meters.clear();
+        self.main = None;
     }
 
     fn look(&mut self, everywhere: bool) -> Option<Vec<Found>> {
@@ -104,10 +111,15 @@ impl Sessions for Mixer {
                     }
                 }
                 self.meters.retain(|k, _| heard.contains(k));
+                let there: HashSet<&String> = out.iter().map(|f| &f.key).chain(&heard).collect();
+                self.volumes.retain(|k, _| there.contains(k));
                 return Some(out);
             }
             let d = all.GetDevice(&HSTRING::from(&self.output)).ok()?;
             self.on(&d, &mut out).ok()?;
+            if self.main.is_none() {
+                self.main = d.Activate(CLSCTX_ALL, None).ok();
+            }
         }
         let there: HashSet<&String> = out.iter().map(|f| &f.key).collect();
         self.volumes.retain(|k, _| there.contains(k));
@@ -117,16 +129,20 @@ impl Sessions for Mixer {
     }
 
     fn get(&self, key: &str) -> Option<f32> {
-        unsafe { self.volumes.get(key)?.GetMasterVolume().ok() }
+        unsafe { self.volumes.get(key)?.1.GetMasterVolume().ok() }
     }
 
     fn set(&self, key: &str, to: f32) -> bool {
-        self.volumes.get(key).is_some_and(|v| unsafe { v.SetMasterVolume(to, std::ptr::null()) }.is_ok())
+        self.volumes.get(key).is_some_and(|(_, v)| unsafe { v.SetMasterVolume(to, std::ptr::null()) }.is_ok())
     }
 
     fn peak(&self) -> Option<f32> {
         let all: Vec<f32> = self.meters.values().filter_map(|m| unsafe { m.GetPeakValue() }.ok()).collect();
+        let main = self.main.as_ref().map_or(1.0, |m| unsafe {
+            let muted = m.GetMute().is_ok_and(|m| m.as_bool());
+            if muted { 0.0 } else { m.GetMasterVolumeLevel().map_or(1.0, super::dsp::from_db) }
+        });
         // Nobody there is silence. Nobody who answers is not.
-        (self.meters.is_empty() || !all.is_empty()).then(|| all.into_iter().fold(0.0, f32::max))
+        (self.meters.is_empty() || !all.is_empty()).then(|| all.into_iter().fold(0.0, f32::max) * main)
     }
 }

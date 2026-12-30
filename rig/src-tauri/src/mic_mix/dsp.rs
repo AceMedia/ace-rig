@@ -484,7 +484,7 @@ impl Chain {
             let (a, b) = self.reverb.run(x, v.reverb);
             (*l, *r) = self.limiter.run(a * self.level, b * self.level);
             out_peak = out_peak.max(l.abs()).max(r.abs());
-            howling |= self.howl.run(raw, plain, l.abs().max(r.abs()), self.limiter.gain);
+            howling |= self.howl.run(raw, plain, l.abs().max(r.abs()), self.limiter.gain, v.speakers);
             let made_up = if self.gate.open { (curve.makeup - self.compressor.now).max(0.0) } else { 0.0 };
             least = least.max(made_up - to_db(self.limiter.gain));
         }

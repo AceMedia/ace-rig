@@ -19,7 +19,7 @@
 
 use super::dsp::{from_db, Shared};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{mpsc, Arc, Mutex};
@@ -42,6 +42,8 @@ pub struct Found {
     pub sounding: bool,
     /// Ace Rig's own, which is never turned down.
     pub ours: bool,
+    /// It ended and began again under the same name since the last look.
+    pub again: bool,
 }
 
 /// Windows' mixer. A stand-in takes its place in the tests.
@@ -63,6 +65,9 @@ pub struct Kept {
     id: String,
     /// Its volume before it was turned down.
     base: f32,
+    /// Other streams of the program that were there with it, and so have volumes of their own.
+    #[serde(default)]
+    others: Vec<String>,
     /// When, in seconds since 1970.
     at: u64,
 }
@@ -105,7 +110,7 @@ impl Held {
     /// It is low, or was a moment ago: a new stream of the same program may still have started
     /// with that volume, and a program that has just closed may have left it behind.
     fn lately(&self, now: u64) -> bool {
-        !self.theirs && self.low.is_some_and(|t| now.saturating_sub(t) <= LATELY)
+        !self.theirs && (self.set < self.base || self.low.is_some_and(|t| now.saturating_sub(t) <= LATELY))
     }
 }
 
@@ -119,7 +124,8 @@ pub struct Ducker<S: Sessions, K: Store> {
     held: Vec<Held>,
     /// Turned down and gone before they were put back.
     lost: Vec<Kept>,
-    seen: HashSet<String>,
+    /// Each stream of the last look, with its program.
+    seen: HashMap<String, String>,
     /// None until it could be read: what is there must not be written over.
     on_disk: Option<Vec<Kept>>,
     /// It is to be down now.
@@ -130,7 +136,7 @@ pub struct Ducker<S: Sessions, K: Store> {
 
 impl<S: Sessions, K: Store> Ducker<S, K> {
     pub fn new(sessions: S, store: K, now: u64) -> Self {
-        let mut d = Ducker { sessions, store, held: Vec::new(), lost: Vec::new(), seen: HashSet::new(), on_disk: None, down: false, safe: true };
+        let mut d = Ducker { sessions, store, held: Vec::new(), lost: Vec::new(), seen: HashMap::new(), on_disk: None, down: false, safe: true };
         d.read(now);
         d
     }
@@ -167,15 +173,21 @@ impl<S: Sessions, K: Store> Ducker<S, K> {
         self.look(now);
     }
 
+    fn keep(&self, h: &Held, at: u64) -> Kept {
+        let mut others: Vec<String> = self.seen.iter().filter(|(key, id)| **id == h.id && **key != h.key).map(|(key, _)| key.clone()).collect();
+        others.sort();
+        Kept { key: h.key.clone(), id: h.id.clone(), base: h.base, others, at }
+    }
+
     fn write(&mut self, now: u64) {
         self.read(now);
+        let mut all = self.lost.clone();
+        all.extend(self.held.iter().filter(|h| !h.theirs && (self.down || h.lately(now))).map(|h| self.keep(h, now)));
+        let same = |a: &Kept, b: &Kept| (&a.key, a.base, &a.others) == (&b.key, b.base, &b.others);
         let Some(on_disk) = &mut self.on_disk else {
             self.safe = false;
             return;
         };
-        let mut all = self.lost.clone();
-        all.extend(self.held.iter().filter(|h| !h.theirs && (self.down || h.lately(now))).map(|h| Kept { key: h.key.clone(), id: h.id.clone(), base: h.base, at: now }));
-        let same = |a: &Kept, b: &Kept| a.key == b.key && a.base == b.base;
         if all.len() == on_disk.len() && all.iter().zip(on_disk.iter()).all(|(a, b)| same(a, b)) {
             self.safe = true;
             return;
@@ -189,11 +201,14 @@ impl<S: Sessions, K: Store> Ducker<S, K> {
     /// Puts back what was lost and has turned up again, among `found`.
     fn mend(&mut self, found: &[Found]) {
         let (sessions, held) = (&self.sessions, &self.held);
+        // The newest first: that is the volume Windows remembers of a program.
+        self.lost.reverse();
         self.lost.retain(|k| {
-            // The same stream, if it is still there. If not, any new one of that program.
+            // The same stream, if it is still there. If not, any of that program that has come
+            // since.
             let same = found.iter().any(|f| f.key == k.key);
             let mut left = true;
-            for f in found.iter().filter(|f| if same { f.key == k.key } else { f.id == k.id }) {
+            for f in found.iter().filter(|f| if same { f.key == k.key } else { f.id == k.id && !k.others.contains(&f.key) }) {
                 if held.iter().any(|h| h.key == f.key) {
                     continue;
                 }
@@ -206,6 +221,7 @@ impl<S: Sessions, K: Store> Ducker<S, K> {
             }
             left
         });
+        self.lost.reverse();
     }
 
     /// Sees who plays now: every half second, so that a program that starts in the middle of a
@@ -214,15 +230,19 @@ impl<S: Sessions, K: Store> Ducker<S, K> {
         let Some(found) = self.sessions.look(false) else { return };
         self.mend(&found);
         for f in &found {
-            if self.held.iter().any(|h| h.key == f.key) {
+            let Some(v) = self.sessions.get(&f.key) else { continue };
+            if let Some(h) = self.held.iter_mut().find(|h| h.key == f.key) {
+                // What it was given meanwhile went nowhere, and it began with a low volume.
+                if f.again && h.lately(now) && is_low(v, h.base) {
+                    (h.set, h.low) = (v, Some(now));
+                }
                 continue;
             }
-            let Some(v) = self.sessions.get(&f.key) else { continue };
             // A new stream of a program that is low starts as low. What it goes back to is what
             // the other one goes back to: the one it is most like, if there are several.
             let near = |h: &&Held| ((h.set - v).abs() * 1e6) as u32;
             let from = self.held.iter().filter(|h| h.id == f.id && h.lately(now) && is_low(v, h.base)).min_by_key(near).map(|h| h.base);
-            let base = from.filter(|_| !self.seen.contains(&f.key));
+            let base = from.filter(|_| !self.seen.contains_key(&f.key));
             if f.ours {
                 if let Some(base) = base {
                     self.sessions.set(&f.key, base);
@@ -236,7 +256,7 @@ impl<S: Sessions, K: Store> Ducker<S, K> {
         for h in gone {
             self.lose(h, now);
         }
-        self.seen = found.into_iter().map(|f| f.key).collect();
+        self.seen = found.into_iter().map(|f| (f.key, f.id)).collect();
         self.write(now);
     }
 
@@ -244,8 +264,8 @@ impl<S: Sessions, K: Store> Ducker<S, K> {
     /// put back after it: then that is the volume Windows remembers.
     fn lose(&mut self, h: Held, now: u64) {
         if h.lately(now) && !self.held.iter().any(|o| o.id == h.id && !o.theirs && o.low.is_some()) {
-            self.lost.retain(|k| k.id != h.id);
-            self.lost.push(Kept { key: h.key, id: h.id, base: h.base, at: now });
+            self.lost.retain(|k| k.key != h.key);
+            self.lost.push(self.keep(&h, now));
         }
     }
 
@@ -326,7 +346,7 @@ impl Store for File {
         match std::fs::read_to_string(&self.0) {
             // It is written whole, so what makes no sense is not from here.
             Ok(t) => Some(serde_json::from_str(&t).unwrap_or_default()),
-            Err(e) => (e.kind() != std::io::ErrorKind::PermissionDenied && e.raw_os_error() != Some(32)).then(Vec::new),
+            Err(e) => matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidData).then(Vec::new),
         }
     }
 
@@ -539,6 +559,7 @@ mod tests {
         sounding: bool,
         output: String,
         ours: bool,
+        again: bool,
     }
 
     #[derive(Default)]
@@ -550,6 +571,8 @@ mod tests {
         full: bool,
         locked: bool,
         blind: bool,
+        /// Volumes cannot be set, as on a device that is going.
+        stuck: bool,
         /// Each volume that was set, and what was on disk by then.
         sets: Vec<(String, f32, Vec<Kept>)>,
         aim: String,
@@ -565,7 +588,7 @@ mod tests {
             let id = key.split('#').next().unwrap().to_string();
             let mut w = self.0.borrow_mut();
             let volume = *w.remembers.entry(id.clone()).or_insert(volume);
-            w.all.insert(key.into(), One { id, volume, sounding: true, output: "phones".into(), ours: false });
+            w.all.insert(key.into(), One { id, volume, sounding: true, output: "phones".into(), ours: false, again: false });
         }
         fn with(&self, key: &str, f: impl FnOnce(&mut One)) {
             f(self.0.borrow_mut().all.get_mut(key).unwrap());
@@ -600,13 +623,16 @@ mod tests {
         }
         fn look(&mut self, everywhere: bool) -> Option<Vec<Found>> {
             let w = self.0.borrow();
-            (!w.blind).then(|| w.all.iter().filter(|(_, s)| everywhere || w.aim == s.output).map(|(k, s)| Found { key: k.clone(), id: s.id.clone(), sounding: s.sounding, ours: s.ours }).collect())
+            (!w.blind).then(|| w.all.iter().filter(|(_, s)| everywhere || w.aim == s.output).map(|(k, s)| Found { key: k.clone(), id: s.id.clone(), sounding: s.sounding, ours: s.ours, again: s.again }).collect())
         }
         fn get(&self, key: &str) -> Option<f32> {
             self.0.borrow().all.get(key).map(|s| s.volume)
         }
         fn set(&self, key: &str, to: f32) -> bool {
             let mut w = self.0.borrow_mut();
+            if w.stuck {
+                return false;
+            }
             let disk = w.disk.clone();
             w.sets.push((key.into(), to, disk));
             let Some(s) = w.all.get_mut(key) else { return false };
@@ -871,6 +897,80 @@ mod tests {
     }
 
     #[test]
+    fn a_device_that_takes_its_time_to_go_is_not_forgotten() {
+        let (w, mut d) = with(&[("spotify", 0.8)]);
+        down(&mut d, 12.0, 0);
+        w.0.borrow_mut().stuck = true;
+        for now in 1..20 {
+            d.step(0.0, now);
+            d.look(now);
+        }
+        assert_eq!(w.disk(), 1);
+        w.0.borrow_mut().blind = true;
+        d.end(5_000);
+        assert_eq!(w.disk(), 1);
+        (w.0.borrow_mut().stuck, w.0.borrow_mut().blind) = (false, false);
+        d.search(5_001);
+        assert_eq!((w.at("spotify"), w.disk()), (0.8, 0));
+    }
+
+    #[test]
+    fn two_streams_that_go_together_both_come_back_to_their_own() {
+        let (w, mut d) = with(&[("game#a", 0.8), ("game#b", 0.3)]);
+        w.hand("game#b", 0.3);
+        d.step(0.0, 0);
+        down(&mut d, 12.0, 1);
+        let low = (w.at("game#a"), w.at("game#b"));
+        let gone = std::mem::take(&mut w.0.borrow_mut().all);
+        d.look(1);
+        d.end(1);
+        assert_eq!(w.disk(), 2);
+        w.0.borrow_mut().all = gone;
+        assert_eq!((w.at("game#a"), w.at("game#b")), low);
+        d.search(9);
+        assert_eq!((w.at("game#a"), w.at("game#b"), w.disk()), (0.8, 0.3, 0));
+    }
+
+    #[test]
+    fn a_stream_that_was_there_all_along_says_nothing_about_one_that_went() {
+        // Also after a crash, when only the file knows.
+        for crash in [false, true] {
+            let (w, mut d) = with(&[("game#a", 0.8), ("game#b", 0.8)]);
+            w.with("game#b", |s| s.sounding = false);
+            d.end(0);
+            d.begin("phones", 0);
+            down(&mut d, 12.0, 0);
+            w.gone("game#a");
+            let mut d = if crash {
+                std::mem::forget(d);
+                w.again(5)
+            } else {
+                d.look(1);
+                d.search(5);
+                d
+            };
+            assert!(d.waits() && w.at("game#b") == 0.8);
+            w.add("game#c", 1.0);
+            assert!(w.at("game#c") < 0.3);
+            d.search(6);
+            assert_eq!((w.at("game#c"), d.waits()), (0.8, false));
+        }
+    }
+
+    #[test]
+    fn a_stream_that_began_again_under_its_name_goes_back_too() {
+        let (w, mut d) = with(&[("spotify", 0.8)]);
+        down(&mut d, 12.0, 0);
+        let low = w.at("spotify");
+        d.step(0.0, 1);
+        // All of that went to the old one, and the new one is still low.
+        w.with("spotify", |s| (s.volume, s.again) = (low, true));
+        d.look(1);
+        d.step(0.0, 1);
+        assert_eq!(w.at("spotify"), 0.8);
+    }
+
+    #[test]
     fn nothing_is_turned_down_that_could_not_be_written_down() {
         let w = Fake::default();
         w.add("spotify", 0.8);
@@ -943,7 +1043,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ace-duck-{}", std::process::id()));
         let f = File(dir.join("mic-duck.json"));
         assert!(f.load() == Some(vec![]) && f.save(&[]));
-        let one = Kept { key: "a#1".into(), id: "a".into(), base: 0.723_456_7, at: 5 };
+        let one = Kept { key: "a#1".into(), id: "a".into(), base: 0.723_456_7, others: vec!["a#2".into()], at: 5 };
         assert!(f.save(&[one.clone()]) && f.load() == Some(vec![one]));
         std::fs::write(&f.0, "[{").unwrap();
         assert_eq!(f.load(), Some(vec![]));

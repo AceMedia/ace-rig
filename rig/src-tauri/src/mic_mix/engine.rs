@@ -245,7 +245,9 @@ impl<L: Layer> Engine<L> {
         let here = self.live.as_ref().map(|l| self.meant_for(&l.output));
         let moved = level && here != Some(false);
         if moved {
-            (self.alone, self.howled) = (false, false);
+            self.alone = false;
+            // Moved while nothing plays, it says nothing about what howled.
+            self.howled = here.is_none() && (self.howled || self.shared.howls() > 0);
         }
         self.held = self.holds(here);
         self.shared.set(self.set.values(self.level()));
@@ -771,6 +773,14 @@ mod tests {
         e.stop();
         e.start(700, false);
         assert_eq!((e.state().held_low, e.shared.values().monitor), (Some(5), 0.05f32.powi(2)));
+        // Nor does a level that was moved while nobody could hear it.
+        e.stop();
+        e.set(MicMix { monitor: 79, ..loud() }, true, 750);
+        e.start(800, false);
+        assert_eq!(e.state().held_low, Some(LOW));
+        e.set(MicMix { monitor: 10, level_for: "phones".into(), ..loud() }, true, 850);
+        e.shared.howl();
+        e.tick(900);
         // Now and then in the course of an evening is no reason to stop.
         for i in 1..=5 {
             e.shared.howl();

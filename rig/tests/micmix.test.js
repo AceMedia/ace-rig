@@ -177,6 +177,35 @@ test('what the dashboard changes shows here, but not under a finger', async () =
   assert.equal(duck.value, '10');
 });
 
+test('a drag cut short by another output is saved as far as it was heard', async () => {
+  const c = await card({ state: ON }), s = c.named('How loud you hear yourself');
+  s.matches = () => true;
+  s.value = '40'; s.oninput(); await wait(5);
+  c.heard['mic-mix']({ payload: { ...ON, output: 'Speakers', output_id: 'sp' } });
+  s.value = '50'; s.oninput(); s.onchange(); await wait(120);
+  assert.deepEqual(c.sent('mic_mix_change'), [{ change: { monitor: 40 }, keep: false, heard: 'p1' }, { change: {}, keep: true, heard: null }]);
+});
+
+test('an arrow key goes on from where it was, and a slider let go unmoved shows what came meanwhile', async () => {
+  const c = await card({ set: { ...SET, monitor: 80 }, state: { ...ON, held_low: 20 } }), s = c.named('How loud you hear yourself'), duck = c.named('How far the music goes down while you sing');
+  s.value = '21'; s.oninput(); s.onchange(); await wait(5);
+  assert.equal(s.value, '21', 'before the core has said that it is no longer held');
+  duck.matches = () => true;
+  c.heard['mic-mix-settings']({ payload: { ...SET, monitor: 21, duck: 7 } });
+  assert.equal(String(duck.value), '0');
+  duck.matches = () => false; duck.onpointerup(); await wait(70);
+  assert.equal(duck.value, '7');
+});
+
+test('what another window changes while something is on its way is not lost', async () => {
+  const c = await card({ slow: 20 }), r = c.named('Reverb');
+  r.checked = true; r.onchange(); await wait(40);
+  const g = c.named('Noise gate'); g.checked = false; g.onchange();
+  c.heard['mic-mix-settings']({ payload: { ...SET, reverb: true, gate: false, duck: 5 } });
+  assert.equal(String(c.named('How far the music goes down while you sing').value), '0');
+  await wait(5);
+});
+
 test('a howl under a finger is not undone by what is left of the press', async () => {
   const c = await card({ set: { ...SET, monitor: 80 }, state: ON }), s = c.named('How loud you hear yourself');
   s.matches = () => true;
