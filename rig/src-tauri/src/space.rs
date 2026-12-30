@@ -77,6 +77,8 @@ pub struct Seen {
     pub sized: &'static str,
     /// The pixels it has across and down. Nothing for a screen that is away.
     pub pixels: (i32, i32),
+    /// The width and height the screen itself says it has, when it says.
+    pub reports: Option<(f64, f64)>,
     #[serde(flatten)]
     pub panel: Panel,
 }
@@ -92,7 +94,10 @@ pub fn edid_size(edid: &[u8]) -> Option<(f64, f64)> {
     if edid.len() < 128 || edid[..8] != [0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0] {
         return None;
     }
-    let fits = |w: f64, h: f64| (w >= WIDTHS.0 && h >= WIDTHS.0 && w <= 5000.0 && h <= 5000.0).then_some((w, h));
+    // Some televisions, projectors and adapters put the picture's shape where the size goes:
+    // 16 by 9 or 16 by 10, in one unit or another. Those are not sizes.
+    let shape = |w: f64, h: f64| [(16.0, 9.0), (16.0, 10.0), (4.0, 3.0), (5.0, 4.0)].iter().any(|(a, b)| [10.0, 100.0].iter().any(|k| w == a * k && h == b * k));
+    let fits = |w: f64, h: f64| (w >= WIDTHS.0 && h >= WIDTHS.0 && w <= 5000.0 && h <= 5000.0 && !shape(w, h)).then_some((w, h));
     // The first detailed timing: a pixel clock that is not zero marks it as one.
     let exact = (edid[54] != 0 || edid[55] != 0)
         .then(|| (f64::from(u16::from(edid[66]) | (u16::from(edid[68] >> 4) << 8)), f64::from(u16::from(edid[67]) | (u16::from(edid[68] & 0x0f) << 8))))
@@ -181,17 +186,22 @@ impl Space {
     pub fn seen(&self, places: &[Place], sizes: Sizes) -> Vec<Seen> {
         let mut out: Vec<Seen> = places
             .iter()
-            .map(|p| {
+            .zip(laid(places, sizes))
+            .map(|(p, own)| {
                 let kept = self.screens.get(&p.id);
-                let mut panel = kept.cloned().unwrap_or_else(|| own(p, places, sizes));
+                let mut panel = kept.cloned().unwrap_or(own);
                 panel.name = p.name.clone();
-                let sized = if kept.is_some() { "set" } else if sizes(&p.id).is_some() { "screen" } else { "guessed" };
-                Seen { id: p.id.clone(), here: true, set: kept.is_some(), main: p.main, sized, pixels: (p.rect.2 - p.rect.0, p.rect.3 - p.rect.1), panel }
+                // A kept screen has a size of the user's only if it is neither what the screen
+                // says nor the guess: moving a screen keeps its size as it was.
+                let (reports, guess) = (said(p, sizes), guessed(p));
+                let is = |size: (f64, f64)| (panel.width - size.0).abs() < 0.5 && (panel.height - size.1).abs() < 0.5;
+                let sized = if reports.is_some_and(is) { "screen" } else if is(guess) { "guessed" } else { "set" };
+                Seen { id: p.id.clone(), here: true, set: kept.is_some(), main: p.main, sized, pixels: (p.rect.2 - p.rect.0, p.rect.3 - p.rect.1), reports, panel }
             })
             .collect();
         for (id, panel) in &self.screens {
             if !places.iter().any(|p| &p.id == id) {
-                out.push(Seen { id: id.clone(), here: false, set: true, main: false, sized: "set", pixels: (0, 0), panel: panel.clone() });
+                out.push(Seen { id: id.clone(), here: false, set: true, main: false, sized: "set", pixels: (0, 0), reports: None, panel: panel.clone() });
             }
         }
         out
@@ -207,32 +217,93 @@ impl Space {
     }
 }
 
-/// Where the Windows arrangement puts a screen: flat on the wall, measured from the middle of
-/// the main screen. It is as big as it says it is, or a pixel is 1/96 inch when it does not
-/// say. Screens that touch in the Windows arrangement touch in the room, whatever their sizes:
-/// the way between two middles is measured half in the one screen's pixels and half in the
-/// other's.
-pub fn own(place: &Place, places: &[Place], sizes: Sizes) -> Panel {
-    let middle = |r: (i32, i32, i32, i32)| ((r.0 + r.2) as f64 / 2.0, (r.1 + r.3) as f64 / 2.0);
-    let pixels = |r: (i32, i32, i32, i32)| (f64::from(r.2 - r.0).max(1.0), f64::from(r.3 - r.1).max(1.0));
-    let real = |p: &Place| sizes(&p.id).unwrap_or_else(|| (pixels(p.rect).0 * MM_PER_PIXEL, pixels(p.rect).1 * MM_PER_PIXEL));
-    let first = places.iter().find(|p| p.main).or(places.first()).unwrap_or(place);
-    let (main, (cx, cy)) = (middle(first.rect), middle(place.rect));
-    let ((mw, mh), (pw, ph)) = (pixels(first.rect), pixels(place.rect));
-    let ((mrw, mrh), (width, height)) = (real(first), real(place));
-    let mut panel = Panel {
-        name: place.name.clone(),
-        x: (cx - main.0) * (mrw + width) / (mw + pw),
-        // Windows counts down the screen, the room counts up.
-        y: (main.1 - cy) * (mrh + height) / (mh + ph),
-        width,
-        height,
-        ..Default::default()
-    };
-    panel.tidy();
-    panel
+fn pixels(p: &Place) -> (f64, f64) {
+    (f64::from(p.rect.2 - p.rect.0).max(1.0), f64::from(p.rect.3 - p.rect.1).max(1.0))
 }
 
+/// A screen's size when nothing says: a pixel is 1/96 inch.
+fn guessed(p: &Place) -> (f64, f64) {
+    (pixels(p).0 * MM_PER_PIXEL, pixels(p).1 * MM_PER_PIXEL)
+}
+
+/// The size a screen says it has, the way up it is now: a screen turned on its side in
+/// Windows still reports itself lying down.
+fn said(p: &Place, sizes: Sizes) -> Option<(f64, f64)> {
+    let ((w, h), (pw, ph)) = (sizes(&p.id)?, pixels(p));
+    Some(if (w > h) != (pw > ph) && w != h && pw != ph { (h, w) } else { (w, h) })
+}
+
+/// Where the Windows arrangement puts each screen: flat on the wall, with the middle of the
+/// main screen as the middle of the room. A screen is as big as it says it is, or a pixel is
+/// 1/96 inch when it does not say. Screens that touch in the Windows arrangement touch in the
+/// room, whatever their sizes: each is hung on a neighbour that already has its place,
+/// starting from the main screen.
+pub fn laid(places: &[Place], sizes: Sizes) -> Vec<Panel> {
+    let middle = |p: &Place| (f64::from(p.rect.0 + p.rect.2) / 2.0, f64::from(p.rect.1 + p.rect.3) / 2.0);
+    let real: Vec<(f64, f64)> = places.iter().map(|p| said(p, sizes).unwrap_or_else(|| guessed(p))).collect();
+    // How far apart two middles are along one line, the way between them measured half in the
+    // one screen's pixels and half in the other's.
+    let between = |pixels_apart: f64, a: (f64, f64), b: (f64, f64)| pixels_apart * (a.0 + b.0) / (a.1 + b.1);
+    let first = places.iter().position(|p| p.main).unwrap_or(0);
+    let mut at: Vec<Option<(f64, f64)>> = vec![None; places.len()];
+    if let Some(spot) = at.get_mut(first) {
+        *spot = Some((0.0, 0.0));
+    }
+    loop {
+        let mut hung = false;
+        for i in 0..places.len() {
+            if at[i].is_some() {
+                continue;
+            }
+            for j in 0..places.len() {
+                let Some((jx, jy)) = at[j] else { continue };
+                let (a, b) = (places[i].rect, places[j].rect);
+                let ((ax, ay), (bx, by)) = (middle(&places[i]), middle(&places[j]));
+                let ((apw, aph), (bpw, bph)) = (pixels(&places[i]), pixels(&places[j]));
+                let (beside, stacked) = (a.1 < b.3 && b.1 < a.3, a.0 < b.2 && b.0 < a.2);
+                // Along the shared edge the two keep their offset; across it they touch. Windows
+                // counts down the screen, the room counts up.
+                let y = jy - between(ay - by, (real[i].1, aph), (real[j].1, bph));
+                let x = jx + between(ax - bx, (real[i].0, apw), (real[j].0, bpw));
+                let (half_w, half_h) = ((real[i].0 + real[j].0) / 2.0, (real[i].1 + real[j].1) / 2.0);
+                let spot = if beside && a.0 == b.2 {
+                    Some((jx + half_w, y))
+                } else if beside && a.2 == b.0 {
+                    Some((jx - half_w, y))
+                } else if stacked && a.1 == b.3 {
+                    Some((x, jy - half_h))
+                } else if stacked && a.3 == b.1 {
+                    Some((x, jy + half_h))
+                } else {
+                    None
+                };
+                if spot.is_some() {
+                    at[i] = spot;
+                    hung = true;
+                    break;
+                }
+            }
+        }
+        if !hung {
+            break;
+        }
+    }
+    places
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            // One that touches nothing is measured straight from the main screen.
+            let (x, y) = at[i].unwrap_or_else(|| {
+                let ((ax, ay), (bx, by)) = (middle(p), middle(&places[first]));
+                let ((apw, aph), (bpw, bph)) = (pixels(p), pixels(&places[first]));
+                (between(ax - bx, (real[i].0, apw), (real[first].0, bpw)), -between(ay - by, (real[i].1, aph), (real[first].1, bph)))
+            });
+            let mut panel = Panel { name: p.name.clone(), x, y, width: real[i].0, height: real[i].1, ..Default::default() };
+            panel.tidy();
+            panel
+        })
+        .collect()
+}
 /// Settings that hold something else under this name still load, with the room as it comes.
 pub fn lenient<'de, D: Deserializer<'de>>(d: D) -> Result<Space, D::Error> {
     let v = serde_json::Value::deserialize(d)?;
@@ -284,8 +355,11 @@ mod tests {
         assert_eq!(edid_size(&edid((60, 34), Some((597, 336)))), Some((597.0, 336.0)), "to the millimetre when it gives that");
         assert_eq!(edid_size(&edid((60, 34), None)), Some((600.0, 340.0)), "else in whole centimetres");
         assert_eq!(edid_size(&edid((0, 0), None)), None, "a projector gives nothing");
-        assert_eq!(edid_size(&edid((16, 9), Some((16, 9)))), Some((160.0, 90.0)), "exact figures too small to be a screen are passed over for the summary");
-        assert_eq!(edid_size(&edid((16, 9), Some((1600, 900)))), Some((1600.0, 900.0)));
+        assert_eq!(edid_size(&edid((52, 32), Some((16, 9)))), Some((520.0, 320.0)), "exact figures too small to be a screen are passed over for the summary");
+        for shape in [edid((16, 9), None), edid((16, 9), Some((1600, 900))), edid((16, 10), Some((160, 100))), edid((0, 0), Some((1600, 900)))] {
+            assert_eq!(edid_size(&shape), None, "the shape of the picture is not a size");
+        }
+        assert_eq!(edid_size(&edid((0, 0), Some((1771, 996)))), Some((1771.0, 996.0)), "a big television");
         assert_eq!(edid_size(&[0; 64]), None);
         let mut bad = edid((60, 34), None);
         bad[0] = 1;
@@ -312,6 +386,16 @@ mod tests {
         assert!(near(tall.panel.x + tall.panel.width / 2.0, -main.panel.width / 2.0), "the tall one still ends where the main one begins");
         assert!(near(right.panel.x - right.panel.width / 2.0, main.panel.width / 2.0));
         assert!(near(touch.panel.y + touch.panel.height / 2.0, -main.panel.height / 2.0), "and the one below still hangs from its bottom edge");
+        // Moved but not sized, a screen still goes by what it says, or by the guess.
+        let mut space = Space::default();
+        space.screens.insert("main".into(), Panel { x: 40.0, width: 597.0, height: 336.0, ..Default::default() });
+        space.screens.insert("touch".into(), Panel { z: 90.0, width: 1920.0 * MM_PER_PIXEL, height: 720.0 * MM_PER_PIXEL, ..Default::default() });
+        // One placed before screens were asked their size keeps the old guess, and says so.
+        space.screens.insert("tall".into(), Panel { width: 2560.0 * MM_PER_PIXEL, height: 2880.0 * MM_PER_PIXEL, ..Default::default() });
+        let moved = space.seen(&desk(), &says);
+        let by = |id: &str| moved.iter().find(|s| s.id == id).unwrap();
+        assert_eq!((by("main").sized, by("touch").sized, by("tall").sized), ("screen", "guessed", "guessed"));
+        assert_eq!((by("tall").reports, by("touch").reports), (Some((440.0, 495.0)), None));
         // Once placed it is as the user set it, whatever the screen says.
         let mut space = Space::default();
         space.screens.insert("main".into(), Panel { width: 700.0, height: 400.0, ..Default::default() });
@@ -334,6 +418,25 @@ mod tests {
         assert!(near(tall.x + tall.width / 2.0, main.x - main.width / 2.0));
         assert!(near(tall.y, (720.0 - 831.0) * MM_PER_PIXEL));
         assert!(seen.iter().all(|s| s.panel.yaw == 0.0 && s.panel.pitch == 0.0 && s.panel.roll == 0.0 && s.panel.z == 0.0));
+    }
+
+    #[test]
+    fn screens_in_a_row_touch_each_other_whatever_their_sizes() {
+        // Three in a row, each 600 mm wide, the middle one with twice the pixels; and a small
+        // one under the last, which touches only that.
+        let row = vec![place("a", (0, 0, 1920, 1080), true), place("b", (1920, 0, 5760, 1080), false), place("c", (5760, 0, 7680, 1080), false), place("d", (5760, 1080, 7680, 2160), false)];
+        let says = |id: &str| (id != "d").then_some((600.0, 337.5));
+        let in_a_row = laid(&row, &says);
+        assert!(near(in_a_row[1].x - 300.0, in_a_row[0].x + 300.0) && near(in_a_row[2].x - 300.0, in_a_row[1].x + 300.0), "{} {} {}", in_a_row[0].x, in_a_row[1].x, in_a_row[2].x);
+        assert!(near(in_a_row[3].y + in_a_row[3].height / 2.0, in_a_row[2].y - in_a_row[2].height / 2.0), "the one below hangs from the one above it");
+        // A screen turned on its side in Windows still says it is lying down.
+        let turned = vec![place("a", (0, 0, 1080, 1920), true)];
+        let lying = |_: &str| Some((597.0, 336.0));
+        let seen = Space::default().seen(&turned, &lying);
+        assert_eq!((seen[0].panel.width, seen[0].panel.height, seen[0].reports), (336.0, 597.0, Some((336.0, 597.0))));
+        // One that touches nothing is still put somewhere sensible.
+        let apart = vec![place("a", (0, 0, 1920, 1080), true), place("b", (3000, 0, 4920, 1080), false)];
+        assert!(near(laid(&apart, &none)[1].x, 3000.0 * MM_PER_PIXEL));
     }
 
     #[test]

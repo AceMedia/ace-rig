@@ -325,7 +325,9 @@ const Backdrop = (() => {
         c.strokeRect(w / 2 - 50 * mm, h / 2 - 50 * up, 100 * mm, 100 * up);
         c.fillStyle = '#3dff8f'; c.fillText('10 cm each way', w / 2 - 50 * mm, h / 2 - 50 * up - text * 0.5);
         // What this screen is taken to be.
-        const lines = Space.told({ ...screen, width: panel.w, height: panel.h }, w, h);
+        // The screen's own pixels: Windows may have this page count in bigger ones.
+        const [across, down] = screen?.pixels?.[0] > 0 ? screen.pixels : [w, h];
+        const lines = Space.told({ ...screen, width: panel.w, height: panel.h }, across, down);
         const left = text * 2.6, top = text * 2.2;
         c.fillStyle = '#0a0f15'; c.globalAlpha = 0.8; c.fillRect(left - text * 0.6, top - text * 1.3, text * 0.62 * Math.max(...lines.map((l) => l.length)) + text * 1.2, text * 1.5 * lines.length + text * 0.5); c.globalAlpha = 1;
         c.fillStyle = '#ffffff';

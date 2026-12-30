@@ -616,14 +616,15 @@ const SPACE_TRIED_FOR: Duration = Duration::from_secs(20);
 
 /// The room the wallpapers draw with: the one being tried if there is one, else the kept one.
 fn space_now(state: &State<AppState>) -> space::Space {
-    let mut tried = SPACE_TRIED.lock().unwrap_or_else(|e| e.into_inner());
-    if tried.as_ref().is_some_and(|(_, at)| at.elapsed() > SPACE_TRIED_FOR) {
-        *tried = None;
-    }
-    match tried.as_ref() {
-        Some((space, _)) => space.clone(),
-        None => state.settings.lock().unwrap().space.clone(),
-    }
+    // The one lock is let go before the other is taken: `space_set` takes them the other way.
+    let tried = {
+        let mut tried = SPACE_TRIED.lock().unwrap_or_else(|e| e.into_inner());
+        if tried.as_ref().is_some_and(|(_, at)| at.elapsed() > SPACE_TRIED_FOR) {
+            *tried = None;
+        }
+        tried.as_ref().map(|(space, _)| space.clone())
+    };
+    tried.unwrap_or_else(|| state.settings.lock().unwrap().space.clone())
 }
 
 /// The place in the room of the screen the asking wallpaper window fills, and where the person

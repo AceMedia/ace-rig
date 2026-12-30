@@ -344,7 +344,13 @@ function linesOf(list) {
 test('the alignment guide is not a wallpaper to pick, and draws on every screen of the room', () => {
   const { Backdrop } = stage();
   assert.ok(!Backdrop.names().some(([name]) => name === 'guide'));
-  for (const screen of ROOM) assert.ok(guideOn(screen).filter((d) => d.kind === 'stroke').length > 20, `on the ${screen[0]} by ${screen[1]} screen`);
+  for (const screen of ROOM) {
+    const colours = new Set(guideOn(screen).filter((d) => d.kind === 'stroke').map((d) => d.colour));
+    assert.ok(colours.has('#3a4a5c') && colours.has('#8fa3b8'), `the wall's squares on the ${screen[0]} by ${screen[1]} screen`);
+    assert.ok(colours.has('#ff5ad1'), 'and a ring');
+  }
+  const main = new Set(guideOn(ROOM[0]).filter((d) => d.kind === 'stroke').map((d) => d.colour));
+  assert.ok(main.has('#ffd23d') && main.has('#3de0ff'), 'eye height and the upright straight ahead, on the screen in front');
 });
 
 test('on a screen flat on the wall the guide\'s squares are 5 cm by the size the screen is set to', () => {
@@ -374,6 +380,8 @@ test('the guide has a ruler in centimetres on each screen, and says what the scr
   assert.ok(words.includes('LG SDQHD'));
   assert.ok(words.includes('60.0 x 30.0 cm, 26.4 inches corner to corner'), words.join(' | '));
   assert.ok(words.includes('2400 x 1200 pixels, 102 to the inch'));
+  // Where Windows has the page count in bigger pixels, the screen's own are what is told.
+  assert.ok(guideOn([1600, 800, flat[2]], { pixels: [2400, 1200] }).some((d) => d.kind === 'text' && d.s === '2400 x 1200 pixels, 102 to the inch'));
   assert.ok(words.includes('Size as the screen reports it'));
   assert.ok(words.includes('10 cm each way'));
 });
