@@ -23,6 +23,7 @@ const DASH_KINDS = {
   assist: { name: 'Assistant', w: 3, h: 2, min: [2, 1], options: [['app', 'Assistant', [['claude', 'Claude'], ['gpt', 'ChatGPT'], ['local', 'Local model']], 'claude']] },
   term: { name: 'Terminal', w: 5, h: 3, min: [3, 2], options: [['shell', 'Shell', [['powershell', 'PowerShell'], ['cmd', 'Command Prompt'], ['wsl', 'WSL']], 'powershell'], ['letters', 'Letters', [['12', 'Small'], ['14', 'Medium'], ['17', 'Large']], '14']] },
   keys: { name: 'Mute and lock', w: 3, h: 1, min: [2, 1], options: [['mute', 'Mute', 'bool', true], ['lock', 'Lock', 'bool', true]] },
+  key: { name: 'Key', w: 1, h: 1, min: [1, 1], options: [] },
 };
 // A month for the calendar tile: its name, the short names of the days from the first day of
 // the week, and whole weeks of days, each with whether it is in the month and whether it is
@@ -106,3 +107,49 @@ function dashNewTile(page, kind, options = {}) {
 }
 // What to add, in the order it is offered: [kind, name, options].
 const DASH_ADDS = [...DASH_METRICS.map(([m, text]) => ['chart', text, { metric: m }]), ...Object.entries(DASH_KINDS).filter(([k]) => k !== 'chart').flatMap(([k, v]) => (k === 'assist' ? [[k, 'Claude', { app: 'claude' }], [k, 'ChatGPT', { app: 'gpt' }]] : [[k, v.name, {}]]))];
+// ---------- a key of your own, one to a tile ----------
+// The icons a key can have, by the names `ICONS` in src-tauri/src/deck.rs keeps: each a sign that
+// the Segoe UI Symbol font draws in one colour.
+const DASH_KEY_ICONS = { play: '\u25b6', pause: '\u23f8', stop: '\u23f9', music: '\u266a', speaker: '\u{1f50a}', mic: '\u{1f3a4}', game: '\u{1f3ae}', film: '\u{1f3ac}', camera: '\u{1f4f7}', chat: '\u{1f4ac}', mail: '\u2709', phone: '\u260e', globe: '\u{1f310}', folder: '\u{1f4c1}', pen: '\u270e', keyboard: '\u2328', gear: '\u2699', home: '\u2302', lock: '\u{1f512}', power: '\u23fb', bolt: '\u26a1', sun: '\u2600', moon: '\u263e', cloud: '\u2601', clock: '\u23f1', flag: '\u2691', star: '\u2605', heart: '\u2665' };
+// The colours a key's face can have, besides the theme's own.
+const DASH_KEY_COLOURS = ['#c0392b', '#d9822b', '#c9a227', '#3f8f4f', '#2a9d8f', '#2f6fb5', '#6c4fc4', '#b0408f', '#5a6068'];
+// What a key does: [value, name, what goes in its field].
+const DASH_KEY_DOES = [['open', 'Opens', 'A program, file or folder'], ['link', 'Web address', 'https://'], ['keys', 'Presses', 'Ctrl+Shift+Esc'], ['rig', 'Ace Rig', '']];
+// What Ace Rig can do from a key, from what the quick panel knows: [what, name] in rows by kind.
+// Nothing here is hard to undo.
+function dashRigChoices(quick) {
+  const p = quick?.power, m = quick?.modes;
+  return [
+    ['Sound and screen', [['mute', 'Mute'], ['lock', 'Lock']]],
+    ['Gaming mode', (m?.modes || []).map((x) => ['mode:' + x.id, x.name])],
+    ['Power mode', p && !p.mode_off ? [['power:efficiency', 'Efficiency'], ['power:balanced', 'Balanced'], ['power:performance', 'Performance']] : []],
+    ['Power plan', (p?.plans || []).map((x) => ['plan:' + x.guid, x.name])],
+  ].filter(([, all]) => all.length);
+}
+// Whether what a key does is on now, so that the key is lit. Only Ace Rig's own actions have a
+// state; null where there is none to show.
+function dashKeyLit(k, quick) {
+  if (k?.does !== 'rig' || !quick) return null;
+  const [kind, id] = [k.what.split(':')[0], k.what.slice(k.what.indexOf(':') + 1)];
+  if (k.what === 'mute') return quick.muted == null ? null : !!quick.muted;
+  if (kind === 'mode') return quick.modes?.active === id;
+  if (kind === 'power') return !quick.power?.mode_off && quick.power?.mode === id;
+  if (kind === 'plan') return !!quick.power?.plans?.some((x) => x.guid === id && x.active);
+  return null;
+}
+// The words on a key that has no name of its own.
+function dashKeyName(k, quick) {
+  if (!k) return 'New key';
+  if (k.name) return k.name;
+  if (k.does === 'rig') return dashRigChoices(quick).flatMap(([, all]) => all).find(([v]) => v === k.what)?.[1] || 'Ace Rig';
+  if (k.does === 'link') return k.what.replace(/^https?:\/\/(www\.)?/, '').split('/')[0] || 'Web address';
+  if (k.does === 'keys') return k.what || 'Shortcut';
+  return k.what.split(/[\\/]/).filter(Boolean).pop()?.replace(/\.(exe|lnk)$/i, '') || 'Key';
+}
+// Arguments as they are written, one to a line, and as they are kept, a list.
+const dashKeyArgs = (text) => text.split('\n').map((a) => a.trim()).filter(Boolean);
+// Dark or light words on a face of this colour.
+function dashKeyInk(colour) {
+  const n = parseInt(colour.slice(1), 16), lum = (0.299 * (n >> 16) + 0.587 * (n >> 8 & 255) + 0.114 * (n & 255)) / 255;
+  return lum > 0.6 ? '#16171a' : '#ffffff';
+}

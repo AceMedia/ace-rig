@@ -381,3 +381,32 @@ body.dash .plan-grid > .cassette-aperture > .btn:last-child { --cassette-top-wid
 body.dash .plan-grid > .cassette-aperture > .btn:nth-child(3) { --cassette-top-width: calc(100% - 10px); --cassette-top-align: left; --cassette-right: color-mix(in srgb, var(--hi) 65%, transparent); }
 :root body.dash .plan-grid.ace-cassette.ace-cassette > .cassette-aperture.cassette-aperture > .btn.btn.btn.btn.btn.btn::before, :root body.dash .plan-grid.ace-cassette.ace-cassette > .cassette-aperture.cassette-aperture > .btn.btn.btn.btn.btn.btn::after, :root body.dash .plan-grid.ace-cassette.ace-cassette > .cassette-aperture.cassette-aperture > .btn.btn.btn.btn.btn.btn > :is(.arc-cap-glow, .arc-cap-sheen) { clip-path: var(--cut) !important; }
 @container (max-height: 300px) { body.dash[data-look="dither"] .dash-tile.kind-power:has(> .plan-two):not(:has(> .mode-dead)).card::after { height: 8px; } }
+/* ---------- a key of your own ----------
+   The tile is only the key: no panel round it, and the key as large as the tile, from one cell
+   to a slab. Its sign and its name are sized by the tile. */
+body.dash .dash-tile.kind-key.card { padding: 0; background: none; border-color: transparent; box-shadow: none; clip-path: none; }
+body.dash .dash-tile.kind-key.card::before, body.dash .dash-tile.kind-key.card::after { content: none; }
+.dash-tile.kind-key > .ace-cassette { margin: 0; flex: 1 1 0; min-height: 0; }
+body.dash .dash-tile.kind-key .ace-cassette > .cassette-aperture > .btn { --key: calc(100cqh - 14px); padding-inline: 4px; }
+.kind-key .btn, .kind-key .btn * { white-space: normal; }
+.key-face { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4cqmin; max-width: 100%; max-height: 100%; overflow: hidden; }
+.key-icon { font-family: "Segoe UI Symbol", "Segoe UI Emoji", sans-serif; font-weight: 400; line-height: 1; }
+.kind-key .key-icon { font-size: clamp(22px, 38cqmin, 110px); }
+.kind-key .key-name { font-size: clamp(12px, 12cqmin, 24px); line-height: 1.12; text-align: center; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.kind-key .key-icon + .key-name { -webkit-line-clamp: 2; }
+/* Too low for both: the sign alone says it. */
+@container (max-height: 80px) { .kind-key .key-icon + .key-name { display: none; } }
+/* A face of the key's own colour, while it is neither lit nor held. */
+body.dash .dash-tile.kind-key .ace-cassette > .cassette-aperture > .btn.btn.own-colour:not([aria-pressed="true"], .arc-key-down, :active), body.dash .dash-tile.kind-key .ace-cassette > .cassette-aperture > .btn.btn.own-colour:not([aria-pressed="true"], .arc-key-down, :active)::before { --face: var(--key-own); --hi: color-mix(in srgb, var(--key-own) 80%, #fff); --lo: color-mix(in srgb, var(--key-own) 70%, #000); color: var(--key-ink); }
+/* One that does nothing yet. */
+.kind-key .btn.unset .key-name { opacity: .6; }
+/* Setting one up. */
+.dash-menu:has(> .key-write) { max-width: min(1010px, calc(100vw - 12px)); }
+.key-write { width: min(980px, calc(100vw - 60px)); grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
+.key-write input { min-height: 56px; }
+.key-write .key-args { grid-column: 1 / -1; min-height: 56px; height: 56px; }
+/* What Ace Rig can do, its kinds side by side where there is room. */
+.key-rig { display: flex; flex-wrap: wrap; gap: 10px 22px; }
+/* Save stays in reach where the menu is taller than the screen and scrolls. */
+.dash-menu .key-save { position: sticky; bottom: -12px; padding: 8px 0 12px; margin-bottom: -12px; background: var(--bg-2); z-index: 1; }
+body.dash .dash-menu .chip-key .key-icon { font-size: 24px; }

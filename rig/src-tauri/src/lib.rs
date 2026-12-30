@@ -445,6 +445,11 @@ fn save_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> 
         s.notifications = now.notifications;
         s.dock = now.dock.clone();
         s.dashboard = now.dashboard.clone();
+        s.deck = now.deck.clone();
+        s.notes = now.notes.clone();
+        s.dash_look = now.dash_look.clone();
+        s.dash_themes = now.dash_themes.clone();
+        s.assist = now.assist.clone();
         s.remote = now.remote.clone();
         s.dictate = now.dictate.clone();
         store_settings(&s)?;
@@ -1965,6 +1970,7 @@ pub fn run() {
             deck::deck_state,
             deck::deck_set,
             deck::deck_press,
+            deck::deck_write,
             notes::notes_state,
             notes::notes_set,
             notes::notes_tick,

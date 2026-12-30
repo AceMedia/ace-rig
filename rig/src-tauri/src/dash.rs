@@ -68,7 +68,7 @@ pub struct Tile {
 
 /// What a tile can be. A kind that is not here is dropped when a layout is read, so a layout
 /// from a newer version loses those tiles and nothing else.
-pub const KINDS: [&str; 17] = ["clock", "chart", "power", "mode", "brightness", "keys", "host", "media", "volume", "mixer", "deck", "weather", "calendar", "timer", "note", "assist", "term"];
+pub const KINDS: [&str; 18] = ["clock", "chart", "power", "mode", "brightness", "keys", "host", "media", "volume", "mixer", "deck", "weather", "calendar", "timer", "note", "assist", "term", "key"];
 const METRICS: [&str; 5] = ["cpu", "mem", "gpu", "disk", "net"];
 const MOST_PAGES: usize = 8;
 const MOST_TILES: usize = 40;
@@ -463,22 +463,46 @@ pub fn dash_layout(app: AppHandle, window: WebviewWindow, pages: Vec<Page>) -> R
     if window.label() != LABEL {
         crate::only_main(&window)?;
     }
-    let pages = {
+    let (pages, deck) = {
         let st = app.state::<AppState>();
         let mut s = st.settings.lock().unwrap();
-        let before = s.dashboard.clone();
-        s.dashboard = Dash { pages, ..before.clone() }.tidy();
+        let before = (s.dashboard.clone(), s.deck.clone());
+        s.dashboard = Dash { pages, ..before.0.clone() }.tidy();
+        // A key made for one tile goes with that tile.
+        s.deck = crate::deck::without_unused(before.1.clone(), &named_keys(&s.dashboard.pages));
         if let Err(e) = crate::store_settings(&s) {
-            s.dashboard = before;
+            (s.dashboard, s.deck) = before;
             return Err(e);
         }
-        s.dashboard.pages.clone()
+        (s.dashboard.pages.clone(), (s.deck != before.1).then(|| s.deck.clone()))
     };
     // A Terminal tile that was removed takes its shell with it.
     let keys: Vec<&str> = pages.iter().flat_map(|p| &p.tiles).filter(|t| t.kind == "term").filter_map(|t| t.options.get("key")?.as_str()).collect();
     crate::term::only(&keys);
     let _ = app.emit("dash", &pages);
+    if let Some(deck) = deck {
+        let _ = app.emit("deck", &deck);
+    }
     Ok(state(&app))
+}
+
+/// The ids of the keys that the key tiles of all pages name.
+pub fn named_keys(pages: &[Page]) -> Vec<String> {
+    pages.iter().flat_map(|p| &p.tiles).filter(|t| t.kind == "key").filter_map(|t| Some(t.options.get("key")?.as_str()?.to_string())).collect()
+}
+
+/// Has the key tile `tile` name the key `id`. Ids of tiles are their own only within a page, so
+/// without a page it is the only such tile there is, or the only one whose key is not `there`.
+pub fn name_key(pages: &mut [Page], tile: &str, page: Option<usize>, id: &str, there: impl Fn(&str) -> bool) -> Result<(), String> {
+    let mut found: Vec<&mut Tile> = pages.iter_mut().enumerate().filter(|(i, _)| page.is_none_or(|p| p == *i)).flat_map(|(_, p)| &mut p.tiles).filter(|t| t.kind == "key" && t.id == tile).collect();
+    if found.len() > 1 {
+        found.retain(|t| !t.options.get("key").and_then(|k| k.as_str()).is_some_and(&there));
+        if found.len() != 1 {
+            return Err("Two pages have a tile like that, so the key was not kept. Say which page it is on.".into());
+        }
+    }
+    found.pop().ok_or("That tile is no longer there.")?.options.insert("key".into(), id.into());
+    Ok(())
 }
 
 fn note(what: &str) {
@@ -781,6 +805,15 @@ mod tests {
         assert_eq!(read(&serde_json::json!({ "on": true, "screen": "b", "pages": [] })).pages, vec![Page::first()]);
         assert_eq!(read(&serde_json::json!({ "on": true, "screen": "b" })).pages, vec![Page::first()]);
         assert_eq!(read(&serde_json::json!("nonsense")), Dash::default());
+    }
+
+    #[test]
+    fn only_key_tiles_name_keys_on_whichever_page_they_are() {
+        let on = |id: &str, kind: &str, key: serde_json::Value| tile(id, kind, (0, 0, 1, 1), &[("key", key)]);
+        let pages = vec![Page { tiles: vec![on("a", "key", "d1".into()), on("b", "term", "t1".into()), on("c", "key", 7.into()), tile("d", "key", (0, 0, 1, 1), &[])], ..Page::default() }, Page { tiles: vec![on("a", "key", "d2".into())], ..Page::default() }];
+        let d = Dash { pages, ..Dash::default() }.tidy();
+        assert_eq!(d.pages[0].tiles.len(), 4, "a key tile is a kind that is kept");
+        assert_eq!(named_keys(&d.pages), ["d1", "d2"]);
     }
 
     #[test]
