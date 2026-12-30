@@ -537,3 +537,44 @@ body.dash .dash-tile.full.kind-media .media-card .ace-cassette > .cassette-apert
 .dash-tile.full.kind-media > .media-lyrics { grid-row: 2; grid-column: 2; padding: 30cqh 8px; }
 .dash-tile.full.kind-media > .media-lyrics:not(.synced) { padding-block: 12px; }
 .dash-tile.full .media-lyrics p { font-size: clamp(20px, 5.6cqh, 40px); }
+/* ---------- the mic mix tile ----------
+   One row high it is its key and the voice's slider. Taller, the music's slider, the mode and
+   reverb come; taller still the meters and what it is doing. A warning takes the mode's place
+   where there is not room for both. */
+.dash-tile > .mic-body { flex: 1 1 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; justify-content: center; gap: clamp(4px, 2cqh, 10px); }
+.mic-body > * { flex: none; min-width: 0; }
+.mic-body [hidden] { display: none !important; }
+.mic-top { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 12px; }
+body.dash .mic-body .ace-range { min-block-size: 52px; }
+body.dash .mic-body .ace-cassette > .cassette-aperture > .btn { --key: 52px; }
+.mic-top .chooser { min-width: 92px; }
+.mic-modes { display: flex; align-items: center; gap: 10px; }
+.mic-modes > :first-child { flex: 2 1 0; min-width: 0; }
+.mic-modes > :nth-child(2) { flex: 1 1 0; min-width: 0; }
+.dash-tile.kind-micmix .screen-line > span:first-child { display: block; }
+.mic-meters { display: grid; gap: 5px; }
+.mic-meter { display: grid; grid-template-columns: 6.5em minmax(0, 1fr) 4.2em; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+.mic-meter > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mic-meter > .bar { height: 8px; background: var(--hairline); overflow: hidden; }
+.mic-meter > .bar > i { display: block; width: 0; height: 100%; background: var(--dash-data, var(--accent)); }
+.mic-meter > .bar.high > i { background: #ff5a4f; }
+.mic-meter > b { text-align: right; font-weight: 400; font-variant-numeric: tabular-nums; }
+.mic-line, .mic-warn > p { margin: 0; font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mic-warn { display: grid; gap: 4px; }
+.mic-warn:empty { display: none; }
+.mic-body > .mic-warn > p { white-space: normal; color: inherit; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+@container (max-height: 500px) { .mic-body > .mic-warn > p ~ p, .mic-body:has(> .mic-warn:not(:empty)) > .mic-line { display: none; } }
+@container (max-height: 400px) {
+  .mic-body > .mic-warn > p { -webkit-line-clamp: 1; }
+  .dash-tile.kind-micmix > .label, .mic-body > .mic-reverb_amount, .mic-body > .mic-warn > p ~ p, .mic-body:has(> .mic-warn:not(:empty)) > .mic-line { display: none; }
+  body.dash .mic-body .ace-range { min-block-size: 48px; }
+  .mic-meters { gap: 3px; }
+  .mic-meter { font-size: 12px; }
+}
+@container (max-width: 300px) { .mic-modes > :nth-child(2) { display: none; } }
+@container (max-height: 270px) {
+  .dash-tile.kind-micmix > .label, .mic-body > :is(.mic-meters, .mic-line) { display: none; }
+  .mic-body:has(> .mic-warn:not(:empty)) > .mic-modes { display: none; }
+  .mic-body > .mic-warn > p { -webkit-line-clamp: 2; }
+}
+@container (max-height: 150px) { .mic-body > :not(.mic-top) { display: none; } }

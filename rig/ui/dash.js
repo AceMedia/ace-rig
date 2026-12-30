@@ -523,6 +523,12 @@ const TILES = {
       lines.forEach(([, words], i) => { if (body.children[i].textContent !== words) body.children[i].textContent = words; });
     },
   },
+  // Your own voice in with what plays (src-tauri/src/mic_mix): its key, how loud you hear
+  // yourself, how far the music goes down while you sing, and what there is room for besides.
+  micmix: {
+    make: () => [el('span', { class: 'pixel label' }, 'Mic mix'), el('div', { class: 'mic-body' })],
+    fill(box, t) { micFill(box, t); },
+  },
   // One key of your own, as large as its tile. What it does is kept with the settings under
   // the key's id, and a press only ever says which key it was.
   key: {
@@ -572,6 +578,124 @@ async function loadObs() {
   obsAsking = true;
   try { obsHeard(await invoke('obs_state')); } catch { /* keep what is shown */ }
   obsAsking = false;
+}
+// ---------- mic mix ----------
+// What the app last said of it: the settings, how it is going, and why it could not be read.
+let mic = { set: null, state: null, gone: '' };
+const micTiles = () => tilesNow().filter((t) => t.kind === 'micmix' && boxOf(t));
+function fillMic() { for (const t of micTiles()) TILES.micmix.fill(boxOf(t), t); micWhy?.(); }
+let micAsking = false;
+async function loadMic() {
+  if (micAsking) return;
+  micAsking = true;
+  try { const [set, state] = await Promise.all([invoke('mic_mix_settings'), invoke('mic_mix_state')]); mic = { set, state, gone: '' }; } catch (e) { mic = { set: null, state: null, gone: String(e?.message ?? e) || 'Mic mix could not be read.' }; }
+  micAsking = false;
+  fillMic();
+}
+// One change is on its way at a time, and what comes meanwhile goes after it as one, so that an
+// older one never arrives last. While a slider moves it is heard at once, a few times a second,
+// and kept when it is let go.
+const micSend = { next: null, busy: false, timer: 0, last: 0 };
+async function micChange(change, keep, heard) {
+  clearTimeout(micSend.timer);
+  micSend.next = { change: { ...micSend.next?.change, ...change }, keep: keep || !!micSend.next?.keep, heard: heard ?? micSend.next?.heard };
+  if (micSend.busy) return;
+  micSend.busy = true;
+  while (micSend.next) {
+    const n = micSend.next;
+    micSend.next = null; micSend.last = Date.now();
+    try { mic.set = await invoke('mic_mix_change', { change: n.change, keep: n.keep, ...(n.heard == null ? {} : { heard: n.heard }) }); } catch (e) { toast(e?.message ?? e, true); micSend.next = null; await loadMic(); }
+  }
+  micSend.busy = false;
+  fillMic();
+}
+function micSoon(change, heard) {
+  clearTimeout(micSend.timer);
+  const wait = micSend.last + 100 - Date.now();
+  if (wait <= 0) micChange(change, false, heard); else micSend.timer = setTimeout(() => micChange(change, false, heard), wait);
+}
+// A slider of the tile. `put` stands it somewhere without telling the app, and never under a finger.
+function micLine(k, name, aria, words, on) {
+  const input = el('input', { type: 'range', 'data-ace': true, min: 0, max: 100, step: 1, 'aria-label': aria, 'data-k': 'mic-' + k }), out = el('b');
+  let quiet = false, moved = false;
+  const show = () => { out.textContent = words(Number(input.value)); input.setAttribute('aria-valuetext', out.textContent); };
+  input.oninput = () => { show(); if (quiet) return; moved = true; on(Number(input.value), false); };
+  // A tap that moved nothing says nothing: a level that is held low stays held.
+  input.onchange = () => { if (!moved) return; moved = false; on(Number(input.value), true); };
+  show();
+  const line = slider(el('label', { class: 'screen-line slim-row mic-' + k }, el('span', {}, name), input, out));
+  line.put = (v) => { if (line.classList.contains('dragging') || moved || input.value === String(v)) return; quiet = true; input.value = String(v); input.dispatchEvent(new Event('input')); quiet = false; };
+  return line;
+}
+function micFill(box, t) {
+  const body = $('.mic-body', box), set = mic.set, s = mic.state;
+  if (!set || !s) {
+    if (!mic.gone) loadMic();
+    if (body.dataset.sig !== 'none' || body.firstChild?.textContent !== (mic.gone || 'Reading the microphone...')) { body.dataset.sig = 'none'; body.mic = null; body.replaceChildren(el('p', { class: 'why' }, mic.gone || 'Reading the microphone...')); }
+    return;
+  }
+  const meters = dashOption(t, 'meters') !== false, reverb = dashOption(t, 'reverb') !== false, sig = JSON.stringify([meters, reverb]);
+  if (body.dataset.sig !== sig || !body.mic) {
+    body.dataset.sig = sig;
+    const m = body.mic = { meters: {} };
+    m.key = key('Start', async () => {
+      m.key.disabled = true;
+      try { mic.state = await invoke(mic.state?.phase === 'off' ? 'mic_mix_start' : 'mic_mix_stop'); } catch (e) { toast(e?.message ?? e, true); }
+      m.key.disabled = false;
+      fillMic();
+    });
+    m.key.dataset.k = 'mic-key';
+    // The level is for the output that is in use as it is moved.
+    m.voice = micLine('monitor', 'Your voice', 'How loud you hear yourself', (v) => v + '%', (v, keep) => (keep ? micChange : micSoon)({ monitor: v }, ...(keep ? [true] : []), mic.state?.output_id || ''));
+    m.duck = micLine('duck', 'Duck the music', 'How far the music goes down while you sing', dashMicDuckWords, (v, keep) => (keep ? micChange : micSoon)({ duck: dashMicDuckOf(v) }, ...(keep ? [true] : [])));
+    m.mode = chooser('mic-mode', 'Played on', [['headphones', 'Headphones'], ['speakers', 'Speakers']], set.mode, (v) => { if (v !== mic.set?.mode) micChange({ mode: v }, true); })[1];
+    m.reverb = reverb ? key('Reverb', () => micChange({ reverb: !mic.set?.reverb }, true)) : null;
+    if (m.reverb) m.reverb.dataset.k = 'mic-reverb';
+    m.amount = reverb ? micLine('reverb_amount', 'Amount of reverb', 'Amount of reverb', (v) => v + '%', (v, keep) => (keep ? micChange : micSoon)({ reverb_amount: v }, ...(keep ? [true] : []))) : null;
+    const meter = (k, label) => { const fill = el('i'), text = el('b', {}, '--'), bar = el('div', { class: 'bar', 'aria-hidden': 'true' }, fill); m.meters[k] = { fill, text, bar }; return el('div', { class: 'mic-meter mic-meter-' + k }, el('span', {}, label), bar, text); };
+    m.levels = meters ? el('div', { class: 'mic-meters', role: 'group', 'aria-label': 'Levels' }, meter('in', 'Voice in'), meter('down', 'Held down'), meter('duck', 'Music down'), meter('out', 'Out')) : null;
+    m.line = el('p', { class: 'mic-line', role: 'status' });
+    m.warn = el('div', { class: 'mic-warn', role: 'status' });
+    redrawKeeping(body, () => body.replaceChildren(...[
+      el('div', { class: 'mic-top' }, el('div', { class: 'chooser' }, cassette(m.key)), m.voice),
+      m.warn, m.duck,
+      el('div', { class: 'chooser mic-modes' }, m.mode, m.reverb ? cassette(m.reverb) : null),
+      m.amount, m.levels, m.line].filter(Boolean)));
+  }
+  const m = body.mic, on = s.phase !== 'off';
+  const words = on ? 'Stop' : 'Start', face = $('.btn-text', m.key) || m.key;
+  if (face.textContent !== words) face.textContent = words;
+  m.key.setAttribute('aria-pressed', String(on));
+  m.key.setAttribute('aria-label', on ? 'Stop the mic mix' : 'Start the mic mix');
+  m.voice.put(dashMicStands(set, s));
+  m.duck.put(dashMicDuckAt(set.duck));
+  for (const b of m.mode.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.k === 'mic-mode-' + set.mode));
+  m.reverb?.setAttribute('aria-pressed', String(!!set.reverb));
+  if (m.amount) { m.amount.hidden = !set.reverb; m.amount.put(set.reverb_amount); }
+  if (m.levels) { m.levels.hidden = s.phase !== 'on'; m.meters.duck.bar.parentNode.hidden = !set.duck; }
+  const line = dashMicLine(s), warns = dashMicWarns(s, set);
+  if (m.line.textContent !== line) m.line.textContent = line;
+  if (m.warn.dataset.sig !== JSON.stringify(warns)) { m.warn.dataset.sig = JSON.stringify(warns); m.warn.replaceChildren(...warns.map((w) => el('p', { class: 'why' }, w))); }
+  box.classList.toggle('mic-on', s.phase === 'on');
+}
+// The levels, a few times a second while the app is told that somebody is looking.
+function micLevels(l) {
+  if (document.hidden) return;
+  const all = dashMicMeters(l);
+  for (const t of micTiles()) {
+    const m = $('.mic-body', boxOf(t))?.mic;
+    if (!m?.levels) continue;
+    for (const [k, v] of Object.entries(all)) { const at = m.meters[k]; at.fill.style.width = (v.part * 100).toFixed(1) + '%'; at.text.textContent = v.words; at.bar.classList.toggle('high', !!v.high); }
+  }
+}
+const micWatched = () => !document.hidden && mic.state?.phase === 'on' && micTiles().some((t) => dashOption(t, 'meters') !== false);
+// Writes anew, into the menu that is open, what the mix is doing.
+let micWhy = null;
+function micRows(t) {
+  const why = el('p', { class: 'why mic-why' });
+  micWhy = () => { if (!why.isConnected) { micWhy = null; return; } why.textContent = mic.set && mic.state ? [dashMicLine(mic.state), ...dashMicWarns(mic.state, mic.set)].join(' ') : mic.gone || 'Reading the microphone...'; };
+  setTimeout(() => micWhy?.());
+  return [why];
 }
 // The key set-up menu while it is on OBS: how to draw it again, and what it was drawn from.
 let obsMenu = null;
@@ -1414,6 +1538,7 @@ function tileMenu(t, x, y) {
   const own = t.kind === 'note' ? menuRow('Write', [shown ? menuKey('This note', () => noteWrite(t, shown, x, y)) : null, menuKey('A new note', () => noteWrite(t, null, x, y))])
     : t.kind === 'weather' ? menuRow('Towns', [menuKey('Find a town', () => townFind(t, x, y)), ...(weather?.towns || []).filter((w) => w.own).map((w) => menuKey('Forget ' + w.name, () => invoke('dash_weather_set', { remove: w.id }).then(() => { if (dashOption(t, 'town') === w.id) { t.options = { ...t.options, town: '' }; save(); } return loadWeather(); }).then(() => { build(); tileMenu(t, x, y); }).catch((e) => toast(e?.message ?? e, true))))])
       : t.kind === 'key' ? menuRow('Key', [menuKey('Set up', () => keyWrite(t, deck.find((k) => k.id === t.options?.key), x, y))])
+      : t.kind === 'micmix' ? menuRow('Set up', [menuKey('All its settings', page('switches'))])
       : t.kind === 'deck' || t.kind === 'assist' ? menuRow('Set up', [menuKey(t.kind === 'deck' ? 'Edit the keys' : 'Edit the prompts', page('dash'))]) : null;
   // How see-through this tile is: as the look has it, or an amount of its own.
   const glass = menuRow('See-through', [menuKey('As the rest', () => set('glass', ''), (t.options?.glass ?? '') === ''), ...DASH_GLASS.map(([v, text]) => menuKey(text, () => set('glass', String(v)), String(t.options?.glass ?? '') === String(v)))]);
@@ -1422,7 +1547,7 @@ function tileMenu(t, x, y) {
   const band = look.style === 'dither' ? menuRow('Heading band', [['', 'As the rest'], ['on', 'Dithered'], ['off', 'None']].map(([v, text]) => menuKey(text, () => set('band', v), (t.options?.band ?? '') === v))) : null;
   // A key of your own has no panel for any of the three to show on.
   const panel = t.kind === 'key' ? [] : [glass, edge, band];
-  openMenu(x, y, dashTileName(t), [own, ...rows, ...(t.kind === 'media' ? lyricsRows(t, again, x, y) : []), ...panel,
+  openMenu(x, y, dashTileName(t), [own, ...rows, ...(t.kind === 'media' ? lyricsRows(t, again, x, y) : []), ...(t.kind === 'micmix' ? micRows(t) : []), ...panel,
     menuRow('Size', [menuKey('Narrower', size(-1, 0)), menuKey('Wider', size(1, 0)), menuKey('Shorter', size(0, -1)), menuKey('Taller', size(0, 1))]),
     menuRow(null, [menuKey(full === t.id ? 'Leave full screen' : 'Full screen', () => fullSet(full === t.id ? '' : t.id)), menuKey('Arrange', () => arrange(true)), menuKey('Remove', () => { p.tiles = p.tiles.filter((x) => x !== t); save(); build(); }, null, 'close')])]);
   menuOf = { id: t.id, x, y };
@@ -1662,5 +1787,9 @@ stage.addEventListener('pointerup', (e) => {
   invoke('game_now').then(setGame).catch(() => {});
   setInterval(loadQuick, 15000);
   listen('obs', (e) => obsHeard(e.payload));
+  listen('mic-mix', (e) => { mic.state = e.payload; if (mic.set) fillMic(); });
+  listen('mic-mix-settings', (e) => { mic.set = e.payload; if (mic.state) fillMic(); });
+  listen('mic-meter', (e) => micLevels(e.payload));
+  setInterval(() => { if (micWatched()) invoke('mic_mix_watch').catch(() => {}); }, 2000);
   setInterval(() => { if (obsWanted()) loadObs(); }, 1000);
 })();

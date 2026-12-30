@@ -24,8 +24,41 @@ const DASH_KINDS = {
   term: { name: 'Terminal', w: 5, h: 3, min: [3, 2], options: [['shell', 'Shell', [['powershell', 'PowerShell'], ['cmd', 'Command Prompt'], ['wsl', 'WSL']], 'powershell'], ['letters', 'Letters', [['12', 'Small'], ['14', 'Medium'], ['17', 'Large']], '14']] },
   keys: { name: 'Mute and lock', w: 3, h: 1, min: [2, 1], options: [['mute', 'Mute', 'bool', true], ['lock', 'Lock', 'bool', true]] },
   key: { name: 'Key', w: 1, h: 1, min: [1, 1], options: [] },
+  micmix: { name: 'Mic mix', w: 3, h: 1, min: [2, 1], options: [['meters', 'Level meters', 'bool', true], ['reverb', 'Reverb', 'bool', true]] },
   obs: { name: 'OBS', w: 3, h: 2, min: [2, 1], options: [['bitrate', 'Bitrate', 'bool', true], ['dropped', 'Dropped frames', 'bool', true], ['record', 'Recording', 'bool', true]] },
 };
+// ---------- the mic mix tile ----------
+// "Duck the music" is 0 to 24 dB, 0 for off, on a slider that runs 0 to 100 as they all do.
+const DASH_DUCK_MOST = 24;
+const dashMicDuckAt = (db) => Math.round(Math.max(0, Math.min(DASH_DUCK_MOST, Number(db) || 0)) / DASH_DUCK_MOST * 100);
+const dashMicDuckOf = (at) => Math.round(Math.max(0, Math.min(100, Number(at) || 0)) / 100 * DASH_DUCK_MOST);
+const dashMicDuckWords = (at) => (dashMicDuckOf(at) ? `${dashMicDuckOf(at)} dB` : 'Off');
+// Where the voice's slider stands: held low, it stands where it is heard, so that a small move
+// is a small change.
+const dashMicStands = (set, state) => (state?.held_low == null || state.phase === 'off' ? set.monitor : Math.min(state.held_low, set.monitor));
+// What the mix is doing, in a line.
+function dashMicLine(s) {
+  if (!s || s.phase === 'off') return 'Off.';
+  if (s.phase === 'moving') return 'Waiting for the sound devices...';
+  return `${s.input} to ${s.output}${s.latency_ms == null ? '' : `, about ${Math.round(s.latency_ms)} ms`}.`;
+}
+// What is wrong or worth knowing, most pressing first.
+function dashMicWarns(s, set) {
+  if (!s) return [];
+  const out = [], held = s.held_low != null && s.phase !== 'off';
+  if (s.error) out.push(String(s.error));
+  if (held) out.push(`${s.held_why === 'howl' ? 'The microphone began to howl, so your voice is held' : s.held_why === 'output' ? 'The output is another one, so your voice is held' : 'The mix started by itself, so your voice is held'} at ${s.held_low}%. Move its level to set it yourself.`);
+  if (s.windows_listens) out.push('Windows is also playing this microphone back, which makes an echo. Switch off "Listen to this device" for it in Sound settings.');
+  if (s.duck_trouble) out.push('The music is not turned down, because the volumes to go back to could not be saved.');
+  if (s.suggested && set && s.suggested !== set.mode && s.phase !== 'off') out.push(s.suggested === 'speakers' ? 'This output looks like speakers. Speakers mode guards against a howl.' : 'This output looks like headphones.');
+  return out;
+}
+// The meters, from levels in dB: each how full its bar is, 0 to 1, and its words.
+function dashMicMeters(l) {
+  const share = (v) => Math.max(0, Math.min(1, ((Number(v) || 0) + 60) / 60)), part = (v) => Math.max(0, Math.min(1, (Number(v) || 0) / DASH_DUCK_MOST));
+  const words = (v) => (!(v > -60) ? 'silent' : Math.round(v) + ' dB'), down = (v) => Math.round(Math.max(0, Number(v) || 0)) + ' dB';
+  return { in: { part: share(l?.in_rms ?? -120), words: words(l?.in_peak ?? -120), high: (l?.in_peak ?? -120) > -3 }, down: { part: part(l?.reduction), words: down(l?.reduction) }, duck: { part: part(l?.duck), words: down(l?.duck) }, out: { part: share(l?.out_peak ?? -120), words: words(l?.out_peak ?? -120), high: (l?.out_peak ?? -120) > -1 } };
+}
 // A month for the calendar tile: its name, the short names of the days from the first day of
 // the week, and whole weeks of days, each with whether it is in the month and whether it is
 // today. `first` is 0 for Sunday to 6 for Saturday. The week's number is the ISO one of its
