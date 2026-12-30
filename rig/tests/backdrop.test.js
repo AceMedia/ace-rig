@@ -16,6 +16,8 @@ function stage(w = 2560, h = 1440, before = '', more = {}) {
       if (k === 'createRadialGradient' || k === 'createLinearGradient') return () => ({ addColorStop(_, col) { drawn.push({ kind: 'stop', colour: col }); } });
       if (k === 'arc') return (x, y, r) => drawn.push({ kind: 'arc', x, y, r, alpha: o.globalAlpha, colour: o.fillStyle });
       if (k === 'stroke') return () => drawn.push({ kind: 'stroke', alpha: o.globalAlpha, colour: o.strokeStyle, width: o.lineWidth });
+      if (k === 'fillText') return () => drawn.push({ kind: 'text', alpha: o.globalAlpha });
+      if (k === 'fillRect') return () => drawn.push({ kind: 'rect', alpha: o.globalAlpha });
       return () => {};
     },
   });
@@ -98,4 +100,46 @@ test('with a place in the room, Starfield is one sky across the screens', () => 
   Backdrop.setRoom(() => null);
   Backdrop.set('stars');
   assert.ok(frame().some((d) => d.kind === 'arc'));
+});
+
+test('Starfield through the room is as plain to see as a sky of a screen\'s own', () => {
+  const space = fs.readFileSync(path.join(__dirname, '..', 'ui', 'space.js'), 'utf8');
+  const Space = vm.runInNewContext(space + '\nSpace');
+  const mm = 25.4 / 96, mean = (list) => list.reduce((a, b) => a + b, 0) / list.length;
+  // A screen as Windows has it, another the owner has pulled round to the side, and a small
+  // one leant back under the main screen.
+  const screens = [
+    [2560, 1440, { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0, width: 2560 * mm, height: 1440 * mm }],
+    [2560, 2880, { x: -527.5, y: -29.4, z: 153.5, yaw: 43.97, pitch: 0, roll: 0, width: 440.4, height: 495.4 }],
+    [1920, 720, { x: 7.9, y: -261.2, z: 51.1, yaw: 0, pitch: 27.5, roll: 0, width: 337.7, height: 126.7 }],
+  ];
+  for (const [w, h, place] of screens) {
+    const own = stage(w, h);
+    own.Backdrop.set('stars');
+    const alone = own.frame().filter((d) => d.kind === 'arc');
+    const room = stage(w, h, space);
+    room.Backdrop.setRoom(() => ({ eye: [0, 0, 600], panel: Space.panel(place) }));
+    room.Backdrop.set('stars');
+    const shared = room.frame().filter((d) => d.kind === 'arc' && d.x >= 0 && d.x <= w && d.y >= 0 && d.y <= h);
+    // A small screen far from the eye is a small window, so it has a smaller share of the sky.
+    assert.ok(shared.length >= alone.length * 0.6, `${shared.length} stars on a ${w} by ${h} screen in the room, for ${alone.length} alone`);
+    assert.ok(mean(shared.map((d) => d.r)) >= mean(alone.map((d) => d.r)) * 0.85, `as big: ${mean(shared.map((d) => d.r))} for ${mean(alone.map((d) => d.r))}`);
+    assert.ok(mean(shared.map((d) => d.alpha)) >= mean(alone.map((d) => d.alpha)) * 0.85, 'as bright');
+    // Light on the screen, as discs of that size and strength: no less than half a sky of its own.
+    const light = (list) => list.reduce((sum, d) => sum + d.r * d.r * d.alpha, 0);
+    assert.ok(light(shared) >= light(alone) * 0.5, `as much light: ${Math.round(light(shared))} for ${Math.round(light(alone))}`);
+  }
+});
+
+test('a scene picked while the wallpaper is held still draws once, then keeps that frame', () => {
+  for (const [name] of stage().Backdrop.names()) {
+    const { Backdrop, frame } = stage(1920, 1080);
+    Backdrop.hold(true);
+    Backdrop.set(name);
+    const first = frame();
+    assert.ok(first.some((d) => d.kind === 'arc' || d.kind === 'stroke' || d.kind === 'stop' || d.kind === 'text' || d.kind === 'rect'), `${name} is on the screen though held`);
+    assert.strictEqual(frame().length, 0, `${name} is then left as it is`);
+    Backdrop.hold(false);
+    assert.ok(frame().length > 0, `${name} moves again when let go`);
+  }
 });
