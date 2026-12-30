@@ -304,7 +304,7 @@ body.has-backdrop .card { background: color-mix(in srgb, var(--bg-2) 84%, transp
 /* The scene being set on the Wallpaper page, big enough to judge it by. */
 .backdrop-prev.scene-big { display: block; width: 100%; height: 180px; margin-top: 10px; }
 /* The screens in the room: the picture to drag in, and the numbers under it. */
-.room-view { display: block; width: 100%; height: 320px; margin: 10px 0; border-radius: var(--radius, 10px); background: var(--below); touch-action: none; cursor: grab; }
+.room-view { display: block; width: 100%; height: min(460px, 52vh); margin: 10px 0; outline: none; border-radius: var(--radius, 10px); background: var(--below); touch-action: none; cursor: grab; }
 .room-numbers { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px 14px; margin-top: 10px; }
 .room-number { display: grid; gap: 4px; }
 .room-number > span:first-child { color: var(--muted); font-size: .86em; }

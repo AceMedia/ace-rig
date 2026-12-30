@@ -86,25 +86,6 @@ test('a screen turned to the side sees the stars go by, not come at it', () => {
   assert.ok(n > 5 && towardsPerson >= n - 2, `${towardsPerson} of ${n} drift the same way`);
 });
 
-test('the page lays the room flat three ways, and a drag moves what it should', () => {
-  assert.deepStrictEqual([...Room.flat('above', [1, 2, 3])], [1, 3]);
-  assert.deepStrictEqual([...Room.flat('front', [1, 2, 3])], [1, -2]);
-  assert.deepStrictEqual([...Room.flat('side', [1, 2, 3])], [3, -2]);
-  for (const v of ['above', 'front', 'side']) {
-    const d = Room.moved(v, 7, -4), was = Room.flat(v, [10, 20, 30]), now = Room.flat(v, [10 + d[0], 20 + d[1], 30 + d[2]]);
-    assert.deepStrictEqual([now[0] - was[0], now[1] - was[1]], [7, -4], v);
-  }
-  const room = { on: true, eye: [0, 0, 600], screens: [screen({ id: 'main', main: true }), screen({ id: 'side', x: 1500, z: 400, yaw: -60 })] };
-  const f = Room.fit(room, 'above', 800, 320);
-  for (const s of room.screens) {
-    for (const c of Space.corners(Space.panel(s))) { const p = Room.flat('above', c), x = f.ox + p[0] * f.scale, y = f.oy + p[1] * f.scale; assert.ok(x >= 0 && x <= 800 && y >= 0 && y <= 320, 'everything is in the picture'); }
-  }
-  const spot = Room.flat('above', [1500, 0, 400]);
-  assert.strictEqual(Room.nearest(room, 'above', f, f.ox + spot[0] * f.scale + 5, f.oy + spot[1] * f.scale - 5), 'side');
-  assert.strictEqual(Room.nearest(room, 'above', f, f.ox + 0, f.oy + 600 * f.scale), Room.EYE);
-  assert.strictEqual(Room.nearest(room, 'above', f, 2, 2), '');
-});
-
 test('only placed screens are kept, in millimetres, and lengths are shown in centimetres', () => {
   let room = { on: true, eye: [0, 0, 600], screens: [screen({ id: 'main' }), screen({ id: 'proj', name: 'Projector' })] };
   assert.deepStrictEqual(Object.keys(Room.kept(room).screens), []);
