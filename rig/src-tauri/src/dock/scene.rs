@@ -186,6 +186,8 @@ pub struct Group<'a> {
     /// Its cells, in the order of the items, with the background of the piece each belongs to.
     pub cells: &'a [(&'a Cell, usize)],
     pub plate: Option<&'a Plate>,
+    /// The background of the whole strip, which lies under every group, and where it is along it.
+    pub under: Option<(&'a Plate, Span)>,
     /// Backgrounds of the pieces.
     pub pieces: &'a [Option<Plate>],
     /// 0 is out of view, 1 in its place.
@@ -218,6 +220,9 @@ pub fn around_piece(strip: &layout::Strip, scale: f32, spans: impl Iterator<Item
 /// enough for the number on its corner.
 pub const JUMP: f32 = 0.35;
 
+/// How strong the light on the rim under a pressed item is when the item is all the way down.
+/// Not bright: a key that is held is not a lamp.
+const LIGHT: f32 = 0.55;
 /// How far an item goes down under a press, at 100%.
 const PRESS: f32 = 2.0;
 
@@ -268,6 +273,13 @@ impl Group<'_> {
                 let r = flat(along, across);
                 (r.0, r.1 + down, r.2, r.3 + down)
             };
+            // The light on the rim comes first: under the item, which may have grown over the
+            // rim, and under its line and dots, which stay as they are on top of it.
+            if let (Some((at, far)), false) = (self.press, matches!(cell.face, Face::Space(_) | Face::Divider)) {
+                if let Some((rect, what)) = (at == n && far > 0.0).then(|| self.light(*piece, span)).flatten() {
+                    add(format!("{id}/light"), flat(rect.0, rect.1), LIGHT * far.min(1.0), what);
+                }
+            }
             let mut across = icon;
             match &cell.face {
                 Face::Picture(p) => add(id.clone(), place(span, icon), solid, What::Picture(p.clone())),
@@ -312,6 +324,37 @@ impl Group<'_> {
         if let Some(span) = self.laid.more {
             add("more".into(), place(span, s.plate()), 1.0, What::Text { lines: vec!["...".into()], size: self.text_size, ink: self.ink.colour, shade: self.ink.shade });
         }
+    }
+
+    /// The light a pressed item casts on the rim of what lies under it: of its piece's background
+    /// where that has one, else of the group's, and else of the whole strip's. With none of them
+    /// there is no rim to light, and nothing is cast. It lies on the rim the item goes down
+    /// towards: the lower one of a strip along the top or bottom of the screen, and the one at
+    /// the screen edge of a strip at a side. As long as the item and in the middle of it, and
+    /// never round a corner of the background: what a corner takes from one end goes from both.
+    fn light(&self, piece: usize, span: Span) -> Option<((Span, Span), What)> {
+        let s = self.strip;
+        let own = self.pieces.get(piece).and_then(|p| p.as_ref()).and_then(|p| {
+            let spans = self.cells.iter().zip(&self.laid.items).filter(|((_, of), _)| *of == piece).filter_map(|(_, s)| *s);
+            around_piece(s, self.scale, spans).map(|at| (p, at))
+        });
+        let (p, (along, across)) = own.or_else(|| self.plate.map(|p| (p, (self.laid.span, s.plate())))).or_else(|| self.under.map(|(p, along)| (p, (along, s.plate()))))?;
+        // A cassette has a frame of its own in place of the border and the round corners: one
+        // step thick, and cut back three steps at each corner.
+        let (rim, corner) = match p.cassette {
+            Some(step) => (step as f32, 3.0 * step as f32),
+            None => (p.border, p.radius.min((across.1 - across.0) / 2.0)),
+        };
+        let thick = rim.max((PRESS * self.scale).round()).max(1.0);
+        let cut = (along.0 + corner - span.0).max(span.1 - (along.1 - corner)).max(0.0);
+        let along = (span.0 + cut, span.1 - cut);
+        if along.1 - along.0 < thick * 2.0 {
+            return None;
+        }
+        let across = if s.edge == Edge::Top { (across.1 - thick, across.1) } else { (across.0, across.0 + thick) };
+        let colour = Fill::Plain(Colour::rgb(self.accent));
+        let glow = Plate { glow: (3.0 * self.scale).round(), glow_colour: colour.clone(), ..Plate::plain(colour, (thick / 2.0).floor().max(1.0)) };
+        Some(((along, across), What::Plate(Box::new(glow))))
     }
 
     /// How much of the plate is below an item. Across the strip that is reckoned from its size at
@@ -435,7 +478,7 @@ mod tests {
         let back = plate(skin, 1.0, &|_| None);
         let list: Vec<(&Cell, usize)> = cells.iter().map(|c| (c, 0)).collect();
         let mut out = Vec::new();
-        Group { id: "g", strip: &s, laid: &laid.groups[0], cells: &list, plate: back.as_ref(), pieces: &[], far, scale: 1.0, text_size: 12.0, ink: super::super::ink::PLAIN, inks: &[], accent: [1, 2, 3], lifts: &[], press: None, chosen: None, moving: true }.nodes(24.0, &mut out);
+        Group { id: "g", strip: &s, laid: &laid.groups[0], cells: &list, plate: back.as_ref(), under: None, pieces: &[], far, scale: 1.0, text_size: 12.0, ink: super::super::ink::PLAIN, inks: &[], accent: [1, 2, 3], lifts: &[], press: None, chosen: None, moving: true }.nodes(24.0, &mut out);
         out
     }
 
@@ -512,7 +555,7 @@ mod tests {
         let laid = s.lay();
         let draw = |lift: f32| {
             let mut out = Vec::new();
-            Group { id: "g", strip: &s, laid: &laid.groups[0], cells: &[(&c, 0)], plate: None, pieces: &[], far: 1.0, scale: 1.0, text_size: 12.0, ink: super::super::ink::PLAIN, inks: &[], accent: [1, 2, 3], lifts: &[lift], press: None, chosen: Some(0), moving: true }.nodes(24.0, &mut out);
+            Group { id: "g", strip: &s, laid: &laid.groups[0], cells: &[(&c, 0)], plate: None, under: None, pieces: &[], far: 1.0, scale: 1.0, text_size: 12.0, ink: super::super::ink::PLAIN, inks: &[], accent: [1, 2, 3], lifts: &[lift], press: None, chosen: Some(0), moving: true }.nodes(24.0, &mut out);
             out
         };
         let (rest, up) = (draw(0.0), draw(10.0));
@@ -543,13 +586,14 @@ mod tests {
             let plate = plate(&back("#ffffff"), 1.0, &|_| None);
             let draw = |laid: &Laid, press| {
                 let mut out = Vec::new();
-                Group { id: "g", strip: &s, laid, cells: &list, plate: plate.as_ref(), pieces: &[], far: 1.0, scale: 1.0, text_size: 12.0, ink: super::super::ink::PLAIN, inks: &[], accent: [1, 2, 3], lifts: &[], press, chosen: None, moving: true }.nodes(24.0, &mut out);
+                Group { id: "g", strip: &s, laid, cells: &list, plate: plate.as_ref(), under: None, pieces: &[], far: 1.0, scale: 1.0, text_size: 12.0, ink: super::super::ink::PLAIN, inks: &[], accent: [1, 2, 3], lifts: &[], press, chosen: None, moving: true }.nodes(24.0, &mut out);
                 out
             };
             for (n, own) in [(0, vec!["g/0-a"]), (1, vec!["g/0-b", "g/0-b/badge", "g/0-b/number"]), (2, vec!["g/0-c", "g/0-c/tile"]), (3, vec!["g/0-d"])] {
                 // The growth under the pointer is as it was, and the press comes on top of it.
                 for laid in [&rest, &grown] {
-                    let (up, down) = (draw(laid, None), draw(laid, Some((n, 1.0))));
+                    // The light on the rim is the one thing more, and has a test of its own.
+                    let (up, down) = (draw(laid, None), draw(laid, Some((n, 1.0))).into_iter().filter(|d| !d.id.ends_with("/light")).collect::<Vec<_>>());
                     assert_eq!(up.len(), down.len());
                     for (u, d) in up.iter().zip(&down) {
                         let by = if own.contains(&u.id.as_str()) { 2.0 } else { 0.0 };
@@ -565,13 +609,90 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_pressed_item_lights_the_rim_it_goes_down_towards_under_its_line_and_dots() {
+        for edge in [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom] {
+            let mut cells = [cell("a", 2), cell("b", 1), Cell { face: Face::Space(20), ..cell("c", 0) }];
+            cells[1].marks.active = true;
+            let list: Vec<(&Cell, usize)> = cells.iter().map(|c| (c, 0)).collect();
+            let s = strip(edge, &cells);
+            let laid = s.lay().groups[0].clone();
+            let draw = |skin: &Skin, press| {
+                let plate = plate(skin, 1.0, &|_| None);
+                let mut out = Vec::new();
+                Group { id: "g", strip: &s, laid: &laid, cells: &list, plate: plate.as_ref(), under: None, pieces: &[], far: 1.0, scale: 1.0, text_size: 12.0, ink: super::super::ink::PLAIN, inks: &[], accent: [1, 2, 3], lifts: &[], press, chosen: None, moving: true }.nodes(24.0, &mut out);
+                out
+            };
+            let lights = |all: &[Node]| all.iter().filter(|n| n.id.ends_with("/light")).count();
+            // None at rest, none with nothing behind the item, and none for what is no key.
+            assert_eq!(lights(&draw(&back("#ffffff"), None)), 0);
+            assert_eq!(lights(&draw(&back("#ffffff"), Some((0, 0.0)))), 0);
+            assert_eq!(lights(&draw(&back("#ffffff00"), Some((0, 1.0)))), 0);
+            assert_eq!(lights(&draw(&back("#ffffff"), Some((2, 1.0)))), 0);
+            for (n, id, mark) in [(0, "g/0-a", "g/0-a/dot-0"), (1, "g/0-b", "g/0-b/line")] {
+                let (half, down) = (draw(&back("#ffffff"), Some((n, 0.5))), draw(&back("#ffffff"), Some((n, 1.0))));
+                assert_eq!(lights(&down), 1, "{edge:?}");
+                let at = |all: &[Node], id: &str| all.iter().position(|d| d.id == id).unwrap();
+                let (light, plate, item) = (&down[at(&down, &format!("{id}/light"))], down[0].rect, down[at(&down, id)].rect);
+                // It comes on as the item goes down, and is never bright.
+                assert_eq!((half[at(&half, &format!("{id}/light"))].opacity, light.opacity), (LIGHT / 2.0, LIGHT));
+                assert!(LIGHT < 0.7);
+                assert!(matches!(&light.what, What::Plate(p) if p.back == Fill::Plain(Colour::rgb([1, 2, 3])) && p.glow > 0.0));
+                // Above the background in the drawing, and below the icon and its line or dots.
+                assert!(at(&down, &format!("{id}/light")) < at(&down, id) && at(&down, id) < at(&down, mark), "{edge:?}");
+                // The border is 2: so is the light, on the rim and as long as the item.
+                let r = light.rect;
+                let on = match edge {
+                    Edge::Bottom | Edge::Top => r.3 == plate.3 && r.1 == plate.3 - 2.0 && (r.0, r.2) == (item.0, item.2),
+                    Edge::Left => r.0 == plate.0 && r.2 == plate.0 + 2.0 && (r.1, r.3) == (item.1 - 2.0, item.3 - 2.0),
+                    Edge::Right => r.2 == plate.2 && r.0 == plate.2 - 2.0 && (r.1, r.3) == (item.1 - 2.0, item.3 - 2.0),
+                };
+                assert!(on, "{edge:?} {r:?} on {plate:?} by {item:?}");
+            }
+            // Round corners: the light of the first item stops where the corner begins.
+            let round = draw(&Skin { radius: 20, ..back("#ffffff") }, Some((0, 1.0)));
+            let (light, plate, item) = (round.iter().find(|d| d.id == "g/0-a/light").unwrap().rect, round[0].rect, round.iter().find(|d| d.id == "g/0-a").unwrap().rect);
+            let (from, to, item) = if matches!(edge, Edge::Left | Edge::Right) { (light.1 - plate.1, light.3 - plate.1, (item.1 - 2.0, item.3 - 2.0)) } else { (light.0 - plate.0, light.2 - plate.0, (item.0, item.2)) };
+            assert_eq!(from, 20.0, "{edge:?}");
+            // And it stays in the middle of the item.
+            assert_eq!(from + to, item.0 + item.1 - 2.0 * if matches!(edge, Edge::Left | Edge::Right) { plate.1 } else { plate.0 }, "{edge:?}");
+            // A cassette: one step thick, and three steps clear of each corner.
+            let boxed = draw(&Skin { cassette: true, radius: 40, border: 12, ..back("#ffffff") }, Some((0, 1.0)));
+            let l = boxed.iter().find(|d| d.id == "g/0-a/light").unwrap().rect;
+            assert_eq!((l.2 - l.0).min(l.3 - l.1), 2.0, "{edge:?}");
+        }
+    }
+
+    #[test]
+    fn the_light_is_on_the_background_of_the_items_own_piece_where_it_has_one() {
+        let cells = [cell("a", 0), cell("b", 0)];
+        let s = strip(Edge::Bottom, &cells);
+        let laid = s.lay().groups[0].clone();
+        let own = plate(&back("#202020"), 1.0, &|_| None);
+        let pieces = [None, own];
+        let mut out = Vec::new();
+        Group { id: "g", strip: &s, laid: &laid, cells: &[(&cells[0], 0), (&cells[1], 1)], plate: None, under: None, pieces: &pieces, far: 1.0, scale: 1.0, text_size: 12.0, ink: super::super::ink::PLAIN, inks: &[], accent: [1, 2, 3], lifts: &[], press: Some((1, 1.0)), chosen: None, moving: true }.nodes(24.0, &mut out);
+        let rect = |id: &str| out.iter().find(|n| n.id == id).unwrap().rect;
+        let (light, piece) = (rect("g/1-b/light"), rect("g/piece-1"));
+        assert_eq!((light.3, light.3 - light.1), (piece.3, 2.0));
+        // And an item with nothing of its own behind it, on a group with nothing either, has none.
+        let mut bare = Vec::new();
+        Group { id: "g", strip: &s, laid: &laid, cells: &[(&cells[0], 0), (&cells[1], 1)], plate: None, under: None, pieces: &pieces, far: 1.0, scale: 1.0, text_size: 12.0, ink: super::super::ink::PLAIN, inks: &[], accent: [1, 2, 3], lifts: &[], press: Some((0, 1.0)), chosen: None, moving: true }.nodes(24.0, &mut bare);
+        assert!(bare.iter().all(|n| !n.id.ends_with("/light")));
+        // Unless the whole strip has a background: then that is what is lit.
+        let whole = plate(&back("#303030"), 1.0, &|_| None);
+        let mut on = Vec::new();
+        Group { id: "g", strip: &s, laid: &laid, cells: &[(&cells[0], 0), (&cells[1], 1)], plate: None, under: whole.as_ref().map(|p| (p, (0.0, 2560.0))), pieces: &pieces, far: 1.0, scale: 1.0, text_size: 12.0, ink: super::super::ink::PLAIN, inks: &[], accent: [1, 2, 3], lifts: &[], press: Some((0, 1.0)), chosen: None, moving: true }.nodes(24.0, &mut on);
+        let (l, icon) = (on.iter().find(|n| n.id == "g/0-a/light").unwrap().rect, on.iter().find(|n| n.id == "g/0-a").unwrap().rect);
+        assert_eq!((l.0, l.2, l.3), (icon.0, icon.2, s.rect((0.0, 1.0), s.plate()).3));
+    }
     /// The Start key alone, as it is drawn over `ink` with Windows' animations on or off.
     fn start(st: Start, ink: Ink, moving: bool) -> Vec<Node> {
         let c = Cell { face: Face::Start(st), ..cell("start", 0) };
         let s = strip(Edge::Right, std::slice::from_ref(&c));
         let laid = s.lay();
         let mut out = Vec::new();
-        Group { id: "g", strip: &s, laid: &laid.groups[0], cells: &[(&c, 0)], plate: None, pieces: &[], far: 1.0, scale: 1.5, text_size: 12.0, ink, inks: &[], accent: [0, 0x40, 0x80], lifts: &[], press: None, chosen: None, moving }.nodes(24.0, &mut out);
+        Group { id: "g", strip: &s, laid: &laid.groups[0], cells: &[(&c, 0)], plate: None, under: None, pieces: &[], far: 1.0, scale: 1.5, text_size: 12.0, ink, inks: &[], accent: [0, 0x40, 0x80], lifts: &[], press: None, chosen: None, moving }.nodes(24.0, &mut out);
         out
     }
 
@@ -629,7 +750,7 @@ mod tests {
             let list: Vec<(&Cell, usize)> = cells.iter().map(|c| (c, 0)).collect();
             let draw = |laid: &Laid| {
                 let mut out = Vec::new();
-                Group { id: "g", strip: &s, laid, cells: &list, plate: None, pieces: &[], far: 1.0, scale: 1.0, text_size: 12.0, ink: super::super::ink::PLAIN, inks: &[], accent: [1, 2, 3], lifts: &[], press: None, chosen: None, moving: true }.nodes(24.0, &mut out);
+                Group { id: "g", strip: &s, laid, cells: &list, plate: None, under: None, pieces: &[], far: 1.0, scale: 1.0, text_size: 12.0, ink: super::super::ink::PLAIN, inks: &[], accent: [1, 2, 3], lifts: &[], press: None, chosen: None, moving: true }.nodes(24.0, &mut out);
                 out
             };
             // The side towards the screen edge, and how far the icon goes from there.
