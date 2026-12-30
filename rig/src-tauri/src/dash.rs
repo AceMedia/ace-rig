@@ -68,7 +68,7 @@ pub struct Tile {
 
 /// What a tile can be. A kind that is not here is dropped when a layout is read, so a layout
 /// from a newer version loses those tiles and nothing else.
-pub const KINDS: [&str; 19] = ["clock", "chart", "power", "mode", "brightness", "keys", "host", "media", "volume", "mixer", "deck", "weather", "calendar", "timer", "note", "assist", "term", "key", "obs"];
+pub const KINDS: [&str; 20] = ["clock", "chart", "power", "mode", "brightness", "keys", "host", "media", "volume", "mixer", "deck", "weather", "calendar", "timer", "note", "assist", "term", "key", "obs", "micmix"];
 const METRICS: [&str; 5] = ["cpu", "mem", "gpu", "disk", "net"];
 const MOST_PAGES: usize = 8;
 const MOST_TILES: usize = 40;
