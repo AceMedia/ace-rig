@@ -322,6 +322,8 @@ function lookRows() {
   file.onkeydown = (e) => { if (e.key === 'Enter') usePicture(); };
   const glass = el('input', { type: 'range', 'data-ace': true, min: '0', max: '100', step: '5', value: String(dashLook.glass || 0), 'aria-label': 'How see-through the tiles are', 'data-k': 'look-glass' });
   glass.addEventListener('change', () => lookSave({ glass: Number(glass.value) }));
+  const edges = el('div', { class: 'chooser' }, cassette(DASH_EDGES.map(([v, text]) => { const b = key(text, () => lookSave({ edge: v })); b.dataset.k = 'look-edge-' + (v || 'line'); b.setAttribute('aria-pressed', String((dashLook.edge || '') === v)); return b; })));
+  const flats = el('div', { class: 'chooser' }, cassette(DASH_FLATS.map(([v, text]) => { const b = key(text, () => lookSave({ flat: dashFlatToggle(dashLook, v) })); b.dataset.k = 'look-dither-' + v; b.setAttribute('aria-pressed', String(!(dashLook.flat || []).includes(v))); return b; })));
   const veil = el('input', { type: 'range', 'data-ace': true, min: '0', max: '90', step: '5', value: String(dashLook.veil || 0), 'aria-label': 'How much shade lies over the background', 'data-k': 'look-veil' });
   veil.addEventListener('change', () => lookSave({ veil: Number(veil.value) }));
   const saved = dashThemes.map((t) => { const b = key(t.name, () => lookSave(t.look)); b.setAttribute('aria-pressed', String(JSON.stringify(t.look) === JSON.stringify(dashLook))); return b; });
@@ -336,6 +338,8 @@ function lookRows() {
       colour('accent', 'Colour', 'What is lit and drawn in colour: chosen keys, charts and the dithering.'),
       colour('ground', 'Panels', 'The ground of each tile.'),
       colour('line', 'Edges', 'The line around each tile.'),
+      el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, 'Round each tile'), el('div', { class: 'help' }, 'The line, or no line and no tick on it. A tile can have its own choice, from its menu on the dashboard.')), edges),
+      el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, 'Dithered'), el('div', { class: 'help' }, 'What the dithered look dithers, each by itself: the band behind each heading, the fill of the charts, and the empty part of the bars. One that is not lit is flat, and a band that is flat is gone. A tile can have its own choice for its band.')), flats),
       colour('label', 'Headings', 'The name at the top of each tile, and the tick on its edge. Orange on the dithered look until you choose.'),
       colour('data', 'Live numbers', 'The numbers that change: a chart\u2019s reading and a slider\u2019s. Cyan on the dithered look until you choose.'),
       colour('ink', 'Text', 'The words and numbers that are not live.'),

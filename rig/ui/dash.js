@@ -14,7 +14,7 @@ let weatherAt = 0;    // when it was last asked for
 let assist = null;    // Claude and ChatGPT: whether each is open, and the prompts for them
 let assistAt = 0;      // when that was last asked for
 // How it looks: the style, and colours of the user's own where they chose any (dash.css).
-let look = { style: 'dither', accent: '', ground: '', line: '', label: '', data: '', page: '', ink: '', tint: '', key: '', back: '', picture: '', glass: 0, veil: 0 };
+let look = { style: 'dither', accent: '', ground: '', line: '', label: '', data: '', page: '', ink: '', tint: '', key: '', back: '', picture: '', glass: 0, veil: 0, edge: '', flat: [] };
 let themes = [];       // looks saved under names
 // 'clear' is nothing at all: the window shows what is behind it, the live wallpaper itself.
 const BACKS = [['', 'Colour'], ['picture', 'Picture'], ['wallpaper', 'Wallpaper'], ['clear', 'See-through']];
@@ -30,6 +30,8 @@ function applyLook() {
   set('--dash-glass', look.glass ? look.glass + '%' : '');
   set('--dash-veil', look.back && look.veil ? look.veil + '%' : '');
   if (look.back) document.body.dataset.back = look.back; else delete document.body.dataset.back;
+  // What the dithered look draws flat: the charts read it as they draw, the rest is dash.css.
+  if (look.flat?.length) document.body.dataset.flat = look.flat.join(' '); else delete document.body.dataset.flat;
   glassMark();
   document.body.toggleAttribute('data-keyed', !!look.key);
   backFollow();
@@ -44,6 +46,9 @@ function glassMark() {
     const own = t.options?.glass;
     if (own === '' || own == null) box.style.removeProperty('--dash-glass'); else box.style.setProperty('--dash-glass', dashTileGlass(t, look) + '%');
     box.toggleAttribute('data-thin', dashTileThin(t, look));
+    const edge = dashTileEdge(t, look);
+    if (edge) box.dataset.edge = edge; else delete box.dataset.edge;
+    box.toggleAttribute('data-noband', !dashTileBand(t, look));
   }
 }
 // What is behind the tiles: the page's colour, a picture from this PC, or the scene the live
@@ -164,7 +169,8 @@ function modeSays(m) {
 // moves, from where the knob was: a touch that lands beside the knob does not throw the value
 // there, and a tap changes nothing. A mouse or a pen sets it to where it points, as usual.
 function slider(line) {
-  const input = $('input', line), place = () => line.style.setProperty('--v', String(input.value / 100));
+  // Its name can be shown inside the track, on the side the knob is not.
+  const input = $('input', line), place = () => { line.style.setProperty('--v', String(input.value / 100)); line.classList.toggle('knob-right', Number(input.value) > 50); };
   input.addEventListener('input', place);
   place();
   const pad = el('i', { class: 'slide-pad', 'aria-hidden': 'true' });
@@ -954,6 +960,7 @@ function soundRow(id, name, level, withMute, named) {
       const f = Math.min(1, (now - began) / took), eased = 1 - (1 - f) ** 3;
       input.value = String(Math.round(from + (rest - from) * eased));
       line.style.setProperty('--v', String((from + (rest - from) * eased) / 100));
+      line.classList.toggle('knob-right', from + (rest - from) * eased > 50);
       show();
       if (f < 1) requestAnimationFrame(step);
     };
@@ -1269,7 +1276,12 @@ function tileMenu(t, x, y) {
       : t.kind === 'deck' || t.kind === 'assist' ? menuRow('Set up', [menuKey(t.kind === 'deck' ? 'Edit the keys' : 'Edit the prompts', page('dash'))]) : null;
   // How see-through this tile is: as the look has it, or an amount of its own.
   const glass = menuRow('See-through', [menuKey('As the rest', () => set('glass', ''), (t.options?.glass ?? '') === ''), ...DASH_GLASS.map(([v, text]) => menuKey(text, () => set('glass', String(v)), String(t.options?.glass ?? '') === String(v)))]);
-  openMenu(x, y, dashTileName(t), [own, ...rows, glass,
+  // What is round this tile: as the look has it, or a choice of its own.
+  const edge = menuRow('Edge', [menuKey('As the rest', () => set('edge', ''), (t.options?.edge ?? '') === ''), ...DASH_EDGES.map(([v, text]) => menuKey(text, () => set('edge', v || 'line'), (t.options?.edge ?? '') === (v || 'line')))]);
+  const band = look.style === 'dither' ? menuRow('Heading band', [['', 'As the rest'], ['on', 'Dithered'], ['off', 'None']].map(([v, text]) => menuKey(text, () => set('band', v), (t.options?.band ?? '') === v))) : null;
+  // A key of your own has no panel for any of the three to show on.
+  const panel = t.kind === 'key' ? [] : [glass, edge, band];
+  openMenu(x, y, dashTileName(t), [own, ...rows, ...panel,
     menuRow('Size', [menuKey('Narrower', size(-1, 0)), menuKey('Wider', size(1, 0)), menuKey('Shorter', size(0, -1)), menuKey('Taller', size(0, 1))]),
     menuRow(null, [menuKey('Arrange', () => arrange(true)), menuKey('Remove', () => { p.tiles = p.tiles.filter((x) => x !== t); save(); build(); }, null, 'close')])]);
   menuOf = { id: t.id, x, y };
@@ -1284,6 +1296,8 @@ function boardMenu(x, y) {
     menuRow('Look', LOOKS.map(([v, text]) => menuKey(text, () => setLook({ style: v }).then(() => boardMenu(x, y)), look.style === v))),
     menuRow('Behind', BACKS.filter(([v]) => v !== 'picture' || look.picture).map(([v, text]) => menuKey(text, () => setLook({ back: v }).then(() => boardMenu(x, y)), look.back === v))),
     menuRow('Tiles', DASH_GLASS.map(([v, text]) => menuKey(text, () => setLook({ glass: v }).then(() => boardMenu(x, y)), (look.glass || 0) === v))),
+    menuRow('Edges', DASH_EDGES.map(([v, text]) => menuKey(text, () => setLook({ edge: v }).then(() => boardMenu(x, y)), (look.edge || '') === v))),
+    look.style === 'dither' ? menuRow('Dithered', DASH_FLATS.map(([v, text]) => menuKey(text, () => setLook({ flat: dashFlatToggle(look, v) }).then(() => boardMenu(x, y)), !(look.flat || []).includes(v)))) : null,
     look.back ? menuRow('Shade', DASH_VEIL.map(([v, text]) => menuKey(text, () => setLook({ veil: v }).then(() => boardMenu(x, y)), (look.veil || 0) === v))) : null,
     themes.length ? menuRow('Theme', themes.map((t) => menuKey(t.name, () => setLook(t.look).then(() => boardMenu(x, y)), JSON.stringify(t.look) === JSON.stringify(look)))) : null,
     menuRow(null, [menuKey('Colours', () => coloursMenu(x, y)), game ? menuKey('Game view', () => { gameView = true; build(); loadGpu(); }) : null, menuKey('Arrange', () => arrange(true)), menuKey('Dashboard page', () => { closeMenu(); invoke('show_main', { tab: 'dash' }).catch((e) => toast(e, true)); })])]);

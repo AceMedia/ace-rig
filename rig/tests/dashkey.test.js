@@ -9,7 +9,7 @@ const vm = require('node:vm');
 const ui = (name) => fs.readFileSync(path.join(__dirname, '..', 'ui', name), 'utf8');
 const box = {};
 vm.createContext(box);
-vm.runInContext(ui('dashkinds.js') + ';this.d = { DASH_KINDS, DASH_ADDS, DASH_KEY_ICONS, DASH_KEY_COLOURS, DASH_KEY_DOES, dashRigChoices, dashKeyLit, dashKeyName, dashKeyArgs, dashKeyInk, dashNewTile, DASH_GLASS, DASH_VEIL, dashTileGlass, dashTileThin };', box);
+vm.runInContext(ui('dashkinds.js') + ';this.d = { DASH_KINDS, DASH_ADDS, DASH_KEY_ICONS, DASH_KEY_COLOURS, DASH_KEY_DOES, dashRigChoices, dashKeyLit, dashKeyName, dashKeyArgs, dashKeyInk, dashNewTile, DASH_GLASS, DASH_VEIL, dashTileGlass, dashTileThin, DASH_EDGES, dashTileEdge, DASH_FLATS, dashFlatToggle, dashTileBand };', box);
 const d = box.d;
 const plain = (v) => JSON.parse(JSON.stringify(v));
 const quick = { muted: false, power: { mode: 'balanced', mode_off: null, plans: [{ guid: 'a-1', name: 'Balanced', active: true }, { guid: 'b-2', name: 'Ultimate', active: false }] }, modes: { active: 'quiet', modes: [{ id: 'game', name: 'Gaming' }, { id: 'quiet', name: 'Quiet' }] } };
@@ -113,4 +113,62 @@ test('a see-through dashboard paints nothing behind its tiles, and the choice is
   // The kinds the app knows of and the page offers are the same.
   const rust = fs.readFileSync(path.join(__dirname, '..', 'src-tauri', 'src', 'dash.rs'), 'utf8');
   assert.match(rust, /pub const BACKS: \[&str; 4\] = \["", "picture", "wallpaper", "clear"\];/);
+});
+test('what is round a tile is the look\u2019s choice, unless the tile has its own', () => {
+  const edge = (own, look) => d.dashTileEdge({ options: own === undefined ? {} : { edge: own } }, { edge: look });
+  assert.deepStrictEqual([edge(undefined, ''), edge(undefined, 'none'), edge('', 'none')], ['', 'none', 'none']);
+  // A tile that keeps its line among tiles that have none, and the other way round.
+  assert.deepStrictEqual([edge('line', 'none'), edge('none', '')], ['', 'none']);
+  // Anything else is the look's, and a look that says something else is the line.
+  assert.deepStrictEqual([edge('dotted', 'none'), edge(undefined, 'dotted'), d.dashTileEdge(undefined, undefined)], ['none', '', '']);
+  assert.deepStrictEqual(plain(d.DASH_EDGES.map(([v]) => v)), ['', 'none']);
+  const rust = fs.readFileSync(path.join(__dirname, '..', 'src-tauri', 'src', 'dash.rs'), 'utf8');
+  assert.match(rust, /pub const EDGES: \[&str; 2\] = \["", "none"\];/);
+  assert.match(rust, /pub const FLATS: \[&str; 3\] = \["band", "charts", "bars"\];/);
+});
+
+test('each thing the dithered look dithers can be flat by itself, and a tile can choose its band', () => {
+  assert.deepStrictEqual(plain(d.DASH_FLATS.map(([v]) => v)), ['band', 'charts', 'bars']);
+  // Pressing one changes that one alone, and the list keeps one order.
+  assert.deepStrictEqual(plain(d.dashFlatToggle({ flat: [] }, 'charts')), ['charts']);
+  assert.deepStrictEqual(plain(d.dashFlatToggle({ flat: ['charts'] }, 'band')), ['band', 'charts']);
+  assert.deepStrictEqual(plain(d.dashFlatToggle({ flat: ['band', 'charts', 'bars'] }, 'charts')), ['band', 'bars']);
+  assert.deepStrictEqual(plain(d.dashFlatToggle(undefined, 'bars')), ['bars']);
+  const band = (own, flat) => d.dashTileBand({ options: own === undefined ? {} : { band: own } }, { flat });
+  assert.deepStrictEqual([band(undefined, []), band(undefined, ['band']), band('on', ['band']), band('off', []), band('', ['charts'])], [true, false, true, false, true]);
+  // The charts read the same list as they draw, and the bars and bands are the stylesheet's.
+  assert.ok(ui('shared.js').includes("!(document.body.dataset.flat || '').split(' ').includes('charts')"));
+  const css = ui('dash.css');
+  assert.ok(css.includes('body.dash[data-look="dither"][data-flat~="bars"] .dash-tile .bar') && css.includes('.dash-tile.card[data-noband]::after'));
+});
+
+test('no list in a tile shows a scroll bar, and what plays fits the room it has', () => {
+  const css = ui('dash.css');
+  // Every list of a tile that can be longer than its room is named in the rule that hides the bar.
+  const hidden = css.match(/\.dash-tile :is\(([^)]*)\) \{ overscroll-behavior: contain; scrollbar-width: none; \}/);
+  assert.ok(hidden, 'the rule that hides scroll bars in tiles');
+  const named = hidden[1].split(',').map((s) => s.trim());
+  const lists = [...css.matchAll(/(?:^|\n)([^\n{}]*)\{[^}]*overflow-y: auto[^}]*\}/g)].map((m) => m[1].trim()).filter((sel) => !/dash-menu|dash-game-settings|town-found|term-lines/.test(sel));
+  assert.ok(lists.length >= 5, lists.join(' ; '));
+  for (const sel of lists) assert.ok(named.some((n) => sel.endsWith(n)), `${sel} would show a scroll bar`);
+  // The time under the bar has room inside its card, and one card never scrolls.
+  assert.match(css, /\.media-bar \{[^}]*margin-bottom: 22px; \}/);
+  assert.match(css, /\.kind-media \.media-list:has\(> \.media-card:only-child\) \{[^}]*overflow: hidden; \}/);
+});
+
+test('a low slider tile carries its name in its track, and low keys fill their tile', () => {
+  const css = ui('dash.css'), dash = ui('dash.js');
+  // The name is there to show: a slider's line begins with it, and the knob says which side is free,
+  // also while the knob slides by itself after a mute.
+  assert.ok(dash.includes("line.classList.toggle('knob-right', Number(input.value) > 50)"));
+  assert.ok(dash.includes("line.classList.toggle('knob-right', from + (rest - from) * eased > 50)"));
+  assert.match(css, /@container \(max-height: 96px\) \{ \.dash-tile:is\(\.kind-brightness, \.kind-volume\) \.screen-line > span:first-child \{ display: block; \} \}/);
+  // The heading goes at the same height the name comes in at.
+  assert.match(css, /@container \(max-height: 96px\) \{ \.dash-tile\.kind-brightness > \.label \{ display: none; \} \}/);
+  assert.match(css, /@container \(max-height: 96px\) \{ \.dash-tile\.kind-volume > \.label \{ display: none; \} \}/);
+  // It never takes a touch from the slider under it, and it keeps to the side the knob leaves.
+  assert.match(css, /\.dash-tile \.screen-line > span:first-child \{[^}]*pointer-events: none;/);
+  assert.match(css, /max-width: calc\(\(100% - 81px\) \* \(1 - var\(--v, 0\)\) - 16px\)/);
+  // Keys are never lower than a finger needs.
+  assert.match(css, /--key: max\(52px, calc\(100cqh - 14px\)\); \}/);
 });

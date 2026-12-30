@@ -94,7 +94,7 @@ body.dash .dash-tile .ace-cassette > .cassette-aperture > .btn:is(:disabled, [ar
 body.dash .dash-tile .ace-range { display: block; width: 100%; min-block-size: clamp(44px, 40cqh, 60px); margin: 0; touch-action: none; }
 body.dash .dash-tile .ace-range::-webkit-slider-thumb { inline-size: var(--knob); block-size: 2.1em; margin-block-start: -.85em; }
 .dash-tile .screen-line > b { position: absolute; top: 50%; left: calc(var(--well) + var(--knob) / 2 + (100% - 2 * var(--well) - var(--knob)) * var(--v, 0)); transform: translate(-50%, calc(-50% - 2px)); font-size: 14px; font-variant-numeric: tabular-nums; pointer-events: none; white-space: nowrap; }
-@container (max-height: 84px) { .dash-tile.kind-brightness > .label { display: none; } }
+@container (max-height: 96px) { .dash-tile.kind-brightness > .label { display: none; } }
 /* Arranging, on the dashboard itself: the grid shows its cells, each tile lies under a cover
    that is dragged, and a bar along the bottom adds tiles and ends it. */
 .arranging .dash-grid { background-image: linear-gradient(to right, var(--hairline) 1px, transparent 1px), linear-gradient(to bottom, var(--hairline) 1px, transparent 1px); background-size: calc(100% / var(--cols)) 100%, 100% calc(100% / var(--rows)); }
@@ -154,7 +154,7 @@ body.dash .dash-menu .ace-cassette > .cassette-aperture > .btn { min-height: 56p
 .media-words strong { font-size: clamp(15px, 9cqh, 22px); }
 .media-app, .media-by { color: var(--muted); font-size: 14px; }
 body.dash .media-card .ace-cassette > .cassette-aperture > .btn { --key: 56px; min-width: 68px; }
-.media-bar { grid-column: 1 / -1; position: relative; height: 6px; background: var(--hairline); margin-bottom: 14px; }
+.media-bar { grid-column: 1 / -1; position: relative; height: 6px; background: var(--hairline); margin-bottom: 22px; }
 .media-bar i { position: absolute; inset: 0 auto 0 0; background: var(--accent); }
 .media-bar span { position: absolute; right: 0; top: 8px; font-size: 12px; color: var(--muted); }
 @container (max-width: 380px) { .media-card { grid-template-columns: minmax(0, 1fr); } }
@@ -197,7 +197,7 @@ body.dash .media-card .ace-cassette > .cassette-aperture > .btn { --key: 56px; m
 .sound-row .chooser { min-width: 84px; }
 body.dash .kind-mixer .sound-row .ace-range { min-block-size: 52px; }
 body.dash .kind-mixer .sound-row .ace-cassette > .cassette-aperture > .btn { --key: 52px; }
-@container (max-height: 84px) { .dash-tile.kind-volume > .label { display: none; } }
+@container (max-height: 96px) { .dash-tile.kind-volume > .label { display: none; } }
 /* A timer: its count as large as the tile lets it be, over its keys. A low tile puts the keys
    beside the count, and a narrow low one gives up the keys for a minute more or less. */
 .timer { display: flex; flex-direction: column; gap: 8px; }
@@ -260,7 +260,10 @@ body.dash .note-write .town-found .btn.btn { min-height: 56px; justify-content: 
 body.dash .dash-tile .ace-range::-webkit-slider-thumb { filter: drop-shadow(0 3px 0 #0b0a0d); transform: translateY(-2px); }
 body.dash .dash-tile .screen-line.dragging .ace-range::-webkit-slider-thumb { filter: none; transform: translateY(1px); }
 /* A list that scrolls keeps the scroll to itself, and shows that there is more. */
-.dash-tile :is(.sound-list, .media-list, .deck-keys, .note-lines), .dash-game-settings { overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--muted) transparent; }
+/* A list in a tile that is longer than its room moves under a finger, a wheel or the keys, and
+   never shows a scroll bar. */
+.dash-tile :is(.sound-list, .media-list, .deck-keys, .note-lines, .chat-list, .chat-log) { overscroll-behavior: contain; scrollbar-width: none; }
+.dash-game-settings { overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--muted) transparent; }
 .deck-keys .btn { min-height: 56px; }
 /* Nothing here is to be picked up, dragged off or called up by a press of the browser's own. */
 body.dash { -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
@@ -434,3 +437,46 @@ body.dash[data-back] .dash-tile[data-thin] .chart-words { text-shadow: 0 0 3px v
 /* What has a solid ground of its own needs no edge. */
 body.dash[data-back] .dash-tile[data-thin] :is(.term-screen, .cal-day.today) { text-shadow: none; }
 body.dash[data-back] .dash-tile[data-thin] { text-shadow: 0 0 3px var(--dash-page, var(--bg)), 0 0 7px var(--dash-page, var(--bg)), 0 1px 2px var(--dash-page, var(--bg)); }
+/* ---------- round a tile ----------
+   .dash-tile[data-edge="none"] is a tile without its line and the tick on it; the ground then
+   reaches the tile's own edge. [data-noband] is one without the dithered band behind its
+   heading. With neither there is nothing round the tile at all. */
+body.dash[data-look="plain"] .dash-tile.card[data-edge="none"] { border-color: transparent; box-shadow: none; }
+body.dash[data-look="dither"] .dash-tile.card[data-edge="none"] { --l: transparent; }
+body.dash[data-look="dither"] .dash-tile.card[data-edge="none"]::before { inset: 0; clip-path: none; }
+body.dash[data-look="dither"] .dash-tile.card[data-edge="none"]::after { inset: 0 0 auto 0; background: color-mix(in srgb, var(--dash-tint, var(--accent)) 34%, transparent); -webkit-mask: var(--dash-dither) 0 0 / 8px 56px repeat-x; mask: var(--dash-dither) 0 0 / 8px 56px repeat-x; clip-path: none; }
+/* The backing of a chart's words left room for the tick, which is gone with the line. */
+body.dash[data-look="dither"] .dash-tile[data-edge="none"].kind-chart .chart-words { background: linear-gradient(to bottom, color-mix(in srgb, var(--dash-ground, var(--bg-2)) calc(var(--dash-solid) * 0.86), transparent) 62%, transparent); }
+body.dash[data-look="dither"] .dash-tile.card[data-noband]::after { background: linear-gradient(var(--dash-label, #ff7a45) 0 0) right 18px top 0 / 28px 4px no-repeat; -webkit-mask: none; mask: none; }
+body.dash[data-look="dither"] .dash-tile.card[data-noband][data-edge="none"]::after { display: none; }
+/* What the dithered look draws flat where the look says so: body[data-flat] lists it. A bar's
+   empty part is then the plain one; the charts read the same list as they draw. */
+body.dash[data-look="dither"][data-flat~="bars"] .dash-tile .bar { background: var(--hairline); }
+/* ---------- short tiles ----------
+   A slider in a tile too low for its heading carries its name inside its own track, on the side
+   the knob is not, with an edge of the page's colour so that it reads over the filled part and
+   the empty one alike. The mixer does the same for each of its rows. */
+.dash-tile .screen-line > span:first-child { position: absolute; z-index: 1; top: 50%; left: auto; right: 14px; max-width: calc((100% - 81px) * (1 - var(--v, 0)) - 16px); transform: translateY(calc(-50% - 1px)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; letter-spacing: .04em; color: var(--ink); pointer-events: none; text-shadow: 0 0 3px var(--dash-page, var(--bg)), 0 0 6px var(--dash-page, var(--bg)), 0 1px 2px var(--dash-page, var(--bg)); }
+.dash-tile .screen-line.knob-right > span:first-child { right: auto; left: 14px; max-width: calc((100% - 81px) * var(--v, 0) - 16px); }
+/* A muted row dims its slider and its number, and its name stays to be read. */
+.dash-tile.kind-mixer .sound-row.muted .screen-line { opacity: 1; }
+.dash-tile.kind-mixer .sound-row.muted .screen-line > :not(span:first-child, .slide-pad) { opacity: .5; }
+@container (max-height: 96px) { .dash-tile:is(.kind-brightness, .kind-volume) .screen-line > span:first-child { display: block; } }
+@container (max-height: 230px) {
+  .dash-tile.kind-mixer .sound-row .sound-name { display: none; }
+  .dash-tile.kind-mixer .screen-line > span:first-child { display: block; }
+  .dash-tile.kind-mixer .sound-row.sounding .screen-line > span:first-child { color: var(--accent-text, var(--accent)); }
+}
+@container (max-height: 96px) { .dash-tile:is(.kind-mixer, .kind-deck) > .label { display: none; } }
+/* Keys that say what they are, in a tile with room for the keys and no more: no heading, and
+   the keys as tall as the tile. Only where there is one row of them. */
+@container (max-height: 96px) {
+  body.dash .dash-tile:is(.kind-mode, .kind-keys) > .ace-cassette > .cassette-aperture > .btn,
+  body.dash .dash-tile.kind-power.kind-power.kind-power > .ace-cassette > .cassette-aperture > .btn { --key: max(52px, calc(100cqh - 14px)); }
+}/* What plays, in the room it has: one card fills the tile, and a lower tile drops detail
+   before anything is cut: the time, then the app's name and the heading, then the bar. */
+.kind-media .media-list > .media-card:only-child { align-self: stretch; align-content: center; }
+.kind-media .media-list:has(> .media-card:only-child) { align-content: stretch; overflow: hidden; }
+@container (max-height: 190px) { .kind-media .media-bar { margin-bottom: 2px; } .kind-media .media-bar span { display: none; } .media-card { padding-block: 6px; } }
+@container (max-height: 150px) { .dash-tile.kind-media > .label, .kind-media .media-app { display: none; } }
+@container (max-height: 96px) { .kind-media .media-list { overflow: hidden; } .kind-media .media-card ~ .media-card, .kind-media .media-bar, .kind-media .media-by { display: none; } .kind-media .media-card { border: 0; padding: 0; } body.dash .kind-media .media-card .ace-cassette > .cassette-aperture > .btn { --key: 52px; } }

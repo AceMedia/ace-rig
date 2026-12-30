@@ -167,3 +167,26 @@ function dashTileGlass(t, look) {
 // Whether a tile lets so much through that its words need an edge to be read by. Only where
 // there is something behind the tiles to show.
 const dashTileThin = (t, look) => !!look?.back && dashTileGlass(t, look) >= 60;
+// ---------- round a tile ----------
+// The line round a tile: as the look draws it, or without the line and the tick on it.
+const DASH_EDGES = [['', 'Line'], ['none', 'No line']];
+// What is round a tile: its own choice where it has one ("line" asks for the line among tiles
+// that have none), the look's otherwise. '' is the line.
+function dashTileEdge(t, look) {
+  const own = t?.options?.edge;
+  if (own === 'line') return '';
+  if (own === 'none') return own;
+  return look?.edge === 'none' ? 'none' : '';
+}
+// What the dithered look dithers, each of which can be flat by itself: the band behind a tile's
+// heading, the fill of a chart, the empty part of a bar. The look keeps the ones that are flat.
+const DASH_FLATS = [['band', 'Headings'], ['charts', 'Charts'], ['bars', 'Bars']];
+const dashFlatToggle = (look, what) => { const now = look?.flat || []; return DASH_FLATS.map(([v]) => v).filter((v) => (v === what) !== now.includes(v)); };
+// Whether a tile has the dithered band behind its heading: its own choice ("on" or "off"),
+// the look's otherwise.
+function dashTileBand(t, look) {
+  const own = t?.options?.band;
+  if (own === 'on') return true;
+  if (own === 'off') return false;
+  return !(look?.flat || []).includes('band');
+}

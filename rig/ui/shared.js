@@ -181,7 +181,7 @@ function plot(canvas, lines, max, words) {
         const path = () => { c.beginPath(); run.forEach(([px, py], i) => (i ? c.lineTo(px, py) : c.moveTo(px, py))); };
         c.strokeStyle = c.fillStyle = line.colour;
         path(); c.lineTo(run[run.length - 1][0], h); c.lineTo(run[0][0], h); c.closePath();
-        if (document.body.dataset.look === 'dither') { c.fillStyle = plotDither(c, line.colour, Math.min(12, Math.max(3, Math.round(line.fill * 28)))); c.fill(); c.fillStyle = line.colour; } else { c.globalAlpha = line.fill; c.fill(); c.globalAlpha = 1; }
+        if (document.body.dataset.look === 'dither' && !(document.body.dataset.flat || '').split(' ').includes('charts')) { c.fillStyle = plotDither(c, line.colour, Math.min(12, Math.max(3, Math.round(line.fill * 28)))); c.fill(); c.fillStyle = line.colour; } else { c.globalAlpha = line.fill; c.fill(); c.globalAlpha = 1; }
         path(); c.lineWidth = 2; c.stroke();
       }
       run = [];
