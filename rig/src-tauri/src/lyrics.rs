@@ -1102,8 +1102,8 @@ mod tests {
         assert_eq!(id(&all, &song("Teatime")), Some(4));
         // Without a length, the first with timed lines.
         assert_eq!(id(&all, &Song { seconds: None, ..song("Teatime") }), Some(2));
-        // Of another length altogether it is still the song, and timed lines come before none.
-        assert_eq!(id(&all, &Song { seconds: Some(600), ..song("Teatime") }), Some(4));
+        // Of another length altogether it is still the song: timed lines first, then the nearest.
+        assert_eq!(id(&all, &Song { seconds: Some(600), ..song("Teatime") }), Some(2));
         assert_eq!(id(&all, &song("Supper")), None);
         assert_eq!(id(&all, &Song { artist: "The Cups".into(), ..song("Teatime") }), None);
         // One that has no words is no find, and one that is known to have none is.
