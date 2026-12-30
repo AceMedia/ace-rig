@@ -7,8 +7,8 @@ const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '..', 'ui', 'micmix.js'), 'utf8');
 
 const SET = { input: '', output: '', monitor: 30, gain: 0, gate: true, gate_level: -50, compressor: 30, reverb: false, reverb_amount: 25, steady: false, with_rig: false };
-const OFF = { phase: 'off', input: '', output: '', latency_ms: null, windows_listens: false, held_low: null, error: '' };
-const ON = { ...OFF, phase: 'on', input: 'Mic', output: 'Phones', latency_ms: 22.5 };
+const OFF = { phase: 'off', input: '', output: '', latency_ms: null, windows_listens: false, held_low: null, error: '', output_id: '' };
+const ON = { ...OFF, phase: 'on', input: 'Mic', output: 'Phones', latency_ms: 22.5, output_id: 'p1' };
 const DEVICES = { inputs: [{ id: 'm1', name: 'Mic' }], outputs: [{ id: 'p1', name: 'Phones' }] };
 
 async function card({ set = SET, state = OFF, start = ON, missing = false, slow = 0 } = {}) {
@@ -93,7 +93,7 @@ test('a slider is heard while it moves and saved once, when it is let go', async
   assert.ok(sent.length >= 2 && sent.length < 8, `${sent.length} sent for 30 steps`);
   assert.deepEqual(sent.filter((a) => a.keep).map((a) => a.set.monitor), [60]);
   assert.equal(sent.at(-1).keep, true);
-  assert.deepEqual(sent.at(-1).set, { ...SET, monitor: 60 });
+  assert.deepEqual(sent.at(-1).set, { ...SET, monitor: 60, level_for: '' });
 });
 
 test('with a slow core the last change is still the last to arrive, and it is saved', async () => {
@@ -112,9 +112,24 @@ test('held low, the slider stands where it is heard, and the saved level is kept
   const gate = c.named('Noise gate'); gate.checked = false; gate.onchange(); await wait(2);
   assert.deepEqual([c.sent('mic_mix_set')[0].set.monitor, c.sent('mic_mix_set')[0].level], [80, false]);
   s.value = '21'; s.onchange(); await wait(2);
+  assert.equal(c.sent('mic_mix_set')[1].set.level_for, 'p1');
   assert.deepEqual([c.sent('mic_mix_set')[1].set.monitor, c.sent('mic_mix_set')[1].level], [21, true]);
   c.heard['mic-mix']({ payload: ON });
   assert.equal(s.value, '21');
+});
+
+test('an output that changes under a finger does not get the level meant for the old one', async () => {
+  const c = await card({ set: { ...SET, monitor: 80 }, state: ON }), s = c.named('How loud you hear yourself');
+  s.matches = () => true;
+  s.value = '79'; s.oninput(); await wait(2);
+  s.value = '78'; s.oninput();
+  c.heard['mic-mix']({ payload: { ...ON, output: 'Speakers', output_id: 'sp', held_low: 20 } });
+  s.value = '77'; s.oninput(); s.onchange(); await wait(150);
+  assert.ok(c.sent('mic_mix_set').every((a) => a.set.level_for === 'p1'));
+  assert.equal(s.value, '20');
+  s.matches = () => false;
+  s.value = '22'; s.onchange(); await wait(2);
+  assert.deepEqual([c.sent('mic_mix_set').at(-1).set.monitor, c.sent('mic_mix_set').at(-1).set.level_for], [22, 'sp']);
 });
 
 test('reverb is off, and its amount only shows once it is on', async () => {

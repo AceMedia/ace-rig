@@ -252,11 +252,11 @@ pub fn mic_mix_settings(app: AppHandle, window: WebviewWindow) -> Result<MicMix,
     Ok(saved(&app))
 }
 
-/// The output that a level set now is for: the one in use, or else the one it would start on.
-fn output_now(set: &MicMix) -> String {
-    let used = NOW.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|s| s.output_id.clone()).unwrap_or_default();
-    if !used.is_empty() || !set.output.is_empty() {
-        return if used.is_empty() { set.output.clone() } else { used };
+/// The output that a level set now is for: the one the page saw in use as it was moved, or else
+/// the one it would start on.
+fn output_for(set: &MicMix) -> String {
+    if let Some(id) = [&set.level_for, &set.output].into_iter().find(|id| !id.is_empty()) {
+        return id.clone();
     }
     #[cfg(windows)]
     return engine::Layer::usual(&os::Windows::new(), engine::Side::Output).map(|d| d.id).unwrap_or_default();
@@ -271,8 +271,7 @@ pub fn mic_mix_set(app: AppHandle, window: WebviewWindow, set: MicMix, keep: boo
     crate::quick::from_our_controls(window.label())?;
     let _order = ORDER.lock().unwrap_or_else(|e| e.into_inner());
     let mut new = set.tidy();
-    // The page does not decide this.
-    new.level_for = if level { output_now(&new) } else { saved(&app).level_for };
+    new.level_for = if level { output_for(&new) } else { saved(&app).level_for };
     if keep {
         let st = app.state::<AppState>();
         let mut s = st.settings.lock().unwrap();

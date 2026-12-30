@@ -75,7 +75,6 @@ pub struct State {
     /// Why it is not running, where that is not because it was switched off.
     pub error: String,
     /// Windows' name for the output in use.
-    #[serde(skip)]
     pub output_id: String,
 }
 
@@ -167,14 +166,16 @@ impl<L: Layer> Engine<L> {
     /// `level` says that the monitor level is what was moved, even if to what it was before.
     pub fn set(&mut self, set: MicMix, level: bool, now: u64) {
         let was = std::mem::replace(&mut self.set, set);
-        if level {
-            (self.alone, self.held) = (false, false);
-            if let Some(live) = &self.live {
-                self.set.level_for = live.output.id.clone();
-            }
-        } else if self.set.level_for.is_empty() {
+        if self.set.level_for.is_empty() {
             self.set.level_for = was.level_for.clone();
         }
+        // A level that was moved for the headphones may arrive when it already plays on the
+        // speakers. It says nothing about those.
+        let here = self.live.as_ref().map(|l| l.output.id == self.set.level_for);
+        if level && here != Some(false) {
+            self.alone = false;
+        }
+        self.held = self.set.monitor > LOW && (self.alone || here == Some(false));
         self.share();
         if self.busy() && (&was.input, &was.output, was.steady) != (&self.set.input, &self.set.output, self.set.steady) {
             self.close();
@@ -450,7 +451,7 @@ mod tests {
         // Another setting leaves it low. Moving the level does not.
         e.set(MicMix { gain: 3.0, ..loud() }, false, 2_300);
         assert_eq!(e.state().held_low, Some(LOW));
-        e.set(MicMix { monitor: 60, ..loud() }, true, 2_400);
+        e.set(MicMix { monitor: 60, level_for: "speakers".into(), ..loud() }, true, 2_400);
         assert_eq!((e.state().held_low, e.shared.values().monitor), (None, 0.6f32.powi(2)));
         // From then on that is the output the level is for, also after a stop.
         e.stop();
@@ -471,7 +472,9 @@ mod tests {
         e.start(1_200, false);
         assert_eq!((e.state().output.as_str(), e.state().held_low), ("The speakers", Some(LOW)));
         // Moved to the very value it had, it is as loud as that.
-        e.set(loud(), true, 1_300);
+        e.set(MicMix { level_for: "phones".into(), ..loud() }, true, 1_250);
+        assert_eq!(e.state().held_low, Some(LOW), "that was meant for the headphones");
+        e.set(MicMix { level_for: "speakers".into(), ..loud() }, true, 1_300);
         assert_eq!((e.state().held_low, e.shared.values().monitor), (None, 0.8f32 * 0.8));
         // Back on the headphones the level is now the speakers' own. And what is in the
         // settings counts from the first start on.

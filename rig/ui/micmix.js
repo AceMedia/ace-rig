@@ -26,7 +26,7 @@ const MicMix = (() => {
   }
 
   function draw(body, set, state, devices) {
-    const v = view = { body, set, state, meters: {}, sent: null, last: 0, timer: 0, busy: false, next: null };
+    const v = view = { body, set, state, meters: {}, sent: null, last: 0, timer: 0, busy: false, next: null, stale: false };
 
     // While a slider moves it is heard at once, a few times a second, and saved when it is let go.
     // One change is on its way at a time, and what comes meanwhile goes after it as one, so that
@@ -50,11 +50,22 @@ const MicMix = (() => {
       const out = el('b'), input = el('input', { type: 'range', 'data-ace': true, min, max, step, 'aria-label': label, 'data-k': 'mic-' + k });
       const show = () => { out.textContent = words(Number(input.value)); input.setAttribute('aria-valuetext', out.textContent); };
       input.value = v.set[k];
-      input.oninput = () => { v.set[k] = Number(input.value); show(); soon(k === 'monitor'); };
-      input.onchange = () => { v.set[k] = Number(input.value); show(); send(true, k === 'monitor'); };
+      const level = k === 'monitor';
+      // The level is for the output that is in use as it is moved.
+      const take = () => { v.set[k] = Number(input.value); if (level) v.set.level_for = v.state.output_id || ''; show(); };
+      input.oninput = () => { if (v.stale) return; take(); soon(level); };
+      input.onchange = () => { if (v.stale) { settle(); return; } take(); send(true, level); };
       show();
+      if (!level) return el('div', { class: 'slide' }, out, input);
       // Held low, it stands where it is heard, so that a small move is a small change.
-      if (k === 'monitor') v.level = (held) => { if (input.matches?.(':active')) return; const to = String(held == null ? v.set.monitor : Math.min(held, v.set.monitor)); if (input.value !== to) { input.value = to; show(); } };
+      const stand = () => { const held = v.state.held_low, to = String(held == null ? v.set.monitor : Math.min(held, v.set.monitor)); if (input.value !== to) { input.value = to; show(); } };
+      const settle = () => { v.stale = false; stand(); };
+      // The output changed under a finger: what is left of that press says nothing about the new one.
+      v.level = (moved) => {
+        if (!input.matches?.(':active')) { settle(); return; }
+        if (moved) { v.stale = true; clearTimeout(v.timer); if (v.next) v.next.level = false; }
+      };
+      input.onpointerup = input.onpointercancel = () => { if (v.stale) setTimeout(() => { if (v.stale) settle(); }, 50); };
       return el('div', { class: 'slide' }, out, input);
     };
     const toggle = (k, label, then) => {
@@ -132,7 +143,7 @@ const MicMix = (() => {
     v.error.hidden = !s.error; v.error.firstChild.textContent = s.error;
     v.warn.hidden = !s.windows_listens;
     v.levels.hidden = !on;
-    v.level(s.held_low);
+    v.level((was.output_id || '') !== (s.output_id || ''));
     if (on && was.phase !== 'on') watch();
     // A device came or went.
     if (was.phase !== s.phase || was.input !== s.input || was.output !== s.output) {

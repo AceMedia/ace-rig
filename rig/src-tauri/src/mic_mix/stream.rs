@@ -100,6 +100,8 @@ const MOST_SPARE: f64 = 0.04;
 const CALM: f64 = 60.0;
 /// About how long giving it back takes.
 const GIVE_BACK: f64 = 120.0;
+/// The same for the room that several gaps in a row have earned.
+const GIVE_MORE: f64 = 900.0;
 
 /// Between the microphone's clock and the headphones'. Places are counted in samples of the
 /// microphone since the start; `now` is any clock that goes evenly, in seconds.
@@ -122,6 +124,8 @@ pub struct Bridge {
     spare: f64,
     /// What `spare` goes back to. It goes up only where one gap soon follows another.
     least: f64,
+    /// What it was made with.
+    first: f64,
     gap_at: f64,
     running: bool,
     drift: f64,
@@ -168,6 +172,7 @@ impl Bridge {
             chunk,
             spare,
             least: spare,
+            first: spare,
             gap_at: f64::NEG_INFINITY,
             running: false,
             drift: 0.0,
@@ -233,7 +238,9 @@ impl Bridge {
                 self.last = out[done - 1];
             }
             if now - self.gap_at > CALM {
-                self.spare -= (self.spare - self.least) * out.len() as f64 / self.rate_out / GIVE_BACK;
+                let long = out.len() as f64 / self.rate_out;
+                self.least -= (self.least - self.first) * long / GIVE_MORE;
+                self.spare -= (self.spare - self.least) * long / GIVE_BACK;
             }
             if done < out.len() {
                 // It ran dry. This device needs more in hand.
@@ -574,19 +581,22 @@ mod tests {
 
     #[test]
     fn room_that_was_earned_is_given_back_after_a_calm_spell() {
-        let mut b = Bridge::new(8_000, 8_000, 0.01, 0.0025);
-        let mut out = [0.0; 80];
-        for tick in 0..60_000 {
-            // One hiccup, a minute in.
-            if !(6_000..6_005).contains(&tick) {
-                b.feed(&[0.1; 80], tick as f64 * 0.01);
+        // One hiccup, and then five close together, which take longer to be forgotten.
+        for (hiccups, ticks) in [(1, 60_000), (5, 400_000)] {
+            let mut b = Bridge::new(8_000, 8_000, 0.01, 0.0025);
+            let mut out = [0.0; 80];
+            for tick in 0..ticks {
+                let missed = tick >= 6_000 && tick < 6_000 + hiccups * 200 && tick % 200 < 5;
+                if !missed {
+                    b.feed(&[0.1; 80], tick as f64 * 0.01);
+                }
+                b.read(&mut out, tick as f64 * 0.01 + 0.002);
+                if tick == 7_100 {
+                    assert!(b.gaps == hiccups as u32 && b.spare > 0.0035, "{} {}", b.gaps, b.spare);
+                }
             }
-            b.read(&mut out, tick as f64 * 0.01 + 0.002);
-            if tick == 6_100 {
-                assert!(b.gaps == 1 && b.spare > 0.0035);
-            }
+            assert!(b.gaps == hiccups as u32 && b.spare < 0.0031, "{} {}", b.gaps, b.spare);
         }
-        assert!(b.gaps == 1 && b.spare < 0.0028, "{} {}", b.gaps, b.spare);
     }
 
     #[test]
