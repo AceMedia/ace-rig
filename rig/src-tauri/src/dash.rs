@@ -197,7 +197,17 @@ pub struct Look {
     /// How much of the page's colour lies over a background that is not the colour, in percent:
     /// a shade that keeps what is on the tiles readable.
     pub veil: u8,
+    /// The line round each tile: one of `EDGES`. A tile may have its own, in its option "edge".
+    pub edge: String,
+    /// Where the dithered look is to draw flat and not dithered: any of `FLATS`.
+    pub flat: Vec<String>,
 }
+
+/// Round a tile: its line as the look draws it, or no line and no tick on it ("none").
+pub const EDGES: [&str; 2] = ["", "none"];
+/// What the dithered look dithers, each of which can be flat by itself: the band behind a
+/// tile's heading (gone when flat), the fill of a chart, and the empty part of a bar.
+pub const FLATS: [&str; 3] = ["band", "charts", "bars"];
 
 /// Behind the tiles: the page's colour, a picture, the scene the live wallpaper shows drawn
 /// again on the page, or nothing at all ("clear"), so that the window is see-through to what is
@@ -261,7 +271,7 @@ pub const STYLES: [&str; 2] = ["dither", "plain"];
 impl Default for Look {
     fn default() -> Look {
         let none = String::new;
-        Look { style: STYLES[0].into(), accent: none(), ground: none(), line: none(), label: none(), data: none(), page: none(), ink: none(), tint: none(), key: none(), back: none(), picture: none(), glass: 0, veil: 0 }
+        Look { style: STYLES[0].into(), accent: none(), ground: none(), line: none(), label: none(), data: none(), page: none(), ink: none(), tint: none(), key: none(), back: none(), picture: none(), glass: 0, veil: 0, edge: none(), flat: Vec::new() }
     }
 }
 
@@ -287,6 +297,11 @@ impl Look {
         }
         self.glass = self.glass.min(GLASS_MOST);
         self.veil = self.veil.min(VEIL_MOST);
+        if !EDGES.contains(&self.edge.as_str()) {
+            self.edge.clear();
+        }
+        // In the order of `FLATS`, each once, so that two looks that are alike compare alike.
+        self.flat = FLATS.iter().filter(|f| self.flat.iter().any(|x| x == *f)).map(|f| f.to_string()).collect();
         self
     }
 }
@@ -771,6 +786,12 @@ mod tests {
         // that always leaves some of the background.
         let l = Look { back: "clear".into(), glass: 200, veil: 200, ..Look::default() }.tidy();
         assert_eq!((l.back.as_str(), l.glass, l.veil), ("clear", 100, VEIL_MOST));
+        // Tiles without their line, or with nothing round them at all; anything else is the line.
+        assert_eq!(["none", "bare", "dotted"].map(|e| Look { edge: e.into(), ..Look::default() }.tidy().edge), ["none", "", ""]);
+        // What is flat: only what there is, each once, in one order.
+        let flat = |all: &[&str]| Look { flat: all.iter().map(|s| s.to_string()).collect(), ..Look::default() }.tidy().flat;
+        assert_eq!(flat(&["bars", "band", "bars", "keys"]), ["band", "bars"]);
+        assert!(flat(&[]).is_empty() && serde_json::from_str::<Look>(r#"{"style":"plain"}"#).unwrap().tidy().flat.is_empty());
         // A look saved before there was a shade has none.
         assert_eq!(serde_json::from_str::<Look>(r#"{"style":"plain","glass":40}"#).unwrap().tidy().veil, 0);
         // A window marked as layered is one the wallpaper does not stop under.
