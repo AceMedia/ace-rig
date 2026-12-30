@@ -855,6 +855,16 @@ body.popup .toast { left: 12px; right: 12px; bottom: 12px; max-width: none; tran
 .remote-meter.net { grid-template-columns: 38px minmax(0, 1fr); }
 .remote-host .why { color: var(--muted); font-size: 12.5px; margin: 0; }
 
+/* The levels of the mic mix (micmix.js). */
+#mic-mix [hidden] { display: none; }
+#mic-mix > .banner { margin: 8px 0; }
+.mic-meters { display: grid; gap: 7px; margin: 10px 0 14px; }
+.mic-meter { display: grid; grid-template-columns: 84px minmax(40px, 1fr) 56px; align-items: center; gap: 10px; font-size: 13px; }
+.mic-meter .label { color: var(--muted); }
+.mic-meter .bar { height: 10px; margin: 0; }
+.mic-meter .bar.high i { background: var(--hot); }
+.mic-meter b { font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
 /* A slider's knob goes down while it is held, as the kit has it, but by no less than two pixels:
    in the small sliders of the tray menu an eighth of an em was under one. */
 :root body .ace-controls .ace-range-well > .ace-range:active::-webkit-slider-thumb { transform: translateY(max(.125em, 2px)); }
