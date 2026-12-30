@@ -22,7 +22,11 @@ function setScene(name) {
   Backdrop.set(name, () => tune[name]);
 }
 
+// The alignment guide takes the place of whatever is showing while the room card asks for it.
+let showing = null, guide = false;
 function show(wp) {
+  showing = wp;
+  if (guide) { video.hidden = true; video.pause(); setScene('guide'); return; }
   const isVideo = wp.kind === 'video' && wp.video;
   tune = wp.tune || {};
   video.hidden = !isVideo;
@@ -55,7 +59,8 @@ const askRoom = () => invoke('wallpaper_panel').then((v) => {
   // With Windows set to reduce motion a scene is drawn once, so draw it again for a new place.
   // The room is only replaced when it has changed: a held scene draws again for a new one.
   const now = JSON.stringify(v);
-  if (now !== roomWas) room = v ? { eye: v.eye, panel: Space.panel(v.screen) } : null;
+  if (now !== roomWas) room = v ? { eye: v.eye, panel: Space.panel(v.screen), screen: v.screen } : null;
+  if (guide !== !!v?.guide) { guide = !guide; if (showing) show(showing); }
   if (now !== roomWas && matchMedia('(prefers-reduced-motion: reduce)').matches && scene !== 'none') { const name = scene; scene = ''; setScene(name); }
   roomWas = now;
 }).catch(() => {});

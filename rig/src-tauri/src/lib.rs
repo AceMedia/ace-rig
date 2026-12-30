@@ -547,12 +547,36 @@ struct SpaceView {
     on: bool,
     eye: [f64; 3],
     screens: Vec<space::Seen>,
+    /// A moving wallpaper is up, so there are windows for the alignment guide to show in.
+    wallpaper: bool,
 }
 
 #[tauri::command(async)]
 fn space_get(state: State<AppState>) -> SpaceView {
-    let space = state.settings.lock().unwrap().space.clone();
-    SpaceView { on: space.on, eye: space.eye, screens: space.seen(&monitors::places()) }
+    let (space, wallpaper) = {
+        let s = state.settings.lock().unwrap();
+        (s.space.clone(), s.wallpaper.active())
+    };
+    SpaceView { on: space.on, eye: space.eye, screens: space.seen(&monitors::places(), &space::reported), wallpaper }
+}
+
+/// Shows the alignment guide on the wallpaper windows in place of the scene, or takes it away.
+/// The page that shows it says so again every few seconds: when it stops saying so, as when
+/// its window is closed, the guide goes by itself.
+#[tauri::command]
+fn space_guide(app: AppHandle, on: bool) {
+    let was = guide_now();
+    *SPACE_GUIDE.lock().unwrap_or_else(|e| e.into_inner()) = on.then(Instant::now);
+    if was != on {
+        let _ = app.emit("wallpaper-screens", ());
+    }
+}
+
+/// When the page last asked for the guide.
+static SPACE_GUIDE: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn guide_now() -> bool {
+    SPACE_GUIDE.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|at| at.elapsed() <= SPACE_TRIED_FOR)
 }
 
 /// Keeps the room. It has its own command so that a window saving its other settings cannot
@@ -592,14 +616,15 @@ const SPACE_TRIED_FOR: Duration = Duration::from_secs(20);
 
 /// The room the wallpapers draw with: the one being tried if there is one, else the kept one.
 fn space_now(state: &State<AppState>) -> space::Space {
-    let mut tried = SPACE_TRIED.lock().unwrap_or_else(|e| e.into_inner());
-    if tried.as_ref().is_some_and(|(_, at)| at.elapsed() > SPACE_TRIED_FOR) {
-        *tried = None;
-    }
-    match tried.as_ref() {
-        Some((space, _)) => space.clone(),
-        None => state.settings.lock().unwrap().space.clone(),
-    }
+    // The one lock is let go before the other is taken: `space_set` takes them the other way.
+    let tried = {
+        let mut tried = SPACE_TRIED.lock().unwrap_or_else(|e| e.into_inner());
+        if tried.as_ref().is_some_and(|(_, at)| at.elapsed() > SPACE_TRIED_FOR) {
+            *tried = None;
+        }
+        tried.as_ref().map(|(space, _)| space.clone())
+    };
+    tried.unwrap_or_else(|| state.settings.lock().unwrap().space.clone())
 }
 
 /// The place in the room of the screen the asking wallpaper window fills, and where the person
@@ -608,13 +633,17 @@ fn space_now(state: &State<AppState>) -> space::Space {
 struct WallpaperPanel {
     eye: [f64; 3],
     screen: space::Seen,
+    /// The alignment guide is shown in place of the scene.
+    guide: bool,
 }
 
 #[tauri::command(async)]
 fn wallpaper_panel(window: tauri::WebviewWindow, state: State<AppState>) -> Option<WallpaperPanel> {
-    let space = space_now(&state);
+    let (mut space, guide) = (space_now(&state), guide_now());
+    // The guide is drawn in the room also when the scenes are not.
+    space.on |= guide;
     let rect = wallpaper::slot(window.label()).and_then(|n| WALLPAPER_ROOMS.lock().unwrap_or_else(|e| e.into_inner()).get(n).copied())?;
-    space.at(rect, &monitors::places()).map(|screen| WallpaperPanel { eye: space.eye, screen })
+    space.at(rect, &monitors::places(), &space::reported).map(|screen| WallpaperPanel { eye: space.eye, screen, guide })
 }
 
 /// Set once the saved wallpaper has been brought back after the start. Until then the watch
@@ -2047,7 +2076,7 @@ pub fn run() {
             wallpaper_panel,
             space_get,
             space_set,
-            space_try,
+            space_try, space_guide,
             dash::dash_state,
             dash::dash_set,
             dash::dash_pages,
