@@ -17,6 +17,7 @@ function stage(w = 2560, h = 1440, before = '', more = {}) {
       if (k === 'arc') return (x, y, r) => drawn.push({ kind: 'arc', x, y, r, alpha: o.globalAlpha, colour: o.fillStyle });
       if (k === 'stroke') return () => drawn.push({ kind: 'stroke', alpha: o.globalAlpha, colour: o.strokeStyle, width: o.lineWidth });
       if (k === 'moveTo' || k === 'lineTo') return (x, y) => drawn.push({ kind: 'to', x, y });
+      if (k === 'setTransform') return (...to) => drawn.push({ kind: 'set', to });
       if (k === 'fillText') return (s, x, y) => drawn.push({ kind: 'text', s, x, y, alpha: o.globalAlpha });
       if (k === 'fillRect') return (x, y, w, h) => drawn.push({ kind: 'rect', x, y, w, h, alpha: o.globalAlpha });
       return () => {};
@@ -216,7 +217,7 @@ function windowOn([w, h, place], name, seconds = 1798650000, tune) {
   s.Backdrop.set(name, tune && (() => tune));
   return s;
 }
-const marks = (list) => list.filter((d) => d.kind !== 'stop' && d.kind !== 'glow' && d.kind !== 'to');
+const marks = (list) => list.filter((d) => d.kind !== 'stop' && d.kind !== 'glow' && d.kind !== 'to' && d.kind !== 'set');
 
 test('there is a Light trails scene, with settings of its own', () => {
   const { Backdrop } = stage();
@@ -233,6 +234,63 @@ test('every scene shows on every screen of the room', () => {
       assert.ok(most >= 3, `${name} on the ${screen[0]} by ${screen[1]} screen: ${most} marks`);
     }
   }
+});
+
+test('the scenes that are in the room put lines on a screen wherever it is', () => {
+  // The owner's three, one stacked above the main screen, and one behind the person.
+  const above = [1920, 1080, { x: 0, y: 400, z: 0, yaw: 0, pitch: 0, roll: 0, width: 600, height: 340 }];
+  const behind = [1920, 1080, { x: 0, y: 0, z: 1400, yaw: 180, pitch: 0, roll: 0, width: 520, height: 290 }];
+  for (const name of ['grid', 'trails']) {
+    for (const screen of [...ROOM, above, behind]) {
+      // A piece of the floor or ceiling is only stroked when it crosses the screen.
+      const ends = windowOn(screen, name).frame().filter((d) => d.kind === 'stroke');
+      assert.ok(ends.length >= 2, `${name} on the screen at ${screen[2].x}, ${screen[2].y}, ${screen[2].z}: ${ends.length} lines on it`);
+    }
+  }
+});
+
+test('two screens side by side show one wall: the same picture, each its own piece of it', () => {
+  const left = [1920, 1080, { x: -600, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0, width: 600, height: 337.5 }];
+  const right = [1920, 1080, { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0, width: 600, height: 337.5 }];
+  const a = windowOn(left, 'plasma').frame(), b = windowOn(right, 'plasma').frame();
+  const glows = (list) => JSON.stringify(list.filter((d) => d.kind === 'glow'));
+  assert.ok(a.some((d) => d.kind === 'glow'));
+  assert.strictEqual(glows(a), glows(b), 'the glows are in the same places on the wall');
+  // Each canvas is set so that its piece of the wall fills it, and the pieces meet.
+  const edges = (list, w) => { const [sx, , , , dx] = list.find((d) => d.kind === 'set').to; return [(0 - dx) / sx, (w - dx) / sx]; };
+  const [, joinA] = edges(a, 1920), [joinB, endB] = edges(b, 1920);
+  assert.ok(Math.abs(joinA - joinB) < 1e-6, `${joinA} and ${joinB}`);
+  assert.ok(Math.abs(joinB + endB) < 1e-6, 'the one straight ahead is centred on the wall');
+  // Rain: a letter drawn by both is the same letter in the same place.
+  const letters = (list) => new Map(list.filter((d) => d.kind === 'text').map((d) => [d.x + ',' + d.y, d.s]));
+  const wide = [2560, 1080, { ...right[2], width: 800 }];
+  const one = letters(windowOn(right, 'rain').frame()), two = letters(windowOn(wide, 'rain').frame());
+  assert.ok(one.size > 50);
+  for (const [at, s] of one) assert.strictEqual(two.get(at), s, `the letter at ${at}`);
+});
+
+test('with Windows set to reduce motion, the shared scenes still have something to show', () => {
+  for (const name of ['scan', 'trails']) {
+    const s = stage(2560, 1440, spaceSource + '\n', { matchMedia: () => ({ matches: true }) });
+    s.Backdrop.setRoom(() => ({ eye: [0, 0, 600], panel: SpaceForTests.panel(ROOM[0][2]) }));
+    s.Backdrop.set(name, () => ({ count: 0.1 }));
+    const drawn = s.frame();
+    if (name === 'scan') assert.ok(drawn.some((d) => d.kind === 'rect' && d.h > 5 && d.y < 190 && d.y + d.h > -190), 'a band is on the main screen');
+    else assert.ok(drawn.some((d) => d.kind === 'arc'), 'the one trail has a head');
+  }
+});
+
+test('a held scene draws again when its screen is given a new place in the room', () => {
+  const s = stage(1920, 1080, spaceSource + '\n');
+  let room = { eye: [0, 0, 600], panel: SpaceForTests.panel(ROOM[0][2]) };
+  s.Backdrop.setRoom(() => room);
+  s.Backdrop.hold(true);
+  s.Backdrop.set('grid');
+  assert.ok(s.frame().length > 0);
+  assert.strictEqual(s.frame().length, 0);
+  room = { eye: [0, 0, 600], panel: SpaceForTests.panel(ROOM[1][2]) };
+  assert.ok(s.frame().length > 0, 'drawn from the new place');
+  assert.strictEqual(s.frame().length, 0);
 });
 
 test('in the room nothing is left to chance: two windows on one screen draw the same', () => {

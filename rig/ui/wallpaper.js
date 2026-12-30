@@ -52,9 +52,10 @@ askHold();
 let room = null;
 let roomWas = '';
 const askRoom = () => invoke('wallpaper_panel').then((v) => {
-  room = v ? { eye: v.eye, panel: Space.panel(v.screen) } : null;
   // With Windows set to reduce motion a scene is drawn once, so draw it again for a new place.
+  // The room is only replaced when it has changed: a held scene draws again for a new one.
   const now = JSON.stringify(v);
+  if (now !== roomWas) room = v ? { eye: v.eye, panel: Space.panel(v.screen) } : null;
   if (now !== roomWas && matchMedia('(prefers-reduced-motion: reduce)').matches && scene !== 'none') { const name = scene; scene = ''; setScene(name); }
   roomWas = now;
 }).catch(() => {});

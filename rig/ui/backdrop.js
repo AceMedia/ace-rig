@@ -47,9 +47,14 @@ const Backdrop = (() => {
   const inRoom = (k) => k.room && typeof Space !== 'undefined';
   // The floor's lines as a screen shows them.
   function floor(c, w, h, k, room, shift, low, high) {
-    Space.floorThrough(room.panel, room.eye, shift, (a, b, near) => {
-      c.globalAlpha = k.a(low + (high - low) * near); c.beginPath(); c.moveTo(a[0] * w, a[1] * h); c.lineTo(b[0] * w, b[1] * h); c.stroke();
-    });
+    const piece = (dim) => (a, b, near) => {
+      // Only what is on the screen is drawn: most of a floor is not.
+      if (Math.max(a[0], b[0]) < 0 || Math.min(a[0], b[0]) > 1 || Math.max(a[1], b[1]) < 0 || Math.min(a[1], b[1]) > 1) return;
+      c.globalAlpha = k.a((low + (high - low) * near) * dim); c.beginPath(); c.moveTo(a[0] * w, a[1] * h); c.lineTo(b[0] * w, b[1] * h); c.stroke();
+    };
+    Space.floorThrough(room.panel, room.eye, shift, piece(1));
+    // And a fainter ceiling, so a screen that looks up over the floor is not left empty.
+    Space.floorThrough(room.panel, room.eye, shift, piece(0.55), Space.RISE);
   }
   // A column of rain on the wall: where down its fall it starts, and how fast it falls.
   const drops = new Map();
@@ -215,13 +220,15 @@ const Backdrop = (() => {
         c.fillStyle = k.ink; c.globalAlpha = k.a(0.045);
         for (let y = Math.ceil((W.top - slid) / gap) * gap + slid; y < W.top + W.h; y += gap) c.fillRect(W.left, y, W.w, Math.max(k.px, 0.27));
         for (const [speed, base, a] of [[70, 90, 0.07], [31, 40, 0.05]]) {
-          const size = base * 0.27 * k.size, y = ((T * speed * 0.27) % (tall + size * 2)) - size - tall / 2;
+          const size = base * 0.27 * k.size, y = ((T * speed * 0.27 + tall / 2) % (tall + size * 2)) - size - tall / 2;
           if (y > W.top + W.h || y + size < W.top) continue;
           const g = c.createLinearGradient(0, y, 0, y + size);
           g.addColorStop(0, k.hex(k.accent, 0)); g.addColorStop(0.5, k.accent); g.addColorStop(1, k.hex(k.accent, 0));
           c.globalAlpha = k.a(a * 4); c.fillStyle = g; c.fillRect(W.left, y, W.w, size);
         }
-        if (Math.sin(T * 1.7) > 0.93) { c.globalAlpha = k.a(0.16); c.fillStyle = k.second; c.fillRect(W.left, Math.sin(T * 91) * 0.3 * tall, W.w, 3 * k.px); }
+        // The tear holds its row for a quarter of a second, so that every window has it on the same one.
+        const beat = Math.floor(T * 4);
+        if (Math.sin(beat * 1.7) > 0.8) { c.globalAlpha = k.a(0.16); c.fillStyle = k.second; c.fillRect(W.left, Math.sin(beat * 91) * 0.3 * tall, W.w, 3 * k.px); }
       },
     },
     pulse: {
@@ -277,6 +284,7 @@ const Backdrop = (() => {
         c.strokeStyle = k.accent; c.lineWidth = scale;
         floor(c, w, h, k, room, 0, 0.05, 0.34);
         Space.trailsThrough(room.panel, room.eye, T, Math.max(1, Math.round(6 * k.count)), (a, b, bright, i) => {
+          if (Math.max(a[0], b[0]) < -0.02 || Math.min(a[0], b[0]) > 1.02 || Math.max(a[1], b[1]) < -0.02 || Math.min(a[1], b[1]) > 1.02) return;
           const colour = i % 3 === 2 ? k.ink : k.second, x = a[0] * w, y = a[1] * h;
           if (a === b) {
             // The head: a point of light with a glow round it.
@@ -309,7 +317,7 @@ const Backdrop = (() => {
       speed: t.speed, strength: t.strength, count: t.count, size: t.size,
       a: (alpha) => Math.max(0, Math.min(1, alpha * t.strength)), hex,
       // This window's screen in the room, when it has one, and the clock every window shares.
-      room: room?.() || null, wall: still.matches ? 0 : Date.now() / 1000 - EPOCH, px: 1,
+      room: room?.() || null, wall: still.matches ? 3 : Math.max(0, Date.now() / 1000 - EPOCH), px: 1,
     };
   }
 
@@ -318,7 +326,7 @@ const Backdrop = (() => {
   function run(canvas, name, opts) {
     const scene = scenes[name];
     const c = canvas.getContext('2d');
-    let state = {}, size = '', raf = 0, last = 0, clock = 0, stopped = false, drawn = false;
+    let state = {}, size = '', raf = 0, last = 0, clock = 0, stopped = false, drawn = false, placed = null;
     const frame = (now) => {
       if (stopped) return;
       raf = requestAnimationFrame(frame);
@@ -328,8 +336,9 @@ const Backdrop = (() => {
       // Held still, a scene keeps the frame it has. One that has none yet draws its first, and
       // so does one whose screen has changed size: a wallpaper that starts or is given a new
       // scene while it is held is not a blank screen until it is let go.
-      const fits = size === w + 'x' + h;
-      if (held && drawn && fits) return;
+      // A new place in the room counts as well: the frame it holds is of the old one.
+      const fits = size === w + 'x' + h, place = room?.() || null;
+      if (held && drawn && fits && place === placed) return;
       if (now - last < 33 && fits) return;
       const k = look(opts?.());
       // The scene's own clock, so a change of speed carries on from where it was.
@@ -347,7 +356,7 @@ const Backdrop = (() => {
         c.restore();
         c.globalAlpha = 1;
       } else scene.draw(c, state, w, h, still.matches ? 3 : clock, k);
-      drawn = true;
+      drawn = true; placed = place;
       if (still.matches) stopped = true;
     };
     if (scene) raf = requestAnimationFrame(frame);

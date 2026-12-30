@@ -128,7 +128,9 @@ const Space = (() => {
     const at = (a, b) => [0, 1, 2].map((i) => p.c[i] + p.r[i] * a * p.w / 2 + p.u[i] * b * p.h / 2);
     const left = bearing(eye, at(-1, 0))[0], right = bearing(eye, at(1, 0))[0];
     const top = bearing(eye, at(0, 1))[1], bottom = bearing(eye, at(0, -1))[1];
-    if (!(right - left > 1) || !(bottom - top > 1)) return null;
+    // Its face has to be towards the person, and it cannot wrap round behind them.
+    const facing = (p.c[0] - eye[0]) * p.n[0] + (p.c[1] - eye[1]) * p.n[1] + (p.c[2] - eye[2]) * p.n[2] < 0;
+    if (!facing || !(right - left > 1) || !(bottom - top > 1) || right - left > Math.PI * ARM) return null;
     return { left, top, w: right - left, h: bottom - top };
   }
 
@@ -151,13 +153,15 @@ const Space = (() => {
 
   // The floor is a grid of squares this size, this far below the eye, running this far to
   // each side, this far behind the person and this far ahead.
-  const SQUARE = 500, DROP = 450, ASIDE = 8000, BEHIND = 1500, AHEAD = 16000;
+  // The ceiling is the same grid, this far above the eye, for a screen that looks up.
+  const SQUARE = 500, DROP = 450, RISE = 1400, ASIDE = 8000, BEHIND = 8000, AHEAD = 16000;
 
   // Calls `draw(a, b, near)` for every piece of the floor's lines that shows on the screen:
   // the two ends as [across, down], and near as 0 (far off) to 1 (at the person's feet).
-  // `shift` slides the cross lines towards the person, in millimetres.
-  function floorThrough(p, eye, shift, draw) {
-    const y = eye[1] - DROP, slid = ((shift % SQUARE) + SQUARE) % SQUARE;
+  // `shift` slides the cross lines towards the person, in millimetres. `lift` is how far above
+  // the eye the grid lies: the floor when it is left out.
+  function floorThrough(p, eye, shift, draw, lift = -DROP) {
+    const y = eye[1] + lift, slid = ((shift % SQUARE) + SQUARE) % SQUARE;
     const piece = (a, b) => {
       const seen = line(p, eye, a, b);
       if (!seen) return;
@@ -209,7 +213,7 @@ const Space = (() => {
       const c = course(i);
       if (!(c.total > 0)) continue;
       // The whole course and then the time its light takes to die away, over and over.
-      const head = (seconds * RUN + i * 3700) % (c.total + TAIL);
+      const head = (seconds * RUN + 9000 + i * 3700) % (c.total + TAIL);
       const from = Math.max(0, head - TAIL), to = Math.min(head, c.total);
       const spot = (d, n) => { const f = (d - c.far[n]) / (c.far[n + 1] - c.far[n]); return [eye[0] + c.at[n][0] + (c.at[n + 1][0] - c.at[n][0]) * f, y, eye[2] + c.at[n][1] + (c.at[n + 1][1] - c.at[n][1]) * f]; };
       for (let n = 0; n + 1 < c.at.length; n++) {
@@ -224,5 +228,5 @@ const Space = (() => {
     }
   }
 
-  return { panel, corners, through, stars, starsThrough, dice, bearing, wall, line, floorThrough, course, trailsThrough, SEEN, WIDE, LONG, PACE, ARM, SQUARE, DROP, TAIL, RUN };
+  return { panel, corners, through, stars, starsThrough, dice, bearing, wall, line, floorThrough, course, trailsThrough, SEEN, WIDE, LONG, PACE, ARM, SQUARE, DROP, RISE, TAIL, RUN };
 })();

@@ -115,6 +115,7 @@ test('a screen turned to face the person has its own piece of the wall, further 
   assert.ok(side && side.left + side.w / 2 < front.left, 'to the left of the one in front');
   assert.strictEqual(Space.wall(Space.panel(screen({ z: 1400, yaw: 180 })), eye), null, 'none for one behind the person');
   assert.strictEqual(Space.wall(Space.panel(screen({ yaw: 180 })), eye), null, 'or one seen from the back');
+  assert.strictEqual(Space.wall(Space.panel(screen({ z: 1400, width: 520, height: 290 })), eye), null, 'or one behind the person that has not been turned round');
 });
 
 test('a line in the room is cut where it comes too near, and shows where its ends do', () => {
