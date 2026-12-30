@@ -15,6 +15,7 @@ mod dashweather;
 mod deck;
 mod dictate;
 mod notes;
+mod obs;
 mod assist;
 mod chat;
 mod term;
@@ -25,6 +26,7 @@ mod gpu;
 mod hook;
 mod icons;
 mod live;
+mod lyrics;
 mod modes;
 mod monitors;
 mod panel;
@@ -180,6 +182,8 @@ pub struct Settings {
     /// The user's own voice, mixed in with what plays.
     #[serde(deserialize_with = "mic_mix::lenient")]
     mic_mix: mic_mix::MicMix,
+    /// The user agreed to the lyrics of what plays being looked up at LRCLIB: see `lyrics`.
+    lyrics_online: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -222,6 +226,7 @@ impl Default for Settings {
             remote: remote::Remote::default(),
             space: space::Space::default(),
             mic_mix: mic_mix::MicMix::default(),
+            lyrics_online: false,
         }
     }
 }
@@ -464,6 +469,7 @@ fn save_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> 
         s.dictate = now.dictate.clone();
         s.space = now.space.clone();
         s.mic_mix = now.mic_mix.clone();
+        s.lyrics_online = now.lyrics_online;
         store_settings(&s)?;
         let changed = now.wallpaper != s.wallpaper;
         *now = s.clone();
@@ -553,12 +559,36 @@ struct SpaceView {
     on: bool,
     eye: [f64; 3],
     screens: Vec<space::Seen>,
+    /// A moving wallpaper is up, so there are windows for the alignment guide to show in.
+    wallpaper: bool,
 }
 
 #[tauri::command(async)]
 fn space_get(state: State<AppState>) -> SpaceView {
-    let space = state.settings.lock().unwrap().space.clone();
-    SpaceView { on: space.on, eye: space.eye, screens: space.seen(&monitors::places()) }
+    let (space, wallpaper) = {
+        let s = state.settings.lock().unwrap();
+        (s.space.clone(), s.wallpaper.active())
+    };
+    SpaceView { on: space.on, eye: space.eye, screens: space.seen(&monitors::places(), &space::reported), wallpaper }
+}
+
+/// Shows the alignment guide on the wallpaper windows in place of the scene, or takes it away.
+/// The page that shows it says so again every few seconds: when it stops saying so, as when
+/// its window is closed, the guide goes by itself.
+#[tauri::command]
+fn space_guide(app: AppHandle, on: bool) {
+    let was = guide_now();
+    *SPACE_GUIDE.lock().unwrap_or_else(|e| e.into_inner()) = on.then(Instant::now);
+    if was != on {
+        let _ = app.emit("wallpaper-screens", ());
+    }
+}
+
+/// When the page last asked for the guide.
+static SPACE_GUIDE: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn guide_now() -> bool {
+    SPACE_GUIDE.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|at| at.elapsed() <= SPACE_TRIED_FOR)
 }
 
 /// Keeps the room. It has its own command so that a window saving its other settings cannot
@@ -598,14 +628,15 @@ const SPACE_TRIED_FOR: Duration = Duration::from_secs(20);
 
 /// The room the wallpapers draw with: the one being tried if there is one, else the kept one.
 fn space_now(state: &State<AppState>) -> space::Space {
-    let mut tried = SPACE_TRIED.lock().unwrap_or_else(|e| e.into_inner());
-    if tried.as_ref().is_some_and(|(_, at)| at.elapsed() > SPACE_TRIED_FOR) {
-        *tried = None;
-    }
-    match tried.as_ref() {
-        Some((space, _)) => space.clone(),
-        None => state.settings.lock().unwrap().space.clone(),
-    }
+    // The one lock is let go before the other is taken: `space_set` takes them the other way.
+    let tried = {
+        let mut tried = SPACE_TRIED.lock().unwrap_or_else(|e| e.into_inner());
+        if tried.as_ref().is_some_and(|(_, at)| at.elapsed() > SPACE_TRIED_FOR) {
+            *tried = None;
+        }
+        tried.as_ref().map(|(space, _)| space.clone())
+    };
+    tried.unwrap_or_else(|| state.settings.lock().unwrap().space.clone())
 }
 
 /// The place in the room of the screen the asking wallpaper window fills, and where the person
@@ -614,13 +645,17 @@ fn space_now(state: &State<AppState>) -> space::Space {
 struct WallpaperPanel {
     eye: [f64; 3],
     screen: space::Seen,
+    /// The alignment guide is shown in place of the scene.
+    guide: bool,
 }
 
 #[tauri::command(async)]
 fn wallpaper_panel(window: tauri::WebviewWindow, state: State<AppState>) -> Option<WallpaperPanel> {
-    let space = space_now(&state);
+    let (mut space, guide) = (space_now(&state), guide_now());
+    // The guide is drawn in the room also when the scenes are not.
+    space.on |= guide;
     let rect = wallpaper::slot(window.label()).and_then(|n| WALLPAPER_ROOMS.lock().unwrap_or_else(|e| e.into_inner()).get(n).copied())?;
-    space.at(rect, &monitors::places()).map(|screen| WallpaperPanel { eye: space.eye, screen })
+    space.at(rect, &monitors::places(), &space::reported).map(|screen| WallpaperPanel { eye: space.eye, screen, guide })
 }
 
 /// Set once the saved wallpaper has been brought back after the start. Until then the watch
@@ -1645,7 +1680,9 @@ fn icon(rgba: Vec<u8>) -> Image<'static> {
 
 /// The chosen built-in mark, optionally recoloured. A glyph.png in %LOCALAPPDATA%\AceRig or
 /// beside the exe still wins over the built-in "spliced" mark.
-fn load_glyph(name: &str, tint: &str) -> Vec<u8> {
+///
+/// Also says whether it is the app's own mark as it is, with no other mark or colour chosen.
+fn load_glyph(name: &str, tint: &str) -> (Vec<u8>, bool) {
     let built_in: &[u8] = match name {
         "combined" => include_bytes!("../icons/glyph-combined.png"),
         "acemedia" => include_bytes!("../icons/glyph-acemedia.png"),
@@ -1663,6 +1700,7 @@ fn load_glyph(name: &str, tint: &str) -> Vec<u8> {
         }
         base = candidates.iter().find_map(|p| Image::from_path(p).ok()).map(|img| icons::fit(img.rgba(), img.width() as usize, img.height() as usize));
     }
+    let plain = base.is_none() && (name == "spliced" || name.is_empty()) && icons::parse_hex(tint).is_none();
     let mut base = base.unwrap_or_else(|| match Image::from_bytes(built_in) {
         Ok(img) => icons::fit(img.rgba(), img.width() as usize, img.height() as usize),
         Err(_) => icons::standin(ACCENT),
@@ -1670,7 +1708,19 @@ fn load_glyph(name: &str, tint: &str) -> Vec<u8> {
     if let Some(rgb) = icons::parse_hex(tint) {
         icons::tint(&mut base, rgb);
     }
-    base
+    (base, plain)
+}
+
+/// The icon of the window and of its button on the taskbar. That is the app's own icon as long as
+/// the mark is `plain`: it fills its room and has a thin line around it, so its light parts are
+/// seen on a light taskbar too. Standing still it is larger than the taskbar shows it.
+fn window_icon(glyph: &[u8], plain: bool, frame: u32, glitching: bool) -> Image<'static> {
+    let own = |bytes: &'static [u8]| Image::from_bytes(bytes).ok().filter(|_| plain);
+    match (glitching, own(include_bytes!("../icons/64x64.png")), own(include_bytes!("../icons/32x32.png"))) {
+        (false, Some(still), _) => still,
+        (true, _, Some(small)) => icon(icons::glyph(&icons::fit(small.rgba(), small.width() as usize, small.height() as usize), frame, true, true)),
+        _ => icon(icons::glyph(glyph, frame, glitching, true)),
+    }
 }
 
 /// A popup opened on purpose, not by a hover, stays until focus leaves it.
@@ -1758,7 +1808,7 @@ fn watch_main_thread(app: AppHandle) {
 
 fn sampler(app: AppHandle) {
     let mut glyph_key = (String::new(), String::from("?"));
-    let mut glyph_base = Vec::new();
+    let (mut glyph_base, mut plain) = (Vec::new(), false);
     let mut sys = System::new();
     let mut nets = Networks::new_with_refreshed_list();
     let mut disks = Disks::new_with_refreshed_list();
@@ -1952,7 +2002,7 @@ fn sampler(app: AppHandle) {
 
         if glyph_key.0 != settings.tray_icon || glyph_key.1 != settings.tray_tint {
             glyph_key = (settings.tray_icon.clone(), settings.tray_tint.clone());
-            glyph_base = load_glyph(&glyph_key.0, &glyph_key.1);
+            (glyph_base, plain) = load_glyph(&glyph_key.0, &glyph_key.1);
             last_glyph = (false, false, u32::MAX);
         }
         let glitching = settings.glitch && Instant::now() < glitch_until;
@@ -1969,7 +2019,7 @@ fn sampler(app: AppHandle) {
             }
             // The taskbar and window icon carry the same mark, glitching with it.
             if let Some(w) = app.get_webview_window("main") {
-                let _ = w.set_icon(icon(icons::glyph(&glyph_base, frame, glitching, true)));
+                let _ = w.set_icon(window_icon(&glyph_base, plain, frame, glitching));
             }
         }
     }
@@ -2053,7 +2103,7 @@ pub fn run() {
             wallpaper_panel,
             space_get,
             space_set,
-            space_try,
+            space_try, space_guide,
             dash::dash_state,
             dash::dash_set,
             dash::dash_pages,
@@ -2061,12 +2111,18 @@ pub fn run() {
             remote::remote_state,
             media::media_state,
             media::media_press,
+            lyrics::lyrics_state,
+            lyrics::lyrics_online_set,
+            lyrics::lyrics_for,
+            lyrics::lyrics_forget,
             dashweather::dash_weather,
             dashweather::dash_towns,
             deck::deck_state,
             deck::deck_set,
             deck::deck_press,
             deck::deck_write,
+            obs::obs_state,
+            obs::obs_open,
             notes::notes_state,
             notes::notes_set,
             notes::notes_tick,
@@ -2187,7 +2243,7 @@ pub fn run() {
             // The dock knows the charts by these names: `dock::pieces::CHART_TIPS`.
             build_tray(&handle, "mem", "Memory", blank.clone())?;
             build_tray(&handle, "cpu", "Processor", blank)?;
-            build_tray(&handle, "rig", "Ace Rig", icons::glyph(&load_glyph("spliced", ""), 0, false, false))?;
+            build_tray(&handle, "rig", "Ace Rig", icons::glyph(&load_glyph("spliced", "").0, 0, false, false))?;
             if let Some(t) = handle.tray_by_id("cpu") {
                 let _ = t.set_visible(show_cpu);
             }
@@ -2304,6 +2360,18 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_window_has_the_apps_own_icon_unless_another_mark_is_chosen() {
+        let glyph = vec![9u8; icons::SIZE * icons::SIZE * 4];
+        let still = window_icon(&glyph, true, 0, false);
+        assert_eq!((still.width(), still.height()), (64, 64));
+        assert_eq!(still.rgba(), Image::from_bytes(include_bytes!("../icons/64x64.png")).unwrap().rgba());
+        let shaken = window_icon(&glyph, true, 3, true);
+        assert_eq!(shaken.width(), icons::SIZE as u32);
+        assert_ne!(shaken.rgba(), window_icon(&glyph, false, 3, true).rgba());
+        assert_eq!(window_icon(&glyph, false, 0, false).rgba(), icons::glyph(&glyph, 0, false, true));
+    }
 
     /// `colour_app` and `colour_accent` only tell a colour, and the other windows ask for it.
     #[test]

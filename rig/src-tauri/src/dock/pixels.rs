@@ -51,7 +51,9 @@ impl Pixels {
     }
 
     /// A picture from Windows. Old icons come without any alpha at all, which would make them
-    /// invisible: they are solid.
+    /// invisible: they are solid. And most icons come with their colours not multiplied by their
+    /// alpha yet. Taken as they are, every point of a soft edge would shine at full strength, and
+    /// the edge would be a hard and bright one in steps.
     pub fn from_windows(width: u32, height: u32, mut data: Vec<u8>) -> Option<Pixels> {
         if width == 0 || height == 0 || width > WIDEST || height > WIDEST || data.len() != (width * height * 4) as usize {
             return None;
@@ -61,6 +63,13 @@ impl Pixels {
                 return None;
             }
             data.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+        }
+        // Once multiplied no colour is above its alpha, but for what rounding does.
+        if data.chunks_exact(4).any(|p| p[..3].iter().any(|v| *v > p[3].saturating_add(2))) {
+            data.chunks_exact_mut(4).for_each(|p| {
+                let alpha = p[3] as u32;
+                p[..3].iter_mut().for_each(|v| *v = ((*v as u32 * alpha + 127) / 255) as u8);
+            });
         }
         Some(Pixels { width, height, data })
     }
@@ -221,6 +230,16 @@ mod tests {
         let p = Pixels::from_windows(1, 2, vec![1, 2, 3, 0, 0, 0, 0, 0]).unwrap();
         assert_eq!(p.data, [1, 2, 3, 255, 0, 0, 0, 255]);
         assert!(Pixels::from_windows(1, 1, vec![0; 4]).is_none());
+    }
+
+    #[test]
+    fn a_soft_edge_from_windows_is_multiplied_once() {
+        // Red at half strength, as icons come, beside a solid point and nothing.
+        let p = Pixels::from_windows(3, 1, vec![0, 0, 255, 128, 9, 8, 7, 255, 0, 0, 0, 0]).unwrap();
+        assert_eq!(p.data, [0, 0, 128, 128, 9, 8, 7, 255, 0, 0, 0, 0]);
+        // One that is multiplied already, and is off by rounding, stays as it is.
+        let done = vec![0, 0, 129, 128, 9, 8, 7, 255, 0, 0, 0, 0];
+        assert_eq!(Pixels::from_windows(3, 1, done.clone()).unwrap().data, done);
     }
 
     #[test]

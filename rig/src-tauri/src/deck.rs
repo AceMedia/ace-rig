@@ -12,10 +12,10 @@ use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 pub struct Key {
     pub id: String,
     pub name: String,
-    /// "open", "link", "keys" or "rig".
+    /// "open", "link", "keys", "rig" or "obs".
     pub does: String,
     /// What to open, the web address, the shortcut as in `Ctrl+Shift+Esc`, or what Ace Rig does:
-    /// see `rig_can`. Empty for a key that is not set up yet.
+    /// see `rig_can`. For OBS it is as `obs::parse` reads it. Empty for a key that is not set up yet.
     pub what: String,
     /// One of `ICONS`, or empty.
     #[serde(default)]
@@ -170,6 +170,7 @@ fn settle(k: &mut Key, strict: bool) -> Result<(), String> {
         "keys" => shortcut(&k.what).map(|_| ()),
         "link" if !web_address(&k.what) => Err("A web address starts with http:// or https:// and has no spaces in it.".into()),
         "rig" if !rig_can(&k.what) => Err("That is not something Ace Rig does from a key.".into()),
+        "obs" => crate::obs::parse(&k.what).map(|_| ()),
         _ => Ok(()),
     }
 }
@@ -188,7 +189,7 @@ pub fn tidy(keys: Vec<Key>, strict: bool) -> Result<Vec<Key>, String> {
         }
         k.name = k.name.trim().chars().take(24).collect();
         k.what = k.what.trim().to_string();
-        let fine = !k.id.is_empty() && k.id.len() <= 16 && k.id.chars().all(|c| c.is_ascii_alphanumeric()) && !out.iter().any(|o| o.id == k.id) && ["open", "link", "keys", "rig"].contains(&k.does.as_str()) && k.what.chars().count() <= 400 && !k.what.contains(['\0', '\r', '\n']);
+        let fine = !k.id.is_empty() && k.id.len() <= 16 && k.id.chars().all(|c| c.is_ascii_alphanumeric()) && !out.iter().any(|o| o.id == k.id) && ["open", "link", "keys", "rig", "obs"].contains(&k.does.as_str()) && k.what.chars().count() <= 400 && !k.what.contains(['\0', '\r', '\n']);
         match (fine, settle(&mut k, strict)) {
             (true, Ok(())) => out.push(k),
             (true, Err(e)) if strict => return Err(format!("{}: {e}", if k.name.is_empty() { "A key" } else { &k.name })),
@@ -362,6 +363,12 @@ pub(crate) fn open(what: &str) -> Result<(), String> {
     os::open(what)
 }
 
+/// Starts a program in its own folder and does not wait for it.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn launch(what: &str, args: &[String]) -> Result<(), String> {
+    os::launch(what, args)
+}
+
 fn saved(app: &AppHandle) -> Vec<Key> {
     app.state::<AppState>().settings.lock().unwrap().deck.clone()
 }
@@ -496,9 +503,17 @@ fn rig(app: &AppHandle, what: &str) -> Result<(), String> {
     }
 }
 
-/// A key was pressed, on the dashboard or where it is set up.
+/// Whether this press may start or end a stream: only one of a key made for a tile of its own, on
+/// the dashboard. A tile with many keys repeats one that is held down, which could be taken for
+/// the second press that a stream waits for.
+fn may_go_live(key: &Key, window: &str) -> bool {
+    key.single && window == dash::LABEL
+}
+
+/// A key was pressed, on the dashboard or where it is set up. One that starts or ends a stream
+/// answers its first press with what a second one will do; every other key answers nothing.
 #[tauri::command(async)]
-pub fn deck_press(app: AppHandle, window: WebviewWindow, id: String) -> Result<(), String> {
+pub fn deck_press(app: AppHandle, window: WebviewWindow, id: String) -> Result<Option<crate::obs::Armed>, String> {
     crate::quick::from_our_controls(window.label())?;
     let key = saved(&app).into_iter().find(|k| k.id == id).ok_or("That key is no longer there.")?;
     if key.what.is_empty() {
@@ -508,8 +523,11 @@ pub fn deck_press(app: AppHandle, window: WebviewWindow, id: String) -> Result<(
         "keys" => os::press(&shortcut(&key.what)?),
         "rig" => rig(&app, &key.what),
         "open" if !key.args.is_empty() => os::launch(&key.what, &key.args),
+        "obs" if key.what.starts_with("stream:") && !may_go_live(&key, window.label()) => Err("Going live is for a key of its own on the dashboard.".into()),
+        "obs" => return crate::obs::press(&app, &key.id, window.label(), &key.what),
         _ => os::open(&key.what),
     }
+    .map(|()| None)
 }
 
 #[cfg(test)]
@@ -636,6 +654,29 @@ mod tests {
         }
         // The modes there are all fit.
         assert!(crate::modes::defaults().iter().all(|m| rig_can(&format!("mode:{}", m.id))));
+    }
+
+    #[test]
+    fn an_obs_key_says_something_obs_does() {
+        for good in ["", "open", "stream:toggle", "record:start", "camera:stop", "replay:save", "scene:Desk: close", "mute:Mic", "unmute:Mic", " mutetoggle:Mic "] {
+            assert_eq!(tidy(vec![k("a", "", "obs", good)], true).unwrap()[0].what, good.trim(), "{good}");
+        }
+        for bad in ["stream", "stream:now", "scene:", "scene: Desk", "ToggleRecord", "https://a.example"] {
+            assert!(tidy(vec![k("a", "", "obs", bad)], true).unwrap_err().starts_with("A key: "), "{bad}");
+            assert!(tidy(vec![k("a", "", "obs", bad)], false).unwrap().is_empty(), "{bad}");
+        }
+        let with = Key { args: vec!["x".into()], ..k("a", "", "obs", "open") };
+        assert!(tidy(vec![with], true).unwrap()[0].args.is_empty());
+    }
+
+    #[test]
+    fn only_a_key_of_its_own_on_the_dashboard_goes_live() {
+        let key = |single: bool| Key { single, ..k("a", "", "obs", "stream:toggle") };
+        assert!(may_go_live(&key(true), "dash"));
+        assert!(!may_go_live(&key(false), "dash") && !may_go_live(&key(true), "main") && !may_go_live(&key(false), "main") && !may_go_live(&key(true), "popup"));
+        // It is refused before OBS hears of it.
+        let press = include_str!("deck.rs").split_once("pub fn deck_press(").unwrap().1;
+        assert!(press.find("!may_go_live(&key, window.label()) => Err(").unwrap() < press.find("crate::obs::press(").unwrap());
     }
 
     #[test]

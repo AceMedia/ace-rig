@@ -20,9 +20,24 @@ pub struct Player {
     pub can_toggle: bool,
     pub can_back: bool,
     pub can_next: bool,
-    /// Seconds, where the app says. A browser often does not.
+    /// Seconds, where the app says. A browser often does not. While it plays, this has moved on
+    /// from what the app last said by the time since.
     pub position_s: Option<f64>,
     pub length_s: Option<f64>,
+    /// The place the app itself last said, and when that was while it plays, in whole seconds.
+    #[serde(skip)]
+    pub told: Option<(i64, i64)>,
+}
+
+/// Windows counts time in these.
+const TICKS: f64 = 1e7;
+
+/// Where a track is now, from where it was at `told`. Both times are Windows' own. An app that
+/// says no time, or one that cannot be right, leaves the place as it is.
+fn moved(at: f64, told: i64, now: i64, length: f64) -> f64 {
+    let since = now.saturating_sub(told) as f64 / TICKS;
+    let since = if (0.0..=6.0 * 3600.0).contains(&since) { since } else { 0.0 };
+    (at + since).clamp(0.0, length)
 }
 
 /// A name for an app that Windows has none for, from its id: `chrome.exe` or a path to one.
@@ -60,9 +75,9 @@ pub fn in_order(mut all: Vec<Player>) -> Vec<Player> {
 }
 
 /// What to compare to tell whether anything a tile shows has changed. The place in a track
-/// moves all the time, so it counts only by the second.
+/// moves all the time, so only what the app itself says of it counts: `told`.
 fn seen(all: &[Player]) -> Vec<Player> {
-    all.iter().map(|p| Player { position_s: p.position_s.map(f64::floor), ..p.clone() }).collect()
+    all.iter().map(|p| Player { position_s: None, ..p.clone() }).collect()
 }
 
 #[cfg(windows)]
@@ -81,6 +96,12 @@ mod os {
 
     fn id_of(s: &Session) -> String {
         s.SourceAppUserModelId().map(|i| i.to_string()).unwrap_or_default()
+    }
+
+    /// The time as Windows counts it, from the year 1601.
+    fn now_ticks() -> i64 {
+        const TO_1970: u64 = 11_644_473_600;
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| ((d.as_secs_f64() + TO_1970 as f64) * TICKS) as i64)
     }
 
     /// An app that hangs holds up only the thread that asks, and there is one of those.
@@ -127,8 +148,11 @@ mod os {
                 let secs = |v: windows::core::Result<windows::Foundation::TimeSpan>| v.ok().map(|v| v.Duration as f64 / 1e7);
                 if let (Some(from), Some(to), Some(at)) = (secs(t.StartTime()), secs(t.EndTime()), secs(t.Position())) {
                     if to - from > 0.0 {
-                        p.length_s = Some(to - from);
-                        p.position_s = Some((at - from).clamp(0.0, to - from));
+                        let (at, length) = ((at - from).clamp(0.0, to - from), to - from);
+                        let told = t.LastUpdatedTime().map_or(0, |d| d.UniversalTime);
+                        p.length_s = Some(length);
+                        p.position_s = Some(if p.playing { moved(at, told, now_ticks(), length) } else { at });
+                        p.told = Some((at as i64, if p.playing { told / TICKS as i64 } else { 0 }));
                     }
                 }
             }
@@ -258,9 +282,24 @@ mod tests {
     }
 
     #[test]
-    fn a_track_moving_on_within_a_second_is_no_change() {
-        let at = |s: f64| vec![Player { position_s: Some(s), length_s: Some(200.0), ..p("a", "Song", true, true) }];
-        assert_eq!(seen(&at(12.1)), seen(&at(12.9)));
-        assert_ne!(seen(&at(12.9)), seen(&at(13.0)));
+    fn a_track_moving_on_is_no_change_until_the_app_says_so() {
+        let at = |s: f64, told: (i64, i64)| vec![Player { position_s: Some(s), length_s: Some(200.0), told: Some(told), ..p("a", "Song", true, true) }];
+        assert_eq!(seen(&at(12.1, (10, 500))), seen(&at(47.0, (10, 500))));
+        assert_ne!(seen(&at(12.1, (10, 500))), seen(&at(12.1, (90, 502))), "it was moved");
+        assert_ne!(seen(&at(12.1, (0, 500))), seen(&at(0.0, (0, 700))), "it began again");
+        // What the app said is for the comparison only.
+        assert!(!serde_json::to_string(&at(1.0, (1, 1))).unwrap().contains("told"));
+    }
+
+    #[test]
+    fn a_place_said_long_ago_has_moved_on() {
+        let second = TICKS as i64;
+        let told = 13_000_000_000 * second;
+        assert_eq!(moved(10.0, told, told + 25 * second + second / 2, 200.0), 35.5);
+        assert_eq!(moved(190.0, told, told + 25 * second, 200.0), 200.0);
+        // No time, one in the future, and one from before the PC was put to sleep.
+        for bad in [0, told + 60 * second, told - 7 * 3600 * second] {
+            assert_eq!(moved(10.0, bad, told, 200.0), 10.0);
+        }
     }
 }

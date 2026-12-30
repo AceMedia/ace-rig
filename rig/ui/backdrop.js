@@ -271,6 +271,69 @@ const Backdrop = (() => {
         }
       },
     },
+    // Not a wallpaper to pick: it is shown on the screens while they are being placed in the
+    // room, to line them up and to get their real sizes right. See the room card.
+    guide: {
+      label: 'Alignment guide', hidden: true, knobs: {},
+      draw(c, s, w, h, t, k) {
+        c.fillStyle = '#0a0f15'; c.fillRect(0, 0, w, h);
+        if (!inRoom(k)) return;
+        const { eye, panel, screen } = k.room, thick = Math.max(1, Math.round(Math.min(w, h) / 900));
+        const stroke = (a, b) => {
+          const seen = Space.line(panel, eye, a, b);
+          if (!seen) return;
+          const [[ax, ay], [bx, by]] = seen;
+          if (Math.max(ax, bx) < 0 || Math.min(ax, bx) > 1 || Math.max(ay, by) < 0 || Math.min(ay, by) > 1) return;
+          c.beginPath(); c.moveTo(ax * w, ay * h); c.lineTo(bx * w, by * h); c.stroke();
+        };
+        // A wall of true squares where the room's middle is, five centimetres each, with a
+        // heavier line every twenty-five. A line carries on unbroken from one screen to the
+        // next when the two are placed right.
+        const { GUIDE_SQUARE: sq, GUIDE_WIDE: wide, GUIDE_TALL: tall } = Space;
+        for (const heavy of [false, true]) {
+          c.strokeStyle = heavy ? '#8fa3b8' : '#3a4a5c'; c.lineWidth = heavy ? thick * 1.5 : thick;
+          for (let x = -wide; x <= wide; x += sq) if ((x % (sq * 5) === 0) === heavy) stroke([x, -tall, 0], [x, tall, 0]);
+          for (let y = -tall; y <= tall; y += sq) if ((y % (sq * 5) === 0) === heavy) stroke([-wide, y, 0], [wide, y, 0]);
+        }
+        // Rings round the point straight ahead of the person, ten centimetres apart. A ring
+        // that is oval on a screen facing the person, or does not meet itself across a join,
+        // shows a wrong size or place.
+        for (let r = 100; r <= 1500; r += 100) {
+          c.strokeStyle = '#ff5ad1'; c.lineWidth = r % 500 === 0 ? thick * 2.5 : thick * 1.5;
+          Space.ring(eye, r, (a, b) => stroke(a, b));
+        }
+        // Eye height, and the upright straight ahead.
+        c.lineWidth = thick * 2.5;
+        c.strokeStyle = '#ffd23d'; stroke([-wide, eye[1], 0], [wide, eye[1], 0]);
+        c.strokeStyle = '#3de0ff'; stroke([eye[0], -tall, 0], [eye[0], tall, 0]);
+
+        // On the glass itself, by the size this screen is set to: rulers along the bottom
+        // and the left edge to hold a tape measure to, and a square that should be 10 cm.
+        const mm = w / panel.w, up = h / panel.h, text = Math.max(13, Math.round(Math.min(w, h) / 45));
+        c.font = `600 ${text}px ui-monospace, Consolas, monospace`; c.textBaseline = 'alphabetic';
+        c.fillStyle = '#ffffff'; c.strokeStyle = '#ffffff'; c.lineWidth = thick;
+        for (const [length, step, along] of [[panel.w, mm, true], [panel.h, up, false]]) {
+          for (let at = 0; at <= length; at += 10) {
+            const far = at * step, long = (at % 100 === 0 ? 3 : at % 50 === 0 ? 2 : 1) * text * 0.6;
+            c.beginPath();
+            if (along) { c.moveTo(far, h); c.lineTo(far, h - long); } else { c.moveTo(0, h - far); c.lineTo(long, h - far); }
+            c.stroke();
+            if (at % 100 === 0 && at > 0) { if (along) c.fillText(String(at / 10), far + 4 * thick, h - long); else c.fillText(String(at / 10), long + 4 * thick, h - far - 4 * thick); }
+          }
+        }
+        c.lineWidth = thick * 2; c.strokeStyle = '#3dff8f';
+        c.strokeRect(w / 2 - 50 * mm, h / 2 - 50 * up, 100 * mm, 100 * up);
+        c.fillStyle = '#3dff8f'; c.fillText('10 cm each way', w / 2 - 50 * mm, h / 2 - 50 * up - text * 0.5);
+        // What this screen is taken to be.
+        // The screen's own pixels: Windows may have this page count in bigger ones.
+        const [across, down] = screen?.pixels?.[0] > 0 ? screen.pixels : [w, h];
+        const lines = Space.told({ ...screen, width: panel.w, height: panel.h }, across, down);
+        const left = text * 2.6, top = text * 2.2;
+        c.fillStyle = '#0a0f15'; c.globalAlpha = 0.8; c.fillRect(left - text * 0.6, top - text * 1.3, text * 0.62 * Math.max(...lines.map((l) => l.length)) + text * 1.2, text * 1.5 * lines.length + text * 0.5); c.globalAlpha = 1;
+        c.fillStyle = '#ffffff';
+        lines.forEach((line, i) => c.fillText(line, left, top + i * text * 1.5));
+      },
+    },
     trails: {
       label: 'Light trails',
       knobs: { strength: 'Brightness', count: 'Number of trails', size: 'Line weight', speed: 'Speed', colour: 'Colour of the floor', colour2: 'Colour of the trails' },
@@ -367,7 +430,8 @@ const Backdrop = (() => {
   return {
     // Holds every scene on its current frame, or lets them move again.
     hold(on) { held = !!on; },
-    names: () => Object.entries(scenes).map(([name, s]) => [name, s.label]),
+    // The scenes to pick from. The alignment guide is not one of them.
+    names: () => Object.entries(scenes).filter(([, s]) => !s.hidden).map(([name, s]) => [name, s.label]),
     // The settings a scene answers to, as [key, words] pairs. Empty for a name that is no scene.
     knobs: (name) => Object.entries(scenes[name]?.knobs || {}),
     // The lowest and highest a slider setting goes, and the checked form of saved settings.

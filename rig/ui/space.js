@@ -228,5 +228,37 @@ const Space = (() => {
     }
   }
 
-  return { panel, corners, through, stars, starsThrough, dice, bearing, wall, line, floorThrough, course, trailsThrough, SEEN, WIDE, LONG, PACE, ARM, SQUARE, DROP, RISE, TAIL, RUN };
+  // ---------- the alignment guide ----------
+
+  // The guide's wall: the size of its squares and how far it runs each way, in millimetres.
+  const GUIDE_SQUARE = 50, GUIDE_WIDE = 3000, GUIDE_TALL = 2000;
+
+  // Calls `draw(a, b)` for each short length of a ring on that wall, `radius` round the point
+  // straight ahead of the person.
+  function ring(eye, radius, draw) {
+    const steps = 96, at = (i) => [eye[0] + Math.cos((i / steps) * 2 * Math.PI) * radius, eye[1] + Math.sin((i / steps) * 2 * Math.PI) * radius, 0];
+    for (let i = 0; i < steps; i++) draw(at(i), at(i + 1));
+  }
+
+  // What a screen is taken to be, in words, for the guide to show on it: its name, its size
+  // and the pixels to the inch that makes of the `w` by `h` pixels it has.
+  function told(s, w, h) {
+    const inch = 25.4, one = (n) => (Math.round(n * 10) / 10).toFixed(1);
+    const from = { set: 'Size set by you', screen: 'Size as the screen reports it', guessed: 'Size guessed, at 96 pixels to the inch' }[s.sized] || '';
+    return [
+      s.name || 'A screen',
+      `${one(s.width / 10)} x ${one(s.height / 10)} cm, ${one(Math.hypot(s.width, s.height) / inch)} inches corner to corner`,
+      `${w} x ${h} pixels, ${Math.round(w / (s.width / inch))} to the inch`,
+      from,
+    ].filter(Boolean);
+  }
+
+  // The width and height of a screen that measures `inches` from corner to corner and has
+  // `across` by `down` pixels (or is that shape), in millimetres.
+  function fromDiagonal(inches, across, down) {
+    const long = Math.hypot(across, down) || 1, mm = inches * 25.4;
+    return { width: (mm * across) / long, height: (mm * down) / long };
+  }
+
+  return { panel, corners, through, stars, starsThrough, dice, ring, told, fromDiagonal, GUIDE_SQUARE, GUIDE_WIDE, GUIDE_TALL, bearing, wall, line, floorThrough, course, trailsThrough, SEEN, WIDE, LONG, PACE, ARM, SQUARE, DROP, RISE, TAIL, RUN };
 })();

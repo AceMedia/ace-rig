@@ -132,7 +132,7 @@ Tests: `cargo test` in `taskbar-hook/host`. They use a stand-in taskbar, never t
 
 ## Artwork
 
-- The mark (app icon and tray glyph) splices the Ace Pixel blackletter A with the acemedia.host block A in bands. `docs/make-logo.ps1` is the script that drew it; it reads the two source SVGs from a scratch folder, so adjust its paths before re-running. A `glyph.png` in `%LOCALAPPDATA%\AceRig` or beside the exe replaces the tray glyph.
+- The mark (app icon and tray glyph) splices the Ace Pixel blackletter A with the acemedia.host block A in bands. `docs/make-logo.ps1` is the script that drew it; it reads the two source SVGs from a scratch folder, so adjust its paths before re-running. `node docs/make-icons.mjs` makes every app icon from it: the mark alone, with no tile behind it and a thin dark line around it. A `glyph.png` in `%LOCALAPPDATA%\AceRig` or beside the exe replaces the tray glyph.
 - The "Ace Rig" wordmark in `ui/wordmark.js` is assembled from the Ace Pixel specimen artwork on font.acemedia.ninja ("Ace" from the brand mark; R, i and g cut from the specimens). Ace Pixel has no announced distribution licence, so settle that before a public release, and replace the wordmark with one set from the real font when it exists.
 - The accent colour `#ff4fd8` is provisional.
 

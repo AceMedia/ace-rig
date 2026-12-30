@@ -5,6 +5,7 @@ let snap = null;
 let quick = null;     // what Windows last said, as in the tray menu
 let wait = false;     // a change is on its way
 let pages = [];
+let obs = null;       // what OBS says of itself, asked only while a tile or key of it is in view
 let media = [];       // what plays, by every app that tells Windows
 let mediaAt = 0;      // when that was heard, to move the bars along between two tellings
 let sound = null;     // the main volume and each app's, as Windows' mixer has them
@@ -14,7 +15,7 @@ let weatherAt = 0;    // when it was last asked for
 let assist = null;    // Claude and ChatGPT: whether each is open, and the prompts for them
 let assistAt = 0;      // when that was last asked for
 // How it looks: the style, and colours of the user's own where they chose any (dash.css).
-let look = { style: 'dither', accent: '', ground: '', line: '', label: '', data: '', page: '', ink: '', tint: '', key: '', back: '', picture: '', glass: 0, veil: 0 };
+let look = { style: 'dither', accent: '', ground: '', line: '', label: '', data: '', page: '', ink: '', tint: '', key: '', back: '', picture: '', glass: 0, veil: 0, edge: '', flat: [] };
 let themes = [];       // looks saved under names
 // 'clear' is nothing at all: the window shows what is behind it, the live wallpaper itself.
 const BACKS = [['', 'Colour'], ['picture', 'Picture'], ['wallpaper', 'Wallpaper'], ['clear', 'See-through']];
@@ -30,6 +31,8 @@ function applyLook() {
   set('--dash-glass', look.glass ? look.glass + '%' : '');
   set('--dash-veil', look.back && look.veil ? look.veil + '%' : '');
   if (look.back) document.body.dataset.back = look.back; else delete document.body.dataset.back;
+  // What the dithered look draws flat: the charts read it as they draw, the rest is dash.css.
+  if (look.flat?.length) document.body.dataset.flat = look.flat.join(' '); else delete document.body.dataset.flat;
   glassMark();
   document.body.toggleAttribute('data-keyed', !!look.key);
   backFollow();
@@ -44,6 +47,9 @@ function glassMark() {
     const own = t.options?.glass;
     if (own === '' || own == null) box.style.removeProperty('--dash-glass'); else box.style.setProperty('--dash-glass', dashTileGlass(t, look) + '%');
     box.toggleAttribute('data-thin', dashTileThin(t, look));
+    const edge = dashTileEdge(t, look);
+    if (edge) box.dataset.edge = edge; else delete box.dataset.edge;
+    box.toggleAttribute('data-noband', !dashTileBand(t, look));
   }
 }
 // What is behind the tiles: the page's colour, a picture from this PC, or the scene the live
@@ -164,7 +170,8 @@ function modeSays(m) {
 // moves, from where the knob was: a touch that lands beside the knob does not throw the value
 // there, and a tap changes nothing. A mouse or a pen sets it to where it points, as usual.
 function slider(line) {
-  const input = $('input', line), place = () => line.style.setProperty('--v', String(input.value / 100));
+  // Its name can be shown inside the track, on the side the knob is not.
+  const input = $('input', line), place = () => { line.style.setProperty('--v', String(input.value / 100)); line.classList.toggle('knob-right', Number(input.value) > 50); };
   input.addEventListener('input', place);
   place();
   const pad = el('i', { class: 'slide-pad', 'aria-hidden': 'true' });
@@ -248,7 +255,7 @@ const TILES = {
     },
   },
   media: {
-    make: () => [el('span', { class: 'pixel label' }, 'Now playing'), el('div', { class: 'media-list' })],
+    make: () => [el('span', { class: 'pixel label' }, 'Now playing'), el('div', { class: 'media-list' }), el('div', { class: 'media-lyrics', 'aria-label': 'Lyrics', hidden: '' })],
     fill(box, t) {
       const list = $('.media-list', box), shown = dashOption(t, 'show') === 'one' ? media.slice(0, 1) : media;
       // Built anew only when something but the place in a track has changed, so a key under a
@@ -259,6 +266,7 @@ const TILES = {
         redrawKeeping(list, () => list.replaceChildren(...(shown.length ? shown.map(mediaCard) : [el('p', { class: 'why' }, 'Nothing is playing. A player shows here once it tells Windows what it plays.')])));
       }
       shown.forEach((p, i) => mediaBar(list.children[i], p));
+      lyricsShow(box, t, shown[0]);
     },
   },
   weather: {
@@ -499,18 +507,41 @@ const TILES = {
       return [keys];
     },
   },
+  // What OBS is doing: live or not and for how long, the scene, the bitrate, frames dropped and
+  // the recording. Closed, it says so and offers to open OBS.
+  obs: {
+    make: () => [el('span', { class: 'pixel label' }, 'OBS'), el('div', { class: 'obs-body' })],
+    fill(box, t) {
+      const body = $('.obs-body', box), lines = dashObsLines(obs, t.options), closed = obs?.link === 'closed';
+      // Built anew only when the lines there are change; the words in them change in place.
+      const sig = JSON.stringify([lines.map(([c]) => c), closed]);
+      if (body.dataset.sig !== sig) {
+        body.dataset.sig = sig;
+        const open = closed ? cassette(key('Open OBS', () => invoke('obs_open').then(loadObs).catch((e) => toast(e?.message ?? e, true)), 'btn-ghost')) : null;
+        redrawKeeping(body, () => body.replaceChildren(...lines.map(([c]) => el('p', { class: c })), ...(open ? [open] : [])));
+      }
+      lines.forEach(([, words], i) => { if (body.children[i].textContent !== words) body.children[i].textContent = words; });
+    },
+  },
   // One key of your own, as large as its tile. What it does is kept with the settings under
   // the key's id, and a press only ever says which key it was.
   key: {
     keys: true,
     make(t) {
-      const k = deck.find((x) => x.id === t.options?.key), lit = dashKeyLit(k, quick), sign = DASH_KEY_ICONS[k?.icon];
-      const b = key(el('span', { class: 'key-face' }, sign ? el('span', { class: 'key-icon', 'aria-hidden': 'true' }, sign) : null, el('span', { class: 'key-name' }, dashKeyName(k, quick))), () => keyPress(t, k, b), lit == null ? 'btn-ghost' : '');
+      const k = deck.find((x) => x.id === t.options?.key), lit = dashKeyLit(k, quick, obs), sign = DASH_KEY_ICONS[k?.icon];
+      // Going live and ending a stream take two presses: after the first the key says so, and
+      // a line across it runs out with the time there is for the second.
+      const armed = k && obs?.armed?.key === k.id ? obs.armed : null;
+      const words = armed ? (armed.doing === 'start' ? 'Press again to go live' : 'Press again to end the stream') : dashKeyName(k, quick, obs);
+      const b = key(el('span', { class: 'key-face' }, sign && !armed ? el('span', { class: 'key-icon', 'aria-hidden': 'true' }, sign) : null, el('span', { class: 'key-name' }, words), armed ? el('i', { class: 'key-left', 'aria-hidden': 'true' }) : null), () => keyPress(t, k, b), lit == null ? 'btn-ghost' : '');
+      if (armed) { b.classList.add('armed'); b.style.setProperty('--left', Math.max(0, armed.left_ms) + 'ms'); }
+      // A key held down on a keyboard is one press, never the second of two.
+      b.addEventListener('keydown', (e) => { if (e.repeat) e.preventDefault(); });
       b.dataset.k = 'key-' + t.id;
       if (lit != null) b.setAttribute('aria-pressed', String(lit));
       if (!k?.what) b.classList.add('unset');
       if (k?.colour) { b.classList.add('own-colour'); b.style.setProperty('--key-own', k.colour); b.style.setProperty('--key-ink', dashKeyInk(k.colour)); }
-      b.title = !k?.what ? 'Press to say what this key does' : k.does === 'keys' ? `Presses ${k.what}` : k.does === 'rig' ? '' : `Opens ${k.what}`;
+      b.title = !k?.what ? 'Press to say what this key does' : k.does === 'keys' ? `Presses ${k.what}` : k.does === 'rig' ? '' : k.does === 'obs' ? `OBS: ${dashObsWords(k.what)}` : `Opens ${k.what}`;
       return [cassette(b)];
     },
   },
@@ -529,7 +560,29 @@ async function keyPress(t, k, b) {
   }
   try { await invoke('deck_press', { id: k.id }); } catch (e) { toast(e?.message ?? e, true); }
   if (k.does === 'rig') loadQuick();
+  if (k.does === 'obs') loadObs();
 }
+
+// ---------- OBS ----------
+// Asked only while a tile or a key of it is on the page in view: the asking is what keeps the
+// app's link to OBS open, and without it the app leaves OBS alone.
+let obsAsking = false;
+async function loadObs() {
+  if (obsAsking) return;
+  obsAsking = true;
+  try { obsHeard(await invoke('obs_state')); } catch { /* keep what is shown */ }
+  obsAsking = false;
+}
+// The key set-up menu while it is on OBS: how to draw it again, and what it was drawn from.
+let obsMenu = null;
+const obsMenuSig = () => JSON.stringify([obs?.link === 'open', obs?.scenes, (obs?.inputs || []).map((i) => i.name)]);
+function obsHeard(state) {
+  obs = state;
+  if (obsMenu && menu && $('.key-obs', menu)) { if (obsMenuSig() !== obsMenu.sig) obsMenu.again(); } else obsMenu = null;
+  for (const t of tilesNow()) if (t.kind === 'obs' && boxOf(t)) TILES.obs.fill(boxOf(t), t);
+  drawKeys();
+}
+const obsWanted = () => !document.hidden && !(game && gameView) && (dashObsNeeded(tilesNow(), deck) || !!$('.key-obs', menu || document.createElement('div')));
 
 // ---------- what plays ----------
 const mediaTime = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
@@ -557,6 +610,68 @@ function mediaBar(card, p) {
   const at = Math.min(p.length_s, (p.position_s || 0) + (p.playing ? (Date.now() - mediaAt) / 1000 : 0));
   bar.firstChild.style.width = `${(100 * at) / p.length_s}%`;
   bar.lastChild.textContent = `${mediaTime(at)} / ${mediaTime(p.length_s)}`;
+}
+// ---------- lyrics ----------
+// The words of what the player in front plays, where the app has them: from its own store of
+// songs found before, or looked up if the owner switched that on. The app takes the song from
+// Windows itself; the page says only which player.
+let lyr = { key: '', data: null };
+function lyricsWant(p) {
+  const key = p && p.title ? [p.id, p.title, p.artist].join('\n') : '';
+  // Asked once for a song; where nothing came, once more after a minute, which costs the app
+  // nothing where it already knows there is none.
+  if (key === lyr.key && !(key && lyr.at && !lyr.data?.found && Date.now() - lyr.at > 60000)) return;
+  lyr = { key, data: key === lyr.key ? lyr.data : null, at: 0 };
+  // Not at once: a player names its new song a piece at a time, and the length comes last.
+  if (key) setTimeout(() => { if (lyr.key === key) invoke('lyrics_for', { id: p.id }).then((r) => { if (lyr.key === key) { lyr.data = r; lyr.at = Date.now(); fillMedia(); } }).catch(() => { if (lyr.key === key) lyr.at = Date.now(); }); }, 1500);
+}
+function lyricsShow(box, t, p) {
+  const slot = $('.media-lyrics', box);
+  if (!slot) return;
+  // A tile too low for a line shows none, and so asks for none.
+  if (!p || dashOption(t, 'lyrics') === false || box.clientHeight <= 150) { slot.hidden = true; return; }
+  lyricsWant(p);
+  const timed = p.position_s != null, { synced, lines } = dashLyricLines(lyr.data, timed), sig = JSON.stringify([lyr.key, synced, lines.length]);
+  if (slot.dataset.sig !== sig) {
+    slot.dataset.sig = sig; delete slot.dataset.now;
+    // The words are text and nothing else, whatever they say.
+    slot.replaceChildren(...lines.map((l) => el('p', {}, l.text || '\u00a0')));
+    slot.classList.toggle('synced', synced);
+    slot.scrollTop = 0;
+  }
+  slot.hidden = !lines.length;
+  if (!synced || !lines.length) return;
+  const at = (p.position_s || 0) + (p.playing ? (Date.now() - mediaAt) / 1000 : 0), now = dashLyricAt(lines, at * 1000 - dashLyricLate(t) * 500);
+  if (slot.dataset.now === String(now)) return;
+  slot.dataset.now = String(now);
+  [...slot.children].forEach((c, i) => c.classList.toggle('now', i === now));
+  const line = slot.children[Math.max(0, now)];
+  slot.scrollTo({ top: line.offsetTop - slot.clientHeight / 2 + line.offsetHeight / 2, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+}
+function lyricsTick() { if (lyr.data?.found && !document.hidden) for (const t of tilesNow()) if (t.kind === 'media' && boxOf(t)) lyricsShow(boxOf(t), t, (dashOption(t, 'show') === 'one' ? media.slice(0, 1) : media)[0]); }
+// Finding lyrics online is the owner's to switch on, here, where it says what is sent and to whom.
+let lyricsState = null;
+let lyricsStateAt = 0;
+function lyricsRows(t, again, x, y) {
+  // An answer that comes late draws this tile's menu again only while it is still the one open,
+  // and never writes the layout: nothing in it changed.
+  const mine = () => !!menu && menuOf?.id === t.id;
+  const redraw = () => { if (mine()) tileMenu(tilesNow().find((n) => n.id === t.id) || t, x, y); };
+  const heard = (s) => { lyricsState = s; lyricsStateAt = Date.now(); };
+  // Asked anew when the menu opens, so that what it says is kept is what is kept.
+  if (!lyricsState || Date.now() - lyricsStateAt > 5000) { const first = !lyricsState; lyricsStateAt = Date.now(); invoke('lyrics_state').then((s) => { const changed = first || JSON.stringify(s) !== JSON.stringify(lyricsState); heard(s); if (changed) redraw(); }).catch(() => { /* the rows stay away */ }); }
+  if (!lyricsState) return [];
+  const s = lyricsState, late = dashLyricLate(t);
+  const anew = () => { lyr = { key: '', data: null, at: 0 }; fillMedia(); redraw(); };
+  const turn = (on) => invoke('lyrics_online_set', { on }).then(() => invoke('lyrics_state')).then((n) => { heard(n); anew(); }).catch((e) => toast(e?.message ?? e, true));
+  const shift = (n) => { t.options = { ...t.options, late: Math.max(-20, Math.min(20, n)) }; again(); };
+  // Looking online can be switched off, and what was found forgotten, also where the tile shows no lyrics.
+  return [
+    menuRow('Find lyrics online', [menuKey('On', () => turn(true), !!s.online), menuKey('Off', () => turn(false), !s.online)]),
+    el('p', { class: 'why' }, `${s.sends} ${s.credit}. ${s.kept} kept on this PC.`),
+    menuRow('Lyrics kept', [menuKey('Forget lyrics', () => invoke('lyrics_forget').then(() => invoke('lyrics_state')).then((n) => { heard(n); anew(); }).catch((e) => toast(e?.message ?? e, true)))]),
+    dashOption(t, 'lyrics') === false ? null : menuRow('Lyrics timing', [menuKey('Earlier', () => shift(late - 1)), menuKey(dashLyricLateWords(late), () => shift(0), late === 0), menuKey('Later', () => shift(late + 1))]),
+  ];
 }
 function fillMedia() { for (const t of tilesNow()) if (t.kind === 'media' && boxOf(t)) TILES.media.fill(boxOf(t), t); }
 
@@ -954,6 +1069,7 @@ function soundRow(id, name, level, withMute, named) {
       const f = Math.min(1, (now - began) / took), eased = 1 - (1 - f) ** 3;
       input.value = String(Math.round(from + (rest - from) * eased));
       line.style.setProperty('--v', String((from + (rest - from) * eased) / 100));
+      line.classList.toggle('knob-right', from + (rest - from) * eased > 50);
       show();
       if (f < 1) requestAnimationFrame(step);
     };
@@ -968,6 +1084,10 @@ function fillSound() { for (const t of tilesNow()) if ((t.kind === 'volume' || t
 
 // ---------- the page in view ----------
 const tilesNow = () => pages[at]?.tiles.filter((t) => TILES[t.kind]) || [];
+// One tile over the whole page, until it is put back: by its key in the corner, Escape, its menu,
+// or a turn of the page. Kept only while the dashboard runs.
+let full = '';
+function fullSet(id) { full = id || ''; closeMenu(); build(); }
 const boxOf = (t) => $(`[data-tile="${CSS.escape(t.id)}"]`, stage);
 
 function build() {
@@ -977,9 +1097,15 @@ function build() {
   at = Math.max(0, Math.min(at, pages.length - 1));
   const p = pages[at];
   if (!p) { stage.replaceChildren(); return; }
+  if (arranging || !tilesNow().some((t) => t.id === full)) full = '';
+  const isFull = (t) => t.id === full;
   const grid = el('div', { class: 'dash-grid', style: `grid-template-columns:repeat(${p.columns},minmax(0,1fr));grid-template-rows:repeat(${p.rows},minmax(0,1fr))` },
-    tilesNow().map((t) => el('section', { class: `dash-tile card kind-${t.kind}${t.kind === 'chart' ? ' metric' : ''}${TILES[t.kind].keys ? ' chooser' : ''}`, 'data-tile': t.id, 'aria-label': dashTileName(t), style: `grid-column:${t.x + 1} / span ${t.w};grid-row:${t.y + 1} / span ${t.h}` },
+    tilesNow().map((t) => el('section', { class: `dash-tile card kind-${t.kind}${t.kind === 'chart' ? ' metric' : ''}${TILES[t.kind].keys ? ' chooser' : ''}${isFull(t) ? ' full' : ''}`, 'data-tile': t.id, 'aria-label': dashTileName(t), style: isFull(t) ? 'grid-column:1 / -1;grid-row:1 / -1' : `grid-column:${t.x + 1} / span ${t.w};grid-row:${t.y + 1} / span ${t.h}` },
       TILES[t.kind].keys ? [] : TILES[t.kind].make(t))));
+  grid.classList.toggle('has-full', !!full);
+  if (full) { const out = key('Back', () => fullSet(''), 'btn-ghost'); out.dataset.k = 'full-out'; out.setAttribute('aria-label', 'Leave full screen'); grid.append(el('div', { class: 'full-out chooser' }, cassette(out))); }
+  // Two taps on a tile's heading fill the page with it, and two more put it back.
+  grid.addEventListener('dblclick', (e) => { const label = e.target.closest?.('.label'), id = label?.closest('.dash-tile')?.dataset.tile; if (id && !arranging) fullSet(full === id ? '' : id); });
   stage.classList.toggle('arranging', arranging);
   if (arranging) {
     grid.style.setProperty('--cols', p.columns); grid.style.setProperty('--rows', p.rows);
@@ -1185,7 +1311,7 @@ async function noteWrite(t, n, x, y) {
 // while the menu is drawn anew for each choice. Only what is typed and chosen here is kept.
 function keyWrite(t, k, x, y, d) {
   const first = !d;
-  d = d || { name: k?.name || '', icon: k?.icon || '', colour: k?.colour || '', does: k?.does || 'open', what: k?.what || '', args: (k?.args || []).join('\n') };
+  d = d || { name: k?.name || '', icon: k?.icon || '', colour: k?.colour || '', does: k?.does || 'open', what: k?.what || '', args: (k?.args || []).join('\n'), typed: k?.does === 'obs' && DASH_OBS_NAMED.some(([v]) => k.what.startsWith(v)) ? dashObsParts(k.what)[1] : '' };
   const again = () => keyWrite(t, k, x, y, d);
   const field = (tag, name, attrs) => { const f = el(tag, { 'data-k': 'key-' + name, autocomplete: 'off', spellcheck: 'false', ...attrs }); f.value = d[name]; f.addEventListener('input', () => { d[name] = f.value; }); return f; };
   const name = field('input', 'name', { type: 'text', class: 'note-name', maxlength: '24', placeholder: 'Name', 'aria-label': 'Name on the key' });
@@ -1193,9 +1319,27 @@ function keyWrite(t, k, x, y, d) {
   const signs = ['', ...Object.keys(DASH_KEY_ICONS)], half = Math.ceil(signs.length / 2);
   const chip = (v) => { const b = key(el('span', { class: 'chip', style: `background:${v}` }), () => { d.colour = v; again(); }); b.classList.add('chip-key'); b.dataset.k = 'key-colour-' + v.slice(1); b.setAttribute('aria-label', v); b.setAttribute('aria-pressed', String(d.colour === v)); return b; };
   const does = DASH_KEY_DOES.find(([v]) => v === d.does) || DASH_KEY_DOES[0];
-  const what = d.does === 'rig' ? null : field('input', 'what', { type: 'text', class: 'note-name', maxlength: '400', placeholder: does[2], 'aria-label': does[1] });
+  const what = d.does === 'rig' || d.does === 'obs' ? null : field('input', 'what', { type: 'text', class: 'note-name', maxlength: '400', placeholder: does[2], 'aria-label': does[1] });
   const args = d.does === 'open' ? field('textarea', 'args', { class: 'note-text key-args', maxlength: '1600', 'aria-label': 'Arguments', placeholder: 'For a program: what to start it with, one to a line. Leave empty otherwise.' }) : null;
   const rig = d.does !== 'rig' ? [] : quick ? dashRigChoices(quick).map(([label, all]) => menuRow(label, all.map(([v, text]) => menuKey(text.replace(/^AMD Ryzen\S*\s+/i, 'Ryzen '), () => { d.what = v; again(); }, d.what === v)))) : [el('p', { class: 'why' }, 'Asking Windows...')];
+  // OBS: what it always has, its scenes and sound inputs while it is open, and a name typed
+  // for one of those while it is closed. Asked once here, and drawn again when OBS answers.
+  let obsRows = [], typed = null;
+  obsMenu = null;
+  if (d.does === 'obs') {
+    // Drawn again when OBS opens or closes or its lists change, and not otherwise: the page asks
+    // once a second while this menu is up.
+    obsMenu = { again, sig: obsMenuSig() };
+    if (!d.asked) { d.asked = true; loadObs(); }
+    typed = field('input', 'typed', { type: 'text', class: 'note-name', maxlength: '200', placeholder: 'A scene or sound input, by its name in OBS', 'aria-label': 'Name of a scene or sound input' });
+    obsRows = [
+      ...dashObsChoices(obs).map(([label, all]) => menuRow(label, all.map(([v, text]) => menuKey(text, () => { d.what = v; again(); }, d.what === v)))),
+      obs?.link === 'open' ? null : el('p', { class: 'why' }, 'OBS is not answering, so its scenes and sound inputs are not listed. Type a name as OBS has it, then say what the key does with it.'),
+      obs?.link === 'open' ? null : el('div', { class: 'note-write key-write' }, typed),
+      obs?.link === 'open' ? null : menuRow('With that name', DASH_OBS_NAMED.map(([v, text]) => menuKey(text, () => { const n = (d.typed || '').trim(); if (!n) { toast('Type the name first.', true); return; } d.what = v + n; again(); }, !!d.what && d.what === v + (d.typed || '').trim()))),
+      el('p', { class: 'why key-obs-now' }, d.what ? `This key: ${dashObsWords(d.what)}.` + (d.what.startsWith('stream:') ? ' Going live and ending the stream take a second press within four seconds.' : '') : 'Choose what the key does.'),
+    ];
+  }
   // A new key belongs to the tile it was made on: the app writes both at once, and the layout
   // with the key's name in it is heard from the app like any other change to it.
   const keep = () => invoke('deck_write', { key: { id: k?.id || '', name: d.name, icon: d.icon, colour: d.colour, does: d.does, what: d.what.trim().replace(/^"(.*)"$/, '$1'), args: d.does === 'open' ? dashKeyArgs(d.args) : [], single: k?.single ?? true }, tile: k ? null : t.id, page: k ? null : pageOf(t) }).then((all) => {
@@ -1212,11 +1356,15 @@ function keyWrite(t, k, x, y, d) {
     el('div', { class: 'dash-menu-row chooser' }, el('span', { class: 'pixel label' }, 'Colour'), cassette([menuKey('Theme\u2019s own', () => { d.colour = ''; again(); }, !d.colour), ...DASH_KEY_COLOURS.map(chip)])),
     menuRow('Does', DASH_KEY_DOES.map(([v, text]) => menuKey(text, () => { if (d.does !== v) { d.does = v; d.what = ''; d.args = ''; } again(); }, d.does === v))),
     rig.length ? el('div', { class: 'key-rig' }, rig) : null,
+    obsRows.length ? el('div', { class: 'key-rig key-obs' }, obsRows) : null,
     el('div', { class: 'dash-menu-row key-save' }, cassette([menuKey('Save', () => keep()), menuKey('Cancel', closeMenu)]))]);
   menuOf = null; writing = true;
   const take = async (f) => { try { await invoke('dash_keyboard', { on: true }); } catch { /* it says so when typing does nothing */ } f.focus(); };
   box.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(); else if (e.key === 'Enter' && (e.ctrlKey || e.target !== args)) { e.preventDefault(); keep(); } });
-  for (const f of [name, what, args]) f?.addEventListener('pointerdown', () => { if (!document.hasFocus()) take(f); });
+  for (const f of [name, what, args, typed]) f?.addEventListener('pointerdown', () => { if (!document.hasFocus()) take(f); });
+  // A name put right after its use was chosen is the name that is saved.
+  typed?.addEventListener('input', () => { const use = DASH_OBS_NAMED.find(([v]) => d.what.startsWith(v)); if (!use) return; const n = typed.value.trim(); d.what = n ? use[0] + n : ''; const now = $('.key-obs-now', menu); if (now) now.textContent = d.what ? `This key: ${dashObsWords(d.what)}.` : 'Choose what the key does.'; });
+  typed?.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(); else if (e.key === 'Enter') { e.preventDefault(); keep(); } });
   if (first) take(name);
 }
 function menuBack(of) {
@@ -1269,9 +1417,14 @@ function tileMenu(t, x, y) {
       : t.kind === 'deck' || t.kind === 'assist' ? menuRow('Set up', [menuKey(t.kind === 'deck' ? 'Edit the keys' : 'Edit the prompts', page('dash'))]) : null;
   // How see-through this tile is: as the look has it, or an amount of its own.
   const glass = menuRow('See-through', [menuKey('As the rest', () => set('glass', ''), (t.options?.glass ?? '') === ''), ...DASH_GLASS.map(([v, text]) => menuKey(text, () => set('glass', String(v)), String(t.options?.glass ?? '') === String(v)))]);
-  openMenu(x, y, dashTileName(t), [own, ...rows, glass,
+  // What is round this tile: as the look has it, or a choice of its own.
+  const edge = menuRow('Edge', [menuKey('As the rest', () => set('edge', ''), (t.options?.edge ?? '') === ''), ...DASH_EDGES.map(([v, text]) => menuKey(text, () => set('edge', v || 'line'), (t.options?.edge ?? '') === (v || 'line')))]);
+  const band = look.style === 'dither' ? menuRow('Heading band', [['', 'As the rest'], ['on', 'Dithered'], ['off', 'None']].map(([v, text]) => menuKey(text, () => set('band', v), (t.options?.band ?? '') === v))) : null;
+  // A key of your own has no panel for any of the three to show on.
+  const panel = t.kind === 'key' ? [] : [glass, edge, band];
+  openMenu(x, y, dashTileName(t), [own, ...rows, ...(t.kind === 'media' ? lyricsRows(t, again, x, y) : []), ...panel,
     menuRow('Size', [menuKey('Narrower', size(-1, 0)), menuKey('Wider', size(1, 0)), menuKey('Shorter', size(0, -1)), menuKey('Taller', size(0, 1))]),
-    menuRow(null, [menuKey('Arrange', () => arrange(true)), menuKey('Remove', () => { p.tiles = p.tiles.filter((x) => x !== t); save(); build(); }, null, 'close')])]);
+    menuRow(null, [menuKey(full === t.id ? 'Leave full screen' : 'Full screen', () => fullSet(full === t.id ? '' : t.id)), menuKey('Arrange', () => arrange(true)), menuKey('Remove', () => { p.tiles = p.tiles.filter((x) => x !== t); save(); build(); }, null, 'close')])]);
   menuOf = { id: t.id, x, y };
 }
 function boardMenu(x, y) {
@@ -1284,6 +1437,8 @@ function boardMenu(x, y) {
     menuRow('Look', LOOKS.map(([v, text]) => menuKey(text, () => setLook({ style: v }).then(() => boardMenu(x, y)), look.style === v))),
     menuRow('Behind', BACKS.filter(([v]) => v !== 'picture' || look.picture).map(([v, text]) => menuKey(text, () => setLook({ back: v }).then(() => boardMenu(x, y)), look.back === v))),
     menuRow('Tiles', DASH_GLASS.map(([v, text]) => menuKey(text, () => setLook({ glass: v }).then(() => boardMenu(x, y)), (look.glass || 0) === v))),
+    menuRow('Edges', DASH_EDGES.map(([v, text]) => menuKey(text, () => setLook({ edge: v }).then(() => boardMenu(x, y)), (look.edge || '') === v))),
+    look.style === 'dither' ? menuRow('Dithered', DASH_FLATS.map(([v, text]) => menuKey(text, () => setLook({ flat: dashFlatToggle(look, v) }).then(() => boardMenu(x, y)), !(look.flat || []).includes(v)))) : null,
     look.back ? menuRow('Shade', DASH_VEIL.map(([v, text]) => menuKey(text, () => setLook({ veil: v }).then(() => boardMenu(x, y)), (look.veil || 0) === v))) : null,
     themes.length ? menuRow('Theme', themes.map((t) => menuKey(t.name, () => setLook(t.look).then(() => boardMenu(x, y)), JSON.stringify(t.look) === JSON.stringify(look)))) : null,
     menuRow(null, [menuKey('Colours', () => coloursMenu(x, y)), game ? menuKey('Game view', () => { gameView = true; build(); loadGpu(); }) : null, menuKey('Arrange', () => arrange(true)), menuKey('Dashboard page', () => { closeMenu(); invoke('show_main', { tab: 'dash' }).catch((e) => toast(e, true)); })])]);
@@ -1301,7 +1456,7 @@ stage.addEventListener('pointerup', (e) => { if (e.button === 2 && e.pointerType
 
 function turn(to) {
   if (to < 0 || to >= pages.length || to === at) return;
-  at = to;
+  at = to; full = '';
   build();
 }
 // Touch the left or right edge of the screen, or bring the mouse to it, and an arrow comes out
@@ -1365,7 +1520,7 @@ function drawKeys() {
   if (game && gameView) { gameDraw(); return; }
   // What is being dragged is newer than what the screen last said.
   if ($('.dragging', stage)) { addEventListener('slid', () => setTimeout(drawKeys, 700), { once: true }); return; }
-  const sig = JSON.stringify([quick && { ...quick, paused: !!quick.paused?.on }, wait, screens, at, deck]);
+  const sig = JSON.stringify([quick && { ...quick, paused: !!quick.paused?.on }, wait, screens, at, deck, dashObsSig(obs)]);
   if (sig === drawn) return;
   drawn = sig;
   for (const t of tilesNow().filter((x) => TILES[x.kind].keys)) { const box = boxOf(t); if (box) redrawKeeping(box, () => box.replaceChildren(...TILES[t.kind].make(t).filter(Boolean))); }
@@ -1465,6 +1620,9 @@ stage.addEventListener('pointerup', (e) => {
   invoke('media_state').then((m) => { media = m; mediaAt = Date.now(); fillMedia(); }).catch(() => {});
   listen('media', (e) => { media = e.payload; mediaAt = Date.now(); fillMedia(); });
   setInterval(fillMedia, 1000);
+  setInterval(lyricsTick, 250);
+  // Escape puts a full tile back, but not while a menu is up or something in the tile is typed into.
+  addEventListener('keydown', (e) => { if (e.key === 'Escape' && full && !menu && !e.target.closest?.('input, textarea, select, [contenteditable], .term, .term-lines')) fullSet(''); }, true);
   invoke('sound_state').then((s) => { sound = s; fillSound(); }).catch(() => {});
   listen('sound', (e) => { sound = e.payload; fillSound(); });
   const keysOfOurs = (k) => { deck = k; for (const t of tilesNow()) if (t.kind === 'deck' && boxOf(t)) TILES.deck.fill(boxOf(t), t); drawKeys(); };
@@ -1503,4 +1661,6 @@ stage.addEventListener('pointerup', (e) => {
   listen('game', (e) => setGame(e.payload));
   invoke('game_now').then(setGame).catch(() => {});
   setInterval(loadQuick, 15000);
+  listen('obs', (e) => obsHeard(e.payload));
+  setInterval(() => { if (obsWanted()) loadObs(); }, 1000);
 })();

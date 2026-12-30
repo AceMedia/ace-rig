@@ -432,6 +432,7 @@ mod tests {
             seen += 1;
         }
         assert_eq!(seen, 7);
-        assert!(include_str!("../lib.rs").contains("s.mic_mix = now.mic_mix.clone();"), "a window's old copy must not undo it");
+        let save = include_str!("../lib.rs").split_once("fn save_settings(").unwrap().1;
+        assert!(save[..save.find("store_settings(").unwrap()].contains("s.mic_mix = now.mic_mix.clone();"), "a window's old copy must not undo it");
     }
 }

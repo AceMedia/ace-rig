@@ -255,7 +255,7 @@ const Room = (() => {
   // The room with one thing changed. Changing a screen makes its place the user's own.
   function change(room, id, more) {
     if (id === EYE) return { ...room, eye: more.eye };
-    return { ...room, screens: room.screens.map((s) => (s.id === id ? { ...s, ...more, set: true } : s)) };
+    return { ...room, screens: room.screens.map((s) => (s.id === id ? { ...s, ...more, set: true, sized: 'width' in more || 'height' in more ? 'set' : s.sized } : s)) };
   }
   // What goes in the settings: only the screens somebody has placed.
   function kept(room) {
@@ -349,6 +349,18 @@ const Room = (() => {
   // is built again round it, and nothing is built again while a finger is down.
   let stage = null;
   const busy = () => !!stage && stage.fingers.size > 0;
+  // The alignment guide on the screens. While it is on the app is told so every few seconds.
+  // It is taken away when this card leaves the page and when the window is put away, which
+  // in Ace Rig only hides it; and the app drops it by itself when it stops hearing.
+  let guide = false, beat = 0;
+  const away = async () => !stage?.canvas.isConnected || document.hidden || (typeof win !== 'undefined' && (await win.isVisible?.()) === false);
+  function setGuide(on) {
+    guide = !!on;
+    clearInterval(beat); beat = 0;
+    const tell = () => invoke('space_guide', { on: guide }).catch(() => {});
+    if (guide) beat = setInterval(async () => { if (!(await away())) { if (guide) tell(); return; } if (!guide) return; setGuide(false); if (stage?.box) draw(stage.box); }, 2000);
+    return tell();
+  }
   const save = () => act(invoke('space_set', { space: kept(room) }));
   const sized = () => [stage?.canvas.clientWidth || 900, stage?.canvas.clientHeight || 430];
 
@@ -495,6 +507,17 @@ const Room = (() => {
     const about = picked === EYE ? 'Where you sit. Screens are looked through from here. It can only be moved.'
       : !s ? '' : !s.here ? 'This screen is not connected now. Its place is kept for when it comes back.'
         : s.set ? 'Placed by you.' : 'Where Windows has it, flat on the wall. Move it, or type its real place and size.';
+    // How big the screen is taken to be, and where that came from. Pixels alone do not say:
+    // two screens with the same pixels can be very different sizes.
+    const shape = s && (s.pixels?.[0] > 0 ? s.pixels : [s.width, s.height]);
+    const size = !s || picked === EYE ? '' : ({ set: 'Its size is as you set it', screen: 'Its size is what the screen itself reports', guessed: 'Its size is a guess at 96 pixels to the inch, since the screen does not say: measure it, or type its diagonal' }[s.sized] || 'Its size is as kept')
+      + (s.pixels?.[0] > 0 ? `. That makes ${Math.round(s.pixels[0] / (s.width / 25.4))} pixels to the inch.` : '.');
+    const reported = s && s.reports && s.sized !== 'screen' ? () => set(s.id, { width: s.reports[0], height: s.reports[1] }) : null;
+    const diagonal = () => {
+      const input = el('input', { type: 'number', 'data-ace': true, step: 'any', min: '1', value: String(Math.round((Math.hypot(s.width, s.height) / 25.4) * 10) / 10), 'aria-label': 'Corner to corner, in inches', 'data-k': 'room/' + picked + '/diagonal' });
+      input.onchange = () => { const n = Number(input.value); if (input.value.trim() !== '' && Number.isFinite(n) && n > 0) set(s.id, Space.fromDiagonal(n, shape[0], shape[1])); else draw(box); };
+      return el('label', { class: 'room-number' }, el('span', {}, 'Corner to corner'), el('span', { class: 'row-input' }, input, el('b', {}, 'in')));
+    };
     const forget = () => { room = { ...room, screens: room.screens.filter((k) => k.id !== s.id || k.here).map((k) => (k.id === s.id ? { ...k, set: false } : k)) }; save().then(() => read(box)); };
     const forgetAll = () => { room = { ...room, eye: [...EYE_HOME], screens: room.screens.filter((k) => k.here).map((k) => ({ ...k, set: false })) }; save().then(() => read(box)).then(() => { if (room) { cam = home(room, ...sized()); stage.repaint(); } }); };
     const moved = room.screens.some((k) => k.set) || room.eye.some((n, i) => n !== EYE_HOME[i]);
@@ -509,11 +532,16 @@ const Room = (() => {
         stage.canvas,
         choose([['home', 'Put the view back'], ['above', 'From above'], ['front', 'From the front'], ['side', 'From the side']], '', (v) => { cam = from(room, v === 'home' ? '' : v, ...sized()); stage.repaint(); }),
         choose([...room.screens.map((k) => [k.id, k.name || 'A screen']), [EYE, 'You']], picked, (v) => { picked = v; draw(box); })),
-      el('p', { class: 'muted', role: 'status' }, about),
-      el('div', { class: 'room-numbers' }, numbers),
+      el('p', { class: 'muted', role: 'status' }, [about, size].filter(Boolean).join(' ')),
+      el('div', { class: 'room-numbers' }, s && picked !== EYE ? [...numbers, diagonal()] : numbers),
+      field('Alignment guide', room.wallpaper === false
+        ? 'Shows on the moving wallpaper, so pick a scene on the Wallpaper card first. It puts a pattern on every screen to line them up and get their real sizes right.'
+        : 'Puts a pattern on every screen that shows the wallpaper, in its place, while you work here: a wall of 5 cm squares, rings 10 cm apart round the point straight ahead of you, a line at eye height, and rulers in centimetres along the bottom and left of each screen. Hold a tape measure to a ruler: if it reads wrong, that screen\'s size is wrong. When the sizes and places are right, lines and rings carry on unbroken from one screen to the next. It goes when you switch it off or leave this page.',
+        flip('Alignment guide', 'room-guide', guide, (on) => { setGuide(on); })),
       field('Move and turn in steps', 'A centimetre at a time, and five degrees at a time. Holding Ctrl while dragging does the same.', flip('Move and turn in steps', 'room-snap', snap, (on) => { snap = on; })),
-      (s && s.set) || moved ? el('div', { class: 'actions end' }, cassette(
+      (s && s.set) || moved || reported ? el('div', { class: 'actions end' }, cassette(
         s && s.set ? key(s.here ? 'Put it back where Windows has it' : 'Forget this screen', forget, 'btn-ghost') : null,
+        reported ? key('Use the size the screen reports', reported, 'btn-ghost') : null,
         moved ? key('Put everything back', forgetAll, 'btn-ghost') : null)) : null,
     ].filter(Boolean)));
     requestAnimationFrame(stage.repaint);

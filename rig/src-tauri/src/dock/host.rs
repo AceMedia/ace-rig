@@ -25,10 +25,11 @@ use super::press::Sink;
 use super::preview::{tile_at, Preview};
 use super::reader::{self, Board};
 use super::scene::{self, beside, item, plate, Cell, Face, Node, Plate, What};
+use super::sharp::LARGEST;
 use super::shell::{self, wide, Shell};
 use super::show::{covered, full_screen, Around, Over, Part};
 use super::signs::{Jump, Ways};
-use super::{room, visit};
+use super::{room, visit, webapp};
 use crate::dock_tray::{self, Outcome, SystemPanel, TrayAction, TraySource};
 use crate::taskbar::{self, inside, now_ms, overlap, BarNow, HideOptions, Rect};
 use std::cell::RefCell;
@@ -351,6 +352,16 @@ fn load(shared: &Arc<Shared>, key: String, far: bool, how: impl FnOnce() -> Opti
     });
 }
 
+/// Whether a picture has to be made: never yet, or for another size or from another file than now.
+/// It counts as made from here on, even when none is found: asking each round would not help.
+fn anew(sent: &mut HashMap<String, (String, u32)>, key: &str, own: &str, side: u32) -> bool {
+    let now = (own.to_string(), side);
+    sent.get(key) != Some(&now) && {
+        sent.insert(key.into(), now);
+        true
+    }
+}
+
 fn worker(shared: &Arc<Shared>, orders: Orders, jobs: mpsc::Receiver<Job>, ask: &Asks) {
     #[cfg(test)]
     tests::enter();
@@ -360,6 +371,7 @@ fn worker(shared: &Arc<Shared>, orders: Orders, jobs: mpsc::Receiver<Job>, ask: 
     let mut dock = orders.dock;
     let (mut shell, mut order) = (Shell::default(), Vec::new());
     let mut sent: HashMap<String, (String, u32)> = HashMap::new();
+    let mut looked: HashMap<String, Instant> = HashMap::new();
     let mut names: HashMap<String, String> = HashMap::new();
     let wall: Arc<Mutex<shell::Wall>> = Arc::default();
     let mut ways = Ways::default();
@@ -378,8 +390,10 @@ fn worker(shared: &Arc<Shared>, orders: Orders, jobs: mpsc::Receiver<Job>, ask: 
             a.progress = ways.of(&windows.iter().filter(|w| a.windows.contains(&w.id)).collect::<Vec<_>>());
         }
         let scale = screens.iter().map(|s| s.2).fold(1.0, f32::max);
-        // Drawn once at the size it grows to, so it is sharp then too.
-        let side = dock.strips.iter().map(|s| s.icon as f32 * s.grow as f32 / 100.0 * scale).fold(16.0, f32::max).ceil().min(256.0) as u32;
+        // The size an icon grows to, and twice that for what is made smaller from there: it is
+        // sharp at every size then.
+        let side = dock.strips.iter().map(|s| s.icon as f32 * s.grow as f32 / 100.0 * scale).fold(16.0, f32::max).ceil().min(LARGEST as f32) as u32;
+        let keep = (side * 2).min(LARGEST);
         let mut pictures = Vec::new();
         for a in &mut all {
             let pin = dock.pins.iter().find(|p| apps::same(&p.id, &a.id));
@@ -388,23 +402,26 @@ fn worker(shared: &Arc<Shared>, orders: Orders, jobs: mpsc::Receiver<Job>, ask: 
             }
             let own = pin.map_or("", |p| p.icon.as_str());
             let key = pieces::app_picture(&a.id);
-            if sent.get(&key).is_some_and(|k| k.0 == own && k.1 == side) {
+            // Firefox may write a web app's picture into its store only later.
+            const AGAIN: Duration = Duration::from_secs(600);
+            if webapp::missing(&a.id) && looked.get(&a.id).is_none_or(|t| t.elapsed() > AGAIN) && looked.insert(a.id.clone(), Instant::now()).is_some() {
+                sent.remove(&key);
+            }
+            if !anew(&mut sent, &key, own, side) {
                 continue;
             }
-            // Even when there is none: asking again each round would not help.
-            sent.insert(key.clone(), (own.to_string(), side));
             let (id, path, own) = (a.id.clone(), a.path.clone(), own.to_string());
-            load(shared, key, shell::far(&path) || shell::far(&own), move || shell::picture(&id, &path, &own, side));
+            load(shared, key, shell::far(&path) || shell::far(&own), move || shell::picture(&id, &path, &own, keep));
             beat();
         }
         // The Start sign in both its tones: which is shown depends on what is behind it.
         for light in [true, false] {
             let name = scene::start_picture(light);
-            if sent.get(name).map(|k| k.1) != Some(side) {
-                sent.insert(name.into(), (String::new(), side));
-                pictures.push((name.into(), pieces::start_mark(side, light)));
+            if anew(&mut sent, name, "", side) {
+                pictures.push((name.into(), pieces::start_mark(keep, light)));
             }
         }
+
         // Behind strips and groups. One that is no longer used is asked for anew if it comes back.
         let backs: Vec<&String> = dock.skins().map(|s| &s.picture).filter(|p| !p.is_empty()).collect();
         sent.retain(|key, _| !key.starts_with(scene::BACK_PICTURES) || backs.iter().any(|b| scene::back_picture(b) == *key));
@@ -433,22 +450,20 @@ fn worker(shared: &Arc<Shared>, orders: Orders, jobs: mpsc::Receiver<Job>, ask: 
             }
         }
         let known = locked(&shared.known).clone();
-        // Folders, and the Recycle Bin as it is now.
+        // Folders, and Windows' own Recycle Bin as it is now.
         let pieces = || dock.strips.iter().flat_map(|s| &s.groups).flat_map(|g| &g.pieces);
-        let bin = known.bin.filter(|_| pieces().any(|p| p.kind == "bin"));
-        let of_shell = pieces().filter_map(pieces::folder_of).map(|path| (pieces::folder_picture(path), path)).chain(bin.map(|full| (pieces::bin_picture(full).to_string(), pieces::BIN)));
+        let plain = known.bin.filter(|_| pieces().any(pieces::plain_bin));
+        let of_shell = pieces().filter_map(pieces::folder_of).map(|path| (pieces::folder_picture(path), path)).chain(plain.map(|full| (pieces::bin_picture(full).to_string(), pieces::BIN)));
         for (key, path) in of_shell {
-            if sent.get(&key).map(|k| k.1) != Some(side) {
-                sent.insert(key.clone(), (String::new(), side));
+            if anew(&mut sent, &key, "", side) {
                 let path = path.to_string();
                 // A folder has to be one, or its picture could be that of any file.
-                load(shared, key, shell::far(&path), move || (path == pieces::BIN || std::path::Path::new(&path).is_dir()).then(|| shell::picture("", &path, "", side)).flatten());
+                load(shared, key, shell::far(&path), move || (path == pieces::BIN || std::path::Path::new(&path).is_dir()).then(|| shell::picture("", &path, "", keep)).flatten());
             }
         }
         for sky in known.weather.iter().filter_map(|r| r.now.as_ref()?.sky) {
             let key = sky.picture();
-            if sent.get(&key).map(|k| k.1) != Some(side) {
-                sent.insert(key.clone(), (String::new(), side));
+            if anew(&mut sent, &key, "", side) {
                 pictures.push((key, sky.draw(side)));
             }
         }
@@ -638,7 +653,7 @@ fn tray_worker(shared: &Shared, source: &dyn TraySource, jobs: mpsc::Receiver<Tr
                 if drawn.insert(i.id.clone(), version) == Some(version) {
                     continue;
                 }
-                let own = saved.and_then(|p| Pixels::from_png(p)).or_else(|| shell::picture("", &i.program, "", 32));
+                let own = saved.and_then(|p| Pixels::from_png(p)).or_else(|| shell::picture("", &i.program, "", LARGEST));
                 pictures.extend(own.map(|p| (pieces::tray_picture(&i.id), p)));
             }
             drawn.retain(|id, _| icons.iter().any(|i| i.id == *id));
@@ -1254,7 +1269,8 @@ impl Desk<'_> {
         }
         for (n, (screen, main, scale)) in self.screens.iter().enumerate() {
             for model in self.orders.dock.strips.iter().filter(|s| room::here(s.screens, *main)) {
-                let px = |v: u32| v as f32 * scale;
+                // Whole pixels, so that pictures at rest lie on them and are not spread over two.
+                let px = |v: u32| (v as f32 * scale).round();
                 let text = text_size(px(model.thickness), *scale);
                 let strip = layout::Strip {
                     edge: model.edge,
@@ -1371,7 +1387,7 @@ impl Desk<'_> {
                         .collect();
                     g.cells.iter().zip(measured).map(|((c, _, _), len)| item(c, s.strip.icon, s.scale, &|_| len)).collect()
                 };
-                s.strip.groups.push(layout::Group { place: model.place, gap: model.gap as f32 * s.scale, pad: model.pad as f32 * s.scale, items });
+                s.strip.groups.push(layout::Group { place: model.place, gap: (model.gap as f32 * s.scale).round(), pad: (model.pad as f32 * s.scale).round(), items });
             }
             s.layout = s.strip.lay();
             s.zones = s.strip.zones(&s.layout, SLACK * s.scale);
@@ -1395,7 +1411,7 @@ impl Desk<'_> {
                 for (n, (c, _, piece)) in g.cells.iter().enumerate() {
                     let span = laid.items.get(n).copied().flatten();
                     inks.push(match (&c.face, span) {
-                        (Face::Text(_) | Face::Sign(_) | Face::Start(_), Some(span)) => {
+                        (Face::Text(_) | Face::Sign(_) | Face::Start(_) | Face::Bin(..), Some(span)) => {
                             let mut all = base.clone();
                             if let Some(p) = g.pieces.get(*piece).and_then(|p| p.as_ref()) {
                                 let spans = g.cells.iter().zip(&laid.items).filter(|(c, _)| c.2 == *piece).filter_map(|(_, s)| *s);
@@ -2193,7 +2209,7 @@ pub(super) mod tests {
                 return;
             }
             if needs == pc::need::BIN {
-                k.bin = Some(false);
+                k.bin = Some(BIN_FULL.load(Ordering::SeqCst));
                 return;
             }
             assert_eq!(needs, pc::need::SYSTEM, "only what the pieces show");
@@ -2208,6 +2224,8 @@ pub(super) mod tests {
         }
     }
 
+    /// Whether there is something in the stand-in for the bin.
+    static BIN_FULL: AtomicBool = AtomicBool::new(false);
     /// Pictures on a drive that is away take this long, and how many were asked for.
     static AWAY_MS: AtomicU64 = AtomicU64::new(0);
     static AWAY: AtomicUsize = AtomicUsize::new(0);
@@ -2856,6 +2874,17 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_picture_is_asked_for_once_for_each_size_and_file() {
+        let mut sent = HashMap::new();
+        assert!(anew(&mut sent, "app:a", "", 51));
+        assert!(!anew(&mut sent, "app:a", "", 51));
+        // A larger icon, more growth or another screen: the one for the old size is not used again.
+        assert!(anew(&mut sent, "app:a", "", 102) && !anew(&mut sent, "app:a", "", 102));
+        assert!(anew(&mut sent, "app:a", r"C:\own.png", 102) && !anew(&mut sent, "app:a", r"C:\own.png", 102));
+        assert!(anew(&mut sent, "app:a", "", 102) && anew(&mut sent, "app:b", "", 102));
+    }
+
+    #[test]
     fn a_drive_that_is_away_holds_nothing_up() {
         with_dock("dock-away", |all| {
             AWAY_MS.store(6000, Ordering::SeqCst);
@@ -3047,6 +3076,17 @@ pub(super) mod tests {
             let lit = first.chunks_exact(4).filter(|p| p[..3] != [0, 0, 0]).count();
             assert!(lit > 1000 && !run.ended.load(Ordering::SeqCst));
 
+            // Something is thrown away, and the bin is looked at every second here.
+            BIN_FULL.store(true, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(2500));
+            let (_, full) = keep("START_BIN_FULL");
+            BIN_FULL.store(false, Ordering::SeqCst);
+            // The colours in it go round, so only what is as light as paper counts.
+            let paper = |p: &[u8]| p[..3].iter().all(|v| *v > 180);
+            let other = |a: &[u8], b: &[u8]| a.chunks_exact(4).zip(b.chunks_exact(4)).filter(|(a, b)| paper(a) != paper(b)).count();
+            println!("START the bin: {} light points changed by themselves, {} when it was filled", other(&first, &later), other(&later, &full));
+            assert!(other(&later, &full) > other(&first, &later) + 20);
+
             // On the second app, long enough for it to have grown.
             let rest = touch;
             let app = |n: i32| ((rest.0 + rest.2) / 2, rest.1 + 8 + 38 + 20 + n * 38 + 16);
@@ -3158,7 +3198,7 @@ pub(super) mod tests {
                 unsafe {
                     let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
                 }
-                shell::picture("", r"C:\Windows\explorer.exe", "", 70);
+                shell::picture("", r"C:\Windows\explorer.exe", "", 140);
                 say("icon from Windows");
                 drop(p);
                 say("painter gone");
