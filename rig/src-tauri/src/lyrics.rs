@@ -851,7 +851,7 @@ mod tests {
         let code = text.split_once("#[cfg(test)]").unwrap().0;
         let links: Vec<&str> = code.match_indices("://").map(|(at, _)| {
             let from = code[..at].rfind(|c: char| !c.is_ascii_alphabetic()).map_or(0, |n| n + 1);
-            let len = code[from..].find(['"', ')', ' ', '\n']).unwrap();
+            let len = code[from..].find(['"', ')', ' ', '\r', '\n']).unwrap();
             &code[from..from + len]
         }).collect();
         assert_eq!(links, ["https://github.com/AceMedia/ace-rig", ADDRESS]);
@@ -862,7 +862,7 @@ mod tests {
         // Each command looks at who calls it first, and a page cannot say what is sent.
         for name in ["lyrics_state", "lyrics_online_set", "lyrics_for", "lyrics_forget"] {
             let f = code.split_once(&format!("fn {name}(")).unwrap().1;
-            assert!(f.split_once("{\n").unwrap().1.trim_start().starts_with("from_ours(window.label())?;"), "{name}");
+            assert!(f.split_once('{').unwrap().1.trim_start().starts_with("from_ours(window.label())?;"), "{name}");
         }
         let head = code.split_once("fn lyrics_for(").unwrap().1.split_once(')').unwrap().0;
         assert_eq!(head, "app: AppHandle, window: WebviewWindow, id: String");
