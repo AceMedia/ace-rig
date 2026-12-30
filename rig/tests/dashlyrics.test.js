@@ -10,7 +10,7 @@ const vm = require('node:vm');
 const ui = (name) => fs.readFileSync(path.join(__dirname, '..', 'ui', name), 'utf8');
 const box = {};
 vm.createContext(box);
-vm.runInContext(ui('dashkinds.js') + ';this.d = { DASH_KINDS, dashOption, dashLyricAt, dashLyricLate, dashLyricLateWords, dashLyricLines };', box);
+vm.runInContext(ui('dashkinds.js') + ';this.d = { DASH_KINDS, dashOption, dashLyricAt, dashLyricLate, dashLyricLateWords, dashLyricLines, dashLyricWhy };', box);
 const d = box.d;
 const plain = (v) => JSON.parse(JSON.stringify(v));
 const song = [{ ms: 1000, text: 'The kettle sings at seven' }, { ms: 5000, text: '' }, { ms: 9000, text: 'Nobody has fed the cat' }];
@@ -91,4 +91,37 @@ test('a low tile has the one line being sung, and a lower one has none', () => {
   // Lines that move by themselves take no finger; lines to read move under one, with no bar.
   assert.ok(css.includes('.kind-media .media-lyrics.synced { overflow-y: hidden; }'));
   assert.match(css, /\.dash-tile :is\([^)]*\.media-lyrics\) \{ overscroll-behavior: contain; scrollbar-width: none; \}/);
+});
+
+test('the menu says what was done to find the words', () => {
+  const at = { playing: true, off: false, low: false, timed: true };
+  const why = (how, trouble, more = {}) => ({ title: 'Teatime', artist: 'The Teapots', seconds: 185, how, trouble, ...more });
+  const found = (w, more = {}) => ({ found: true, synced: [{ ms: 1000, text: 'Pour it out' }], plain: ['Pour it out'], from: 'lrclib', instrumental: false, why: w, ...more });
+  assert.strictEqual(d.dashLyricWhy(null, { ...at, playing: false }), 'Nothing with a title is playing.');
+  assert.strictEqual(d.dashLyricWhy(null, { ...at, off: true }), 'Lyrics are switched off for this tile.');
+  assert.match(d.dashLyricWhy(found(why('exact', '')), { ...at, low: true }), /^This tile is too low to show a line/);
+  assert.strictEqual(d.dashLyricWhy(null, at), 'Not asked yet.');
+  assert.strictEqual(d.dashLyricWhy(found(why('exact', '')), at), 'Found on lrclib.net for \u201cTeatime\u201d by \u201cThe Teapots\u201d: timed lines.');
+  assert.strictEqual(d.dashLyricWhy(found(why('names', '')), at), 'Found on lrclib.net by its names alone for \u201cTeatime\u201d by \u201cThe Teapots\u201d: timed lines.');
+  assert.match(d.dashLyricWhy(found(why('search', ''), { synced: [] }), at), /^Found on lrclib\.net by a search for .*: words without times\.$/);
+  assert.match(d.dashLyricWhy(found(why('kept', ''), { from: 'cache', instrumental: true, plain: [] }), at), /^Kept on this PC for .*: it has no words\.$/);
+  assert.match(d.dashLyricWhy(found(why('exact', '')), { ...at, timed: false }), /shown without their times because the player does not say how far the song is\.$/);
+  assert.match(d.dashLyricWhy(found(why('exact', '', { seconds: null })), at), /timed lines\. The player gives no length\.$/);
+  const none = { found: false, synced: [], plain: [], from: 'lrclib', why: why('', '') };
+  assert.strictEqual(d.dashLyricWhy(none, at), 'Asked lrclib.net for \u201cTeatime\u201d by \u201cThe Teapots\u201d: nothing found.');
+  assert.match(d.dashLyricWhy({ ...none, from: 'cache' }, at), /^Asked lrclib\.net earlier for /);
+  assert.strictEqual(d.dashLyricWhy({ ...none, from: '', why: why('', 'unnamed', { artist: '' }) }, at), 'The player gives no artist, so nothing was asked.');
+  assert.strictEqual(d.dashLyricWhy({ ...none, from: '', why: why('', 'unnamed', { title: '' }) }, at), 'The player gives no title, so nothing was asked.');
+  assert.match(d.dashLyricWhy({ ...none, from: '', why: why('', 'off') }, at), /^Finding lyrics online is off/);
+  assert.match(d.dashLyricWhy({ ...none, from: '', why: why('', 'wait') }, at), /asked to be left alone/);
+  assert.match(d.dashLyricWhy({ ...none, from: '', why: why('', 'failed') }, at), /could not be reached/);
+  // An older answer without the reason still gets a sentence.
+  assert.match(d.dashLyricWhy({ found: false, synced: [], plain: [], from: 'lrclib' }, at), /nothing found/);
+});
+
+test('the reason is drawn in the tile menu as text and written anew when the answer comes', () => {
+  const js = ui('dash.js');
+  assert.match(js, /const why = el\('p', \{ class: 'why lyrics-why' \}\);/);
+  assert.match(js, /why\.textContent = dashLyricWhy\(/);
+  assert.match(js, /fillMedia\(\); lyricsWhy\?\.\(\);/);
 });

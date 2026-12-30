@@ -20,6 +20,10 @@ use tauri::{AppHandle, Manager, WebviewWindow};
 /// LRCLIB asks for the name, the version and the page of the app that asks. Nothing else is in it.
 pub const USER_AGENT: &str = concat!("Ace Rig/", env!("CARGO_PKG_VERSION"), " (https://github.com/AceMedia/ace-rig)");
 const ADDRESS: &str = "https://lrclib.net/api/get";
+/// Asked when the song is not there under the very names the player gives.
+const SEARCH: &str = "https://lrclib.net/api/search";
+/// How many of a search's results are looked at.
+const MOST_RESULTS: usize = 20;
 const CREDIT: &str = "Lyrics from LRCLIB (lrclib.net)";
 const SENDS: &str = "The title, artist, album and length of what is playing are sent to lrclib.net to find its lyrics, with Ace Rig's name and version. Like any site, it sees this PC's internet address.";
 
@@ -147,6 +151,36 @@ impl Kept {
     }
 }
 
+/// What was done to find a song, for the owner to read on the dashboard. Nothing of it is written
+/// down anywhere.
+#[derive(Serialize, Clone, Debug, PartialEq, Default)]
+pub struct Why {
+    /// The names that were asked for, tidied.
+    pub title: String,
+    pub artist: String,
+    /// The length the player gives, if it gives one.
+    pub seconds: Option<u32>,
+    /// "exact", "names" or "search" for a song the service had, "kept" for one from the folder.
+    pub how: &'static str,
+    /// Why nothing was asked or nothing is known: "unnamed", "off", "wait" or "failed".
+    pub trouble: &'static str,
+}
+
+impl Why {
+    fn of(song: Option<&Song>, how: &'static str, trouble: &'static str) -> Why {
+        let s = song.cloned().unwrap_or_default();
+        Why { title: s.title, artist: s.artist, seconds: s.seconds, how, trouble }
+    }
+}
+
+/// The words, and how they were come by.
+#[derive(Serialize, Clone, Debug, PartialEq, Default)]
+pub struct Told {
+    #[serde(flatten)]
+    pub lyrics: Lyrics,
+    pub why: Why,
+}
+
 // ---------- the question ----------
 
 /// What is sent of a song, tidied.
@@ -179,8 +213,133 @@ impl Song {
     }
 }
 
+// ---------- the names a player gives ----------
+// A browser that plays a video names the song as the video is named: the artist with the name of
+// a channel, the title with what kind of video it is. The service knows the song by its own name.
+
+/// In brackets, or after the last dash, these say what kind of video it is and not which song.
+const NOISE: [&str; 16] = ["official", "video", "audio", "lyric", "lyrics", "visualizer", "visualiser", "hd", "hq", "4k", "mv", "explicit", "feat", "ft", "featuring", "prod"];
+/// Words that stand beside those and say nothing by themselves.
+const FILLER: [&str; 4] = ["music", "full", "with", "new"];
+
+fn words(s: &str) -> Vec<String> {
+    s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect()
+}
+
+/// A name as it is compared: its letters and digits, small.
+fn norm(s: &str) -> String {
+    s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+fn spaced(s: &str) -> String {
+    let all = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    all.trim_matches(|c: char| c == '-' || c == '|' || c.is_whitespace()).to_string()
+}
+
+/// "Some Band - Topic" and "SomeBandVEVO" are channels of Some Band.
+fn tidy_artist(artist: &str) -> String {
+    let a = artist.trim();
+    if a.len() >= 8 && a.is_char_boundary(a.len() - 8) && a[a.len() - 8..].eq_ignore_ascii_case(" - topic") {
+        return spaced(&a[..a.len() - 8]);
+    }
+    if let Some(name) = a.strip_suffix("VEVO").or_else(|| a.strip_suffix("Vevo")).map(str::trim).filter(|n| !n.is_empty()) {
+        if name.contains(' ') {
+            return spaced(name);
+        }
+        // Written in one word, with a capital where each word starts.
+        let mut out = String::new();
+        let mut before = None::<char>;
+        for c in name.chars() {
+            if c.is_uppercase() && before.is_some_and(|b| b.is_lowercase() || b.is_ascii_digit()) {
+                out.push(' ');
+            }
+            out.push(c);
+            before = Some(c);
+        }
+        return out;
+    }
+    spaced(a)
+}
+
+/// The song's own name out of a video's: without "(Official Video)", "[Lyrics]", "ft. Someone",
+/// "- Official Audio" or "| HD". A bracket that tells the song apart, as "(Live)", stays.
+fn tidy_title(title: &str) -> String {
+    let noisy = |s: &str| words(s).iter().any(|w| NOISE.contains(&w.as_str()));
+    let only_noise = |s: &str| {
+        let w = words(s);
+        !w.is_empty() && w.iter().any(|w| NOISE.contains(&w.as_str())) && w.iter().all(|w| NOISE.contains(&w.as_str()) || FILLER.contains(&w.as_str()))
+    };
+    // Brackets of either kind, not one inside another.
+    let mut out = String::new();
+    let mut rest = title;
+    while let Some(open) = rest.find(['(', '[']) {
+        let close = if rest[open..].starts_with('(') { ')' } else { ']' };
+        let Some(len) = rest[open + 1..].find(close) else { break };
+        let inside = &rest[open + 1..open + 1 + len];
+        out.push_str(&rest[..open]);
+        if !noisy(inside) {
+            out.push_str(&rest[open..open + len + 2]);
+        }
+        rest = &rest[open + len + 2..];
+    }
+    out.push_str(rest);
+    // "Song ft. Someone", to the end.
+    let lower = out.to_ascii_lowercase();
+    if let Some(at) = [" ft. ", " ft ", " feat. ", " feat ", " featuring "].iter().filter_map(|m| lower.find(m)).min() {
+        out.truncate(at);
+    }
+    // "Song - Official Video" and "Song | HD", from the end.
+    let mut parts: Vec<&str> = out.split(" | ").flat_map(|p| p.split(" - ")).collect();
+    let whole = parts.len();
+    while parts.len() > 1 && parts.last().is_some_and(|p| only_noise(p)) {
+        parts.pop();
+    }
+    let cut = if parts.len() < whole {
+        // Up to where the last part that stays ends.
+        let last = parts[parts.len() - 1];
+        let end = last.as_ptr() as usize - out.as_ptr() as usize + last.len();
+        out[..end].to_string()
+    } else {
+        out
+    };
+    let tidy = spaced(&cut);
+    if tidy.is_empty() {
+        spaced(title)
+    } else {
+        tidy
+    }
+}
+
+impl Song {
+    /// The songs this may be, likeliest first, two at most. A video is often named "Artist - Song"
+    /// by a channel of another name.
+    fn all(p: &Player) -> Vec<Song> {
+        let raw = Song::of(p);
+        let mut title = raw.title.clone();
+        for end in [" - YouTube Music", " - YouTube"] {
+            if let Some(t) = title.strip_suffix(end) {
+                title = t.to_string();
+            }
+        }
+        let artist = tidy_artist(&raw.artist);
+        let as_named = Song { title: tidy_title(&title), artist: artist.clone(), ..raw.clone() };
+        let split = [" - ", " \u{2013} ", " \u{2014} "].iter().find_map(|dash| title.split_once(dash));
+        let Some((left, right)) = split.map(|(l, r)| (tidy_artist(l), tidy_title(r))).filter(|(l, r)| !l.is_empty() && !r.is_empty()) else {
+            return vec![as_named];
+        };
+        let (a, l) = (norm(&artist), norm(&left));
+        let in_title = Song { title: right, artist: left, ..raw.clone() };
+        // The channel is the artist, or there is none: the title says it all.
+        if a.is_empty() || a.contains(&l) || l.contains(&a) {
+            return vec![in_title];
+        }
+        // The album of a video is not the song's.
+        vec![as_named, Song { album: String::new(), ..in_title }]
+    }
+}
+
 /// The address to ask, or none when nothing may be asked: the user has not turned it on, or there
-/// is no title or no artist. No address is made anywhere else.
+/// is no title or no artist. No address is made anywhere but here and in `search`.
 fn question(online: bool, song: &Song) -> Option<String> {
     if !online || !song.named() {
         return None;
@@ -197,6 +356,37 @@ fn question(online: bool, song: &Song) -> Option<String> {
         }
     }
     Some(url.into())
+}
+
+/// The address that lists the songs of about these names, under the same conditions.
+fn search(online: bool, song: &Song) -> Option<String> {
+    if !online || !song.named() {
+        return None;
+    }
+    let mut url = reqwest::Url::parse(SEARCH).ok()?;
+    url.query_pairs_mut().append_pair("track_name", &song.title).append_pair("artist_name", &song.artist);
+    Some(url.into())
+}
+
+/// Of the songs a search lists, the one that is this song: of the same title and artist, then
+/// nearest in length, then with timed lines. None where no such one has words.
+fn pick(body: &str, song: &Song) -> Option<Value> {
+    let all: Vec<Value> = serde_json::from_str(body).ok()?;
+    let (title, artist) = (norm(&song.title), norm(&song.artist));
+    let mine = |v: &Value| {
+        let (t, a) = (v["trackName"].as_str().unwrap_or_default(), norm(v["artistName"].as_str().unwrap_or_default()));
+        let same_title = norm(t) == title || norm(&tidy_title(t)) == title;
+        let has = v["instrumental"].as_bool().unwrap_or(false) || ["syncedLyrics", "plainLyrics"].iter().any(|k| v[*k].as_str().is_some_and(|s| !s.trim().is_empty()));
+        same_title && !a.is_empty() && (a == artist || a.contains(&artist) || artist.contains(&a)) && has
+    };
+    let rank = |v: &Value| {
+        let off = match (song.seconds, v["duration"].as_f64()) {
+            (Some(s), Some(d)) => (d - f64::from(s)).abs().round() as u64,
+            _ => 0,
+        };
+        (off > 3, v["syncedLyrics"].as_str().map_or(true, |s| s.trim().is_empty()), off)
+    };
+    all.into_iter().take(MOST_RESULTS).filter(|v| v.is_object() && mine(v)).min_by_key(rank)
 }
 
 /// An answer, as far as it matters here.
@@ -218,19 +408,24 @@ enum Outcome {
     Failed,
 }
 
+/// What one song of the service says of itself.
+fn kept_of(v: &Value, now: i64) -> Kept {
+    let synced = synced(v["syncedLyrics"].as_str().unwrap_or_default());
+    let mut plain = plain(v["plainLyrics"].as_str().unwrap_or_default());
+    if plain.is_empty() {
+        plain = synced.iter().map(|l| l.text.clone()).collect();
+    }
+    let instrumental = v["instrumental"].as_bool().unwrap_or(false);
+    Kept { at: now, found: instrumental || !plain.is_empty(), whole: false, instrumental, synced, plain }
+}
+
 fn read(answer: &Answer, now: i64) -> Outcome {
     let missing = Outcome::Known(Kept { at: now, ..Kept::default() });
     match answer.status {
         200 => {
             let Some(body) = &answer.body else { return missing };
             let Some(v) = serde_json::from_str::<Value>(body).ok().filter(Value::is_object) else { return Outcome::Failed };
-            let synced = synced(v["syncedLyrics"].as_str().unwrap_or_default());
-            let mut plain = plain(v["plainLyrics"].as_str().unwrap_or_default());
-            if plain.is_empty() {
-                plain = synced.iter().map(|l| l.text.clone()).collect();
-            }
-            let instrumental = v["instrumental"].as_bool().unwrap_or(false);
-            Outcome::Known(Kept { at: now, found: instrumental || !plain.is_empty(), whole: false, instrumental, synced, plain })
+            Outcome::Known(kept_of(&v, now))
         }
         404 => missing,
         // In seconds. A time of the day is not worth reading: it gets the longest wait.
@@ -343,62 +538,110 @@ impl Desk {
     /// The words of a song, from the folder or from the service. Takes as long as that takes. A
     /// second call for the same song waits for the first and then finds what that one learnt.
     fn look(&self, song: &Song, online: &dyn Fn() -> bool, now: i64) -> Lyrics {
+        self.look_all(std::slice::from_ref(song), online, now).0
+    }
+
+    /// The same for a song that may go by one of several names, likeliest first, with what was
+    /// done to find it. It is kept under the first of them.
+    fn look_all(&self, songs: &[Song], online: &dyn Fn() -> bool, now: i64) -> (Lyrics, Why) {
         let nothing = || Lyrics { online: online(), ..Lyrics::default() };
-        if !song.named() {
-            return nothing();
-        }
-        let key = song.key();
+        let Some(first) = songs.iter().find(|s| s.named()) else {
+            return (nothing(), Why::of(songs.first(), "", "unnamed"));
+        };
+        let why = |how, trouble| Why::of(Some(first), how, trouble);
+        let key = first.key();
         if let Some(k) = self.shelf.get(&key, now) {
-            return k.shown("cache", online());
+            return (k.shown("cache", online()), why("kept", ""));
         }
         if !online() {
-            return nothing();
+            return (nothing(), why("", "off"));
         }
         let mut turn = locked(&self.turn);
         if let Some(k) = self.shelf.get(&key, now) {
-            return k.shown("cache", online());
+            return (k.shown("cache", online()), why("kept", ""));
         }
         turn.failed.retain(|f| f.1.elapsed() < AFTER_FAILURE);
-        if turn.hold.is_some_and(|h| Instant::now() < h) || turn.failed.iter().any(|f| f.0 == key) {
-            return nothing();
+        if turn.hold.is_some_and(|h| Instant::now() < h) {
+            return (nothing(), why("", "wait"));
+        }
+        if turn.failed.iter().any(|f| f.0 == key) {
+            return (nothing(), why("", "failed"));
         }
         let emptied = self.emptied.load(Ordering::SeqCst);
-        let Some(mut answer) = self.ask(&mut turn, song, online) else { return nothing() };
+        let mut missing = Kept { at: now, ..Kept::default() };
+        for song in songs.iter().filter(|s| s.named()).take(2) {
+            let (outcome, how) = match self.find(&mut turn, song, online, now) {
+                Some(found) => found,
+                None => return (nothing(), why("", "off")),
+            };
+            match outcome {
+                Outcome::Known(k) if !k.found => missing = k,
+                Outcome::Known(mut k) => {
+                    k.whole = first.seconds.is_some();
+                    self.keep(&mut turn, key, &k, emptied);
+                    return (k.shown("lrclib", online()), Why::of(Some(song), how, ""));
+                }
+                Outcome::Wait(s) => {
+                    turn.hold = Some(Instant::now() + Duration::from_secs(s));
+                    return (nothing(), why("", "wait"));
+                }
+                Outcome::Failed => {
+                    turn.failed.push((key, Instant::now()));
+                    return (nothing(), why("", "failed"));
+                }
+            }
+        }
+        missing.whole = first.seconds.is_some();
+        self.keep(&mut turn, key, &missing, emptied);
+        (missing.shown("lrclib", online()), why("", ""))
+    }
+
+    /// Puts it into the folder, unless that was emptied since the question went out.
+    fn keep(&self, turn: &mut Turn, key: String, kept: &Kept, emptied: u64) {
+        let unkept = self.emptied.load(Ordering::SeqCst) == emptied && self.shelf.put(&key, kept).is_err();
+        if unkept {
+            // Without a folder to keep it in, it is not asked for again and again.
+            turn.failed.push((key, Instant::now()));
+        }
+    }
+
+    /// One song under one pair of names: by all that is known of it, then by its names alone,
+    /// then among the songs of about those names. With how it was found: "exact", "names" or
+    /// "search". None when it may not be asked.
+    fn find(&self, turn: &mut Turn, song: &Song, online: &dyn Fn() -> bool, now: i64) -> Option<(Outcome, &'static str)> {
+        let mut how = "exact";
+        let mut answer = self.ask(turn, &|| question(online(), song))?;
         // It finds a song only within two seconds of its length, and a player may say another
         // one, so a song that was not there is asked for once more by its names alone.
         if song.seconds.is_some() && answer.as_ref().is_ok_and(|a| a.status == 404) {
             let names = Song { album: String::new(), seconds: None, ..song.clone() };
-            let Some(second) = self.ask(&mut turn, &names, online) else { return nothing() };
-            answer = second;
+            answer = self.ask(turn, &|| question(online(), &names))?;
+            how = "names";
         }
-        match answer.map_or(Outcome::Failed, |a| read(&a, now)) {
-            Outcome::Known(mut k) => {
-                k.whole = song.seconds.is_some();
-                let unkept = self.emptied.load(Ordering::SeqCst) == emptied && self.shelf.put(&key, &k).is_err();
-                if unkept {
-                    // Without a folder to keep it in, it is not asked for again and again.
-                    turn.failed.push((key, Instant::now()));
-                }
-                k.shown("lrclib", online())
-            }
-            Outcome::Wait(s) => {
-                turn.hold = Some(Instant::now() + Duration::from_secs(s));
-                nothing()
-            }
-            Outcome::Failed => {
-                turn.failed.push((key, Instant::now()));
-                nothing()
-            }
+        let outcome = answer.map_or(Outcome::Failed, |a| read(&a, now));
+        if !matches!(&outcome, Outcome::Known(k) if !k.found) {
+            return Some((outcome, how));
         }
+        // Not there under these very names. It may be there under names written a little otherwise.
+        let listed = self.ask(turn, &|| search(online(), song))?;
+        Some(match listed {
+            Ok(a) if a.status == 200 => match a.body.as_deref().and_then(|b| pick(b, song)) {
+                Some(v) => (Outcome::Known(kept_of(&v, now)), "search"),
+                None => (outcome, how),
+            },
+            Ok(a) if matches!(a.status, 429 | 503) => (read(&a, now), how),
+            // The song is as little there as before, whatever became of the search.
+            _ => (outcome, how),
+        })
     }
 
     /// One question, once its time has come. None when it may not be asked.
-    fn ask(&self, turn: &mut Turn, song: &Song, online: &dyn Fn() -> bool) -> Option<Result<Answer, String>> {
+    fn ask(&self, turn: &mut Turn, url: &dyn Fn() -> Option<String>) -> Option<Result<Answer, String>> {
         if let Some(rest) = turn.last.and_then(|l| GAP.checked_sub(l.elapsed())) {
             std::thread::sleep(rest);
         }
         // It may have been turned off while this one waited.
-        let url = question(online(), song)?;
+        let url = url()?;
         let answer = self.source.get(&url);
         turn.last = Some(Instant::now());
         Some(answer)
@@ -497,13 +740,14 @@ pub fn lyrics_online_set(app: AppHandle, window: WebviewWindow, on: bool) -> Res
 /// The words of what the player with this id plays now. The page names the player and nothing of
 /// the song.
 #[tauri::command]
-pub async fn lyrics_for(app: AppHandle, window: WebviewWindow, id: String) -> Result<Lyrics, String> {
+pub async fn lyrics_for(app: AppHandle, window: WebviewWindow, id: String) -> Result<Told, String> {
     from_ours(window.label())?;
     // It may wait for the service, so it has a thread of its own.
     let look = move || {
-        let song = crate::media::media_state().iter().find(|p| p.id == id).map(Song::of).unwrap_or_default();
+        let songs = crate::media::media_state().iter().find(|p| p.id == id).map(Song::all).unwrap_or_default();
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-        desk().look(&song, &|| online(&app), now)
+        let (lyrics, why) = desk().look_all(&songs, &|| online(&app), now);
+        Told { lyrics, why }
     };
     tauri::async_runtime::spawn_blocking(look).await.map_err(|_| "The lyrics could not be looked up.".to_string())
 }
@@ -789,13 +1033,152 @@ mod tests {
         assert_eq!(asked[1], "https://lrclib.net/api/get?track_name=Teatime&artist_name=The+Teapots");
         // Not there either way, which is kept for the week.
         let (found, asked, kept) = look("neither", said(404, "{}"), &song("Teatime"));
-        assert_eq!((found, asked.len(), kept), (false, 2, Some(true)));
+        assert_eq!((found, asked.len(), kept), (false, 3, Some(true)));
+        assert_eq!(asked[2], "https://lrclib.net/api/search?track_name=Teatime&artist_name=The+Teapots");
         // The second question got no answer, so nothing is known.
         let (found, asked, kept) = look("half", said(500, ""), &song("Teatime"));
         assert_eq!((found, asked.len(), kept), (false, 2, None));
         // Without a length there is one question, and its answer is not kept for long.
         let (found, asked, kept) = look("early", kettle(), &Song { seconds: None, ..song("Teatime") });
-        assert_eq!((found, asked.len(), kept), (false, 1, Some(false)));
+        assert_eq!((found, asked.len(), kept), (false, 2, Some(false)));
+    }
+
+    #[test]
+    fn a_channel_is_not_an_artist_and_a_kind_of_video_is_not_a_title() {
+        for (given, artist) in [("The Teapots - Topic", "The Teapots"), ("The Teapots - topic", "The Teapots"), ("TheTeapotsVEVO", "The Teapots"), ("Teapots 2VEVO", "Teapots 2"), ("  The   Teapots ", "The Teapots"), ("Topic", "Topic"), ("VEVO", "VEVO"), ("Ünder - Topic", "Ünder"), ("é - Topi", "é - Topi")] {
+            assert_eq!(tidy_artist(given), artist, "{given}");
+        }
+        for (given, title) in [
+            ("Teatime (Official Video)", "Teatime"),
+            ("Teatime [Official Music Video] HD", "Teatime HD"),
+            ("Teatime (Lyric Video)", "Teatime"),
+            ("Teatime (Lyrics)", "Teatime"),
+            ("Teatime (Official Audio)", "Teatime"),
+            ("Teatime (Visualizer)", "Teatime"),
+            ("Teatime (feat. The Saucers)", "Teatime"),
+            ("Teatime ft. The Saucers", "Teatime"),
+            ("Teatime feat The Saucers (Official Video)", "Teatime"),
+            ("Teatime - Official Video", "Teatime"),
+            ("Teatime | Official Music Video", "Teatime"),
+            ("Teatime | HD", "Teatime"),
+            ("Teatime (4K)", "Teatime"),
+            // What tells one song from another stays.
+            ("Teatime (Live)", "Teatime (Live)"),
+            ("Teatime (Acoustic) [Official Video]", "Teatime (Acoustic)"),
+            ("Teatime - Part 2", "Teatime - Part 2"),
+            ("Music Video", "Music Video"),
+            ("(Official Video)", "(Official Video)"),
+            ("Teatime (", "Teatime ("),
+            ("Thé à cinq (Official Video)", "Thé à cinq"),
+        ] {
+            assert_eq!(tidy_title(given), title, "{given}");
+        }
+    }
+
+    #[test]
+    fn a_video_may_be_a_song_under_two_names() {
+        let p = |title: &str, artist: &str| Player { title: title.into(), artist: artist.into(), album: "Steam".into(), length_s: Some(185.0), ..Player::default() };
+        let names = |title: &str, artist: &str| -> Vec<(String, String)> { Song::all(&p(title, artist)).into_iter().map(|s| (s.artist, s.title)).collect() };
+        let one = |artist: &str, title: &str| vec![(artist.to_string(), title.to_string())];
+        assert_eq!(names("TEATIME", "The Teapots - Topic"), one("The Teapots", "TEATIME"));
+        assert_eq!(names("Teatime (Official Video)", "TheTeapotsVEVO"), one("The Teapots", "Teatime"));
+        // The title says it all where the channel is the artist or says nothing.
+        assert_eq!(names("The Teapots - Teatime (Lyric Video)", "The Teapots"), one("The Teapots", "Teatime"));
+        assert_eq!(names("The Teapots - Teatime", ""), one("The Teapots", "Teatime"));
+        assert_eq!(names("The Teapots \u{2013} Teatime - YouTube", "TheTeapotsVEVO"), one("The Teapots", "Teatime"));
+        // A channel of another name: as it is named first, then as the title has it.
+        assert_eq!(names("The Teapots - Teatime (Live)", "Kitchen Radio"), [("Kitchen Radio".to_string(), "The Teapots - Teatime (Live)".to_string()), ("The Teapots".to_string(), "Teatime (Live)".to_string())]);
+        let both = Song::all(&p("The Teapots - Teatime", "Kitchen Radio"));
+        assert_eq!((both[0].album.as_str(), both[1].album.as_str(), both[1].seconds), ("Steam", "", Some(185)));
+        assert_eq!(names("", "The Teapots"), one("The Teapots", ""));
+        assert_eq!(names("Teatime", ""), one("", "Teatime"));
+    }
+
+    #[test]
+    fn picks_the_song_of_these_names_and_nearest_this_length() {
+        let listed = |all: &[(u32, &str, &str, f64, bool)]| json!(all.iter().map(|(id, t, a, d, timed)| json!({ "id": id, "trackName": t, "artistName": a, "duration": d, "plainLyrics": "Pour it out", "syncedLyrics": if *timed { "[00:01.00] Pour it out" } else { "" } })).collect::<Vec<_>>()).to_string();
+        let id = |body: &str, s: &Song| pick(body, s).map(|v| v["id"].as_u64().unwrap());
+        let all = listed(&[(1, "Teatime", "The Saucers", 185.0, true), (2, "Teatime", "The Teapots", 240.0, true), (3, "TEATIME (Official Video)", "the teapots", 186.4, false), (4, "Teatime", "The Teapots", 187.0, true), (5, "Teatimes", "The Teapots", 185.0, true)]);
+        assert_eq!(id(&all, &song("Teatime")), Some(4));
+        // Without a length, the first with timed lines.
+        assert_eq!(id(&all, &Song { seconds: None, ..song("Teatime") }), Some(2));
+        // Of another length altogether it is still the song: timed lines first, then the nearest.
+        assert_eq!(id(&all, &Song { seconds: Some(600), ..song("Teatime") }), Some(2));
+        assert_eq!(id(&all, &song("Supper")), None);
+        assert_eq!(id(&all, &Song { artist: "The Cups".into(), ..song("Teatime") }), None);
+        // One that has no words is no find, and one that is known to have none is.
+        let empty = json!([{ "id": 6, "trackName": "Teatime", "artistName": "The Teapots", "duration": 185, "plainLyrics": " ", "syncedLyrics": null }, { "id": 7, "trackName": "Teatime", "artistName": "The Teapots", "duration": 300, "instrumental": true }]).to_string();
+        assert_eq!(id(&empty, &song("Teatime")), Some(7));
+        for bad in ["", "{}", "[1, \"x\", null]", "<html>"] {
+            assert_eq!(pick(bad, &song("Teatime")), None, "{bad}");
+        }
+        let many = listed(&(0..40).map(|n| (n, if n == 30 { "Teatime" } else { "Supper" }, "The Teapots", 185.0, true)).collect::<Vec<_>>());
+        assert_eq!(id(&many, &song("Teatime")), None);
+    }
+
+    /// Knows one song, under one pair of names, and lists it to whoever searches.
+    struct Shop(Arc<Mutex<Vec<String>>>);
+    impl Source for Shop {
+        fn get(&self, url: &str) -> Result<Answer, String> {
+            self.0.lock().unwrap().push(url.into());
+            let named = url.contains("track_name=Teatime&artist_name=The+Teapots");
+            Ok(if url.starts_with(SEARCH) {
+                said(200, &json!(if url.contains("artist_name=The+Teapots") && url.contains("track_name=Tea+time") { json!([{ "trackName": "Teatime", "artistName": "The Teapots", "duration": 185, "plainLyrics": "Pour it out" }]) } else { json!([]) }).to_string())
+            } else if named && !url.contains("duration=") {
+                kettle()
+            } else {
+                said(404, "{}")
+            })
+        }
+    }
+
+    #[test]
+    fn finds_a_video_by_its_cleaned_names_and_says_how() {
+        let look = |name: &str, title: &str, artist: &str| {
+            let (dir, asked) = (Temp::new(name), Arc::new(Mutex::new(Vec::new())));
+            let desk = Desk::new(dir.0.clone(), Box::new(Shop(asked.clone())));
+            let songs = Song::all(&Player { title: title.into(), artist: artist.into(), length_s: Some(185.0), ..Player::default() });
+            let (lyrics, why) = desk.look_all(&songs, &|| true, NOW);
+            let again = desk.look_all(&songs, &|| false, NOW);
+            let all = asked.lock().unwrap().clone();
+            (lyrics, why, again, all)
+        };
+        let teapots = |how| Why { title: "Teatime".into(), artist: "The Teapots".into(), seconds: Some(185), how, trouble: "" };
+        // The channel's name and the kind of video are taken off before anything is asked.
+        let (lyrics, why, again, asked) = look("topic", "Teatime (Official Video)", "The Teapots - Topic");
+        assert_eq!((lyrics.found, lyrics.from, why, asked.len()), (true, "lrclib", teapots("names"), 2));
+        assert!(asked.iter().all(|u| !u.contains("Topic") && !u.contains("Official")));
+        assert_eq!((again.0.found, again.0.from, again.1.how), (true, "cache", "kept"));
+        // Named in the title by a channel of another name: the second pair of names finds it.
+        let (lyrics, why, _, asked) = look("radio", "The Teapots - Teatime", "Kitchen Radio");
+        assert_eq!((lyrics.found, why, asked.len()), (true, teapots("names"), 5));
+        // Written a little otherwise, it is found among the songs of about that name.
+        let (lyrics, why, _, asked) = look("search", "Tea time", "The Teapots");
+        assert_eq!((lyrics.found, lyrics.plain, why.how, asked.len()), (true, vec!["Pour it out".to_string()], "search", 3));
+        assert!(asked[2].starts_with("https://lrclib.net/api/search?track_name=Tea+time&artist_name=The+Teapots"));
+        // Not there under any name, which is said with the names that were asked for first.
+        let (lyrics, why, again, asked) = look("none", "The Cups - Supper", "Kitchen Radio");
+        assert_eq!((lyrics.found, lyrics.from, asked.len()), (false, "lrclib", 6));
+        assert_eq!(why, Why { title: "The Cups - Supper".into(), artist: "Kitchen Radio".into(), seconds: Some(185), how: "", trouble: "" });
+        assert_eq!((again.0.found, again.0.from), (false, "cache"));
+    }
+
+    #[test]
+    fn says_why_nothing_was_asked() {
+        let trouble = |name: &str, answer: Result<Answer, String>, songs: &[Song], on: bool| {
+            let dir = Temp::new(name);
+            let desk = Desk::new(dir.0.clone(), Box::new(Fake::new(answer)));
+            desk.look_all(songs, &|| on, NOW);
+            desk.look_all(songs, &|| on, NOW).1.trouble
+        };
+        let one = [song("Teatime")];
+        assert_eq!(trouble("why-off", Ok(kettle()), &one, false), "off");
+        assert_eq!(trouble("why-unnamed", Ok(kettle()), &[Song { artist: String::new(), ..song("Teatime") }], true), "unnamed");
+        assert_eq!(trouble("why-none", Ok(kettle()), &[], true), "unnamed");
+        assert_eq!(trouble("why-wait", Ok(Answer { status: 429, retry: Some("600".into()), body: None }), &one, true), "wait");
+        assert_eq!(trouble("why-failed", Err("no way there".into()), &one, true), "failed");
+        let told = serde_json::to_value(Told { lyrics: Lyrics::default(), why: Why::of(Some(&one[0]), "exact", "") }).unwrap();
+        assert_eq!(told, json!({ "found": false, "synced": [], "plain": [], "from": "", "online": false, "instrumental": false, "why": { "title": "Teatime", "artist": "The Teapots", "seconds": 185, "how": "exact", "trouble": "" } }));
     }
 
     #[test]
@@ -854,7 +1237,7 @@ mod tests {
             let len = code[from..].find(['"', ')', ' ', '\r', '\n']).unwrap();
             &code[from..from + len]
         }).collect();
-        assert_eq!(links, ["https://github.com/AceMedia/ace-rig", ADDRESS]);
+        assert_eq!(links, ["https://github.com/AceMedia/ace-rig", ADDRESS, SEARCH]);
         for word in ["println!", "eprintln!", "dbg!", "print!", "game::log", ".emit"] {
             assert!(!code.contains(word), "{word}");
         }
