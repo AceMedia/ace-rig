@@ -9,6 +9,15 @@
 //
 // `knobs` names the settings a scene answers to, with the words the Wallpaper page shows:
 // speed, strength, count and size are sliders, colour and colour2 are colours.
+//
+// On the wallpaper, when the screens have places in the room (see space.js), every scene is
+// one scene across them. Starfield, Grid and Light trails are in the room itself: `look.room`
+// is { eye, panel } and each screen is a window onto them. The flat scenes hang on a wall
+// that curves round the person, and have `wall(c, piece, seconds, look)` for it: `piece` is
+// the { left, top, w, h } of the wall this screen shows, in millimetres, and the canvas is
+// already set to draw in them. `seconds` is the clock every window shares, and `look.px` is
+// how many millimetres a pixel is. Nothing in a wall scene is left to chance, so that every
+// window draws the same thing.
 
 const Backdrop = (() => {
   const rand = (a, b) => a + Math.random() * (b - a);
@@ -32,11 +41,49 @@ const Backdrop = (() => {
   // under half of them are in view at a time; the rest are on their way in from the edges.
   const starCount = (w, h, count) => Math.round(Math.max(60, Math.min(1600, (w * h) / 4000)) * count);
 
+  // A screen that stands alone, for a scene that is drawn in the room: straight ahead at
+  // arm's length.
+  const alone = (w, h) => ({ eye: [0, 0, 600], panel: Space.panel({ width: 600, height: (600 * h) / w }) });
+  const inRoom = (k) => k.room && typeof Space !== 'undefined';
+  // The floor's lines as a screen shows them.
+  function floor(c, w, h, k, room, shift, low, high) {
+    const piece = (dim) => (a, b, near) => {
+      // Only what is on the screen is drawn: most of a floor is not.
+      if (Math.max(a[0], b[0]) < 0 || Math.min(a[0], b[0]) > 1 || Math.max(a[1], b[1]) < 0 || Math.min(a[1], b[1]) > 1) return;
+      c.globalAlpha = k.a((low + (high - low) * near) * dim); c.beginPath(); c.moveTo(a[0] * w, a[1] * h); c.lineTo(b[0] * w, b[1] * h); c.stroke();
+    };
+    Space.floorThrough(room.panel, room.eye, shift, piece(1));
+    // And a fainter ceiling, so a screen that looks up over the floor is not left empty.
+    Space.floorThrough(room.panel, room.eye, shift, piece(0.55), Space.RISE);
+  }
+  // A column of rain on the wall: where down its fall it starts, and how fast it falls.
+  const drops = new Map();
+  function drop(i) {
+    if (!drops.has(i)) { if (drops.size > 4000) drops.clear(); const roll = Space.dice(i * 7919 + 13); drops.set(i, [roll(), 6 + roll() * 10]); }
+    return drops.get(i);
+  }
+  // How hard the PC is working, eased, for the waves on the wall.
+  let level = 0;
+
   const scenes = {
     grid: {
       label: 'Grid',
       knobs: { strength: 'Brightness', size: 'Line weight', speed: 'Speed', colour: 'Colour' },
       draw(c, s, w, h, t, k) {
+        // In the room it is the room's own floor, running away under every screen, and the
+        // sun is straight ahead of the person and a long way off.
+        if (inRoom(k)) {
+          const { eye, panel } = k.room, sun = Space.through(panel, eye, [eye[0], eye[1], eye[2] - 1e7]), rim = Space.through(panel, eye, [eye[0], eye[1] + 5e6, eye[2] - 1e7]);
+          if (sun && rim) {
+            const x = sun[0] * w, y = sun[1] * h, g = c.createRadialGradient(x, y, 0, x, y, Math.hypot((rim[0] - sun[0]) * w, (rim[1] - sun[1]) * h));
+            g.addColorStop(0, k.hex(k.accent, 0.33 * k.strength)); g.addColorStop(1, k.hex(k.accent, 0));
+            c.fillStyle = g; c.fillRect(0, 0, w, h);
+          }
+          c.strokeStyle = k.accent; c.lineWidth = k.size;
+          floor(c, w, h, k, k.room, k.wall * k.speed * 0.35 * Space.SQUARE, 0.1, 0.62);
+          c.globalAlpha = 1;
+          return;
+        }
         // A floor of lines running to a horizon, with a slow sun behind it.
         const horizon = h * 0.42;
         const sun = c.createRadialGradient(w / 2, horizon, 0, w / 2, horizon, h * 0.5);
@@ -74,6 +121,24 @@ const Backdrop = (() => {
           }
         });
         c.globalAlpha = 1;
+      },
+      wall(c, W, T, k) {
+        const cell = Math.max(1.6, 4.2 * k.size), rows = Math.ceil(1700 / cell) + 30, first = Math.floor(-850 / cell), n = GLYPHS.length, many = Math.max(1, Math.round(rows / (300 / cell + 25)));
+        c.font = cell * 0.8 + 'px ui-monospace, Consolas, monospace';
+        for (let i = Math.floor(W.left / cell); i * cell < W.left + W.w; i++) {
+          // Several drops follow each other down a column, about a screen's height apart.
+          const [start, pace] = drop(i);
+          for (let m = 0; m < many; m++) {
+            const head = first + Math.floor(((start + m / many + 0.1 * Math.sin(i * 12.9898 + m * 78.233)) * rows + rows + pace * 0.6 * T) % rows);
+            for (let j = 0; j < 12; j++) {
+              const row = head - j, y = row * cell;
+              if (y < W.top || y > W.top + W.h + cell) continue;
+              c.globalAlpha = k.a(j === 0 ? 0.9 : 0.42 * (1 - j / 12));
+              c.fillStyle = j === 0 ? k.ink : k.accent;
+              c.fillText(GLYPHS[(((i * 7 + row) % n) + n) % n], i * cell, y);
+            }
+          }
+        }
       },
     },
     stars: {
@@ -121,6 +186,16 @@ const Backdrop = (() => {
           c.fillStyle = g; c.fillRect(0, 0, w, h);
         });
       },
+      wall(c, W, T, k) {
+        // The same glows, on a stretch of wall two and a half metres wide.
+        const blobs = [[0.3, 0.4, 0.55, 0.11, 0.07], [0.7, 0.6, 0.5, -0.08, 0.1], [0.5, 0.25, 0.45, 0.06, -0.09], [0.45, 0.8, 0.5, -0.05, -0.06]];
+        blobs.forEach(([bx, by, br, fx, fy], i) => {
+          const x = 2400 * (bx - 0.5 + 0.22 * Math.sin(T * fx * 3 + i)), y = 1200 * (by - 0.5 + 0.22 * Math.cos(T * fy * 3 + i * 2)), r = 1400 * br * k.size;
+          const g = c.createRadialGradient(x, y, 0, x, y, r), col = i % 2 ? k.accent : k.second;
+          g.addColorStop(0, k.hex(col, 0.24 * k.strength)); g.addColorStop(1, k.hex(col, 0));
+          c.fillStyle = g; c.fillRect(W.left, W.top, W.w, W.h);
+        });
+      },
     },
     scan: {
       label: 'Scanlines',
@@ -138,6 +213,22 @@ const Backdrop = (() => {
         }
         if (Math.sin(t * 1.7) > 0.93) { c.globalAlpha = k.a(0.16); c.fillStyle = k.second; c.fillRect(0, (Math.sin(t * 91) * 0.5 + 0.5) * h, w, 3); }
         c.globalAlpha = 1;
+      },
+      wall(c, W, T, k) {
+        // The bands roll down a wall a metre and a half tall, from one screen onto the next.
+        const gap = 1.1, slid = (T * 3.2) % gap, tall = 1500;
+        c.fillStyle = k.ink; c.globalAlpha = k.a(0.045);
+        for (let y = Math.ceil((W.top - slid) / gap) * gap + slid; y < W.top + W.h; y += gap) c.fillRect(W.left, y, W.w, Math.max(k.px, 0.27));
+        for (const [speed, base, a] of [[70, 90, 0.07], [31, 40, 0.05]]) {
+          const size = base * 0.27 * k.size, y = ((T * speed * 0.27 + tall / 2) % (tall + size * 2)) - size - tall / 2;
+          if (y > W.top + W.h || y + size < W.top) continue;
+          const g = c.createLinearGradient(0, y, 0, y + size);
+          g.addColorStop(0, k.hex(k.accent, 0)); g.addColorStop(0.5, k.accent); g.addColorStop(1, k.hex(k.accent, 0));
+          c.globalAlpha = k.a(a * 4); c.fillStyle = g; c.fillRect(W.left, y, W.w, size);
+        }
+        // The tear holds its row for a quarter of a second, so that every window has it on the same one.
+        const beat = Math.floor(T * 4);
+        if (Math.sin(beat * 1.7) > 0.8) { c.globalAlpha = k.a(0.16); c.fillStyle = k.second; c.fillRect(W.left, Math.sin(beat * 91) * 0.3 * tall, W.w, 3 * k.px); }
       },
     },
     pulse: {
@@ -158,10 +249,64 @@ const Backdrop = (() => {
         }
         c.globalAlpha = 1;
       },
+      wall(c, W, T, k) {
+        // The waves run along the wall from screen to screen. They grow with the PC's work
+        // here too, but keep one pace, since every window has to agree where a wave is.
+        level += (k.load - level) * 0.04;
+        const tall = 340, amp = tall * (0.03 + 0.2 * level), waves = Math.max(1, Math.min(12, Math.round(4 * k.count)));
+        // The set of waves comes again every so far down the wall, so a screen above or
+        // below the one in front has waves as well.
+        const again = tall * 0.75, reach = amp * 1.35 + 2;
+        for (let set = Math.floor((W.top - tall) / again); set * again < W.top + W.h + tall; set++) {
+          for (let n = 0; n < waves; n++) {
+            const mid = set * again + tall * ((n * 0.48) / waves - 0.05);
+            if (mid + reach < W.top || mid - reach > W.top + W.h) continue;
+            c.beginPath();
+            for (let x = W.left; x <= W.left + W.w + 2; x += 2) {
+              const y = mid + Math.sin(x * 0.0227 + T * 0.6 + n * 1.3) * amp + Math.sin(x * 0.0643 - T * 0.9 + n) * amp * 0.35;
+              if (x > W.left) c.lineTo(x, y); else c.moveTo(x, y);
+            }
+            c.strokeStyle = n % 2 ? k.second : k.accent; c.globalAlpha = k.a(0.5 - (n * 0.36) / waves); c.lineWidth = 1.5 * k.size * k.px; c.stroke();
+          }
+        }
+      },
+    },
+    trails: {
+      label: 'Light trails',
+      knobs: { strength: 'Brightness', count: 'Number of trails', size: 'Line weight', speed: 'Speed', colour: 'Colour of the floor', colour2: 'Colour of the trails' },
+      draw(c, s, w, h, t, k) {
+        // A dark floor of faint squares, and lines of light that run along it, turn square and
+        // fade behind themselves. It is in the room, so a trail crosses from screen to screen.
+        if (typeof Space === 'undefined') return scenes.grid.draw(c, s, w, h, t, k);
+        const room = k.room || alone(w, h), T = k.room ? k.wall * k.speed : t;
+        const scale = Math.max(1, Math.min(w, h) / 900) * k.size;
+        c.lineCap = 'round';
+        c.strokeStyle = k.accent; c.lineWidth = scale;
+        floor(c, w, h, k, room, 0, 0.05, 0.34);
+        Space.trailsThrough(room.panel, room.eye, T, Math.max(1, Math.round(6 * k.count)), (a, b, bright, i) => {
+          if (Math.max(a[0], b[0]) < -0.02 || Math.min(a[0], b[0]) > 1.02 || Math.max(a[1], b[1]) < -0.02 || Math.min(a[1], b[1]) > 1.02) return;
+          const colour = i % 3 === 2 ? k.ink : k.second, x = a[0] * w, y = a[1] * h;
+          if (a === b) {
+            // The head: a point of light with a glow round it.
+            c.fillStyle = colour;
+            c.globalAlpha = k.a(0.25); c.beginPath(); c.arc(x, y, 7 * scale, 0, 6.2832); c.fill();
+            c.globalAlpha = k.a(1); c.beginPath(); c.arc(x, y, 2.4 * scale, 0, 6.2832); c.fill();
+            return;
+          }
+          c.strokeStyle = colour;
+          for (const [wide, strong] of [[7, 0.14], [2, 0.95]]) {
+            c.globalAlpha = k.a(strong * bright * bright); c.lineWidth = wide * scale;
+            c.beginPath(); c.moveTo(x, y); c.lineTo(b[0] * w, b[1] * h); c.stroke();
+          }
+        });
+        c.globalAlpha = 1; c.lineCap = 'butt';
+      },
     },
   };
 
   const still = matchMedia('(prefers-reduced-motion: reduce)');
+  // The shared clock is counted from here (the start of 2026), to keep its numbers small.
+  const EPOCH = 1767225600;
   let load = 0;
 
   function look(o) {
@@ -172,7 +317,7 @@ const Backdrop = (() => {
       speed: t.speed, strength: t.strength, count: t.count, size: t.size,
       a: (alpha) => Math.max(0, Math.min(1, alpha * t.strength)), hex,
       // This window's screen in the room, when it has one, and the clock every window shares.
-      room: room?.() || null, wall: still.matches ? 0 : Date.now() / 1000,
+      room: room?.() || null, wall: still.matches ? 3 : Math.max(0, Date.now() / 1000 - EPOCH), px: 1,
     };
   }
 
@@ -181,7 +326,7 @@ const Backdrop = (() => {
   function run(canvas, name, opts) {
     const scene = scenes[name];
     const c = canvas.getContext('2d');
-    let state = {}, size = '', raf = 0, last = 0, clock = 0, stopped = false, drawn = false;
+    let state = {}, size = '', raf = 0, last = 0, clock = 0, stopped = false, drawn = false, placed = null;
     const frame = (now) => {
       if (stopped) return;
       raf = requestAnimationFrame(frame);
@@ -191,8 +336,9 @@ const Backdrop = (() => {
       // Held still, a scene keeps the frame it has. One that has none yet draws its first, and
       // so does one whose screen has changed size: a wallpaper that starts or is given a new
       // scene while it is held is not a blank screen until it is let go.
-      const fits = size === w + 'x' + h;
-      if (held && drawn && fits) return;
+      // A new place in the room counts as well: the frame it holds is of the old one.
+      const fits = size === w + 'x' + h, place = room?.() || null;
+      if (held && drawn && fits && place === placed) return;
       if (now - last < 33 && fits) return;
       const k = look(opts?.());
       // The scene's own clock, so a change of speed carries on from where it was.
@@ -200,8 +346,17 @@ const Backdrop = (() => {
       last = now;
       if (!fits) { size = w + 'x' + h; canvas.width = w; canvas.height = h; state = {}; scene.init?.(state, w, h); }
       c.clearRect(0, 0, w, h);
-      scene.draw(c, state, w, h, still.matches ? 3 : clock, k);
-      drawn = true;
+      // A flat scene on the wall round the person, when this screen has a place on it.
+      const piece = scene.wall && inRoom(k) ? Space.wall(k.room.panel, k.room.eye) : null;
+      if (piece) {
+        k.px = piece.w / w;
+        c.save();
+        c.setTransform(w / piece.w, 0, 0, h / piece.h, (-piece.left * w) / piece.w, (-piece.top * h) / piece.h);
+        scene.wall(c, piece, k.wall * k.speed, k);
+        c.restore();
+        c.globalAlpha = 1;
+      } else scene.draw(c, state, w, h, still.matches ? 3 : clock, k);
+      drawn = true; placed = place;
       if (still.matches) stopped = true;
     };
     if (scene) raf = requestAnimationFrame(frame);

@@ -106,5 +106,127 @@ const Space = (() => {
     }
   }
 
-  return { panel, corners, through, stars, starsThrough, SEEN, WIDE, LONG, PACE };
+  // ---------- the wall round the person ----------
+  // A flat scene, such as rain or bands of light, is hung on a wall that curves round the
+  // person at arm's length. Each screen shows the piece of that wall it lies in front of, so
+  // a band that leaves the bottom of one screen comes onto the top of the one below it.
+
+  // How far off the wall is, in millimetres. A screen at this distance shows it life size.
+  const ARM = 600;
+
+  // Where on the wall a point in the room is seen: along it to the right, and down it.
+  function bearing(eye, at) {
+    const x = at[0] - eye[0], y = at[1] - eye[1], z = at[2] - eye[2];
+    return [Math.atan2(x, -z) * ARM, -Math.atan2(y, Math.hypot(x, z)) * ARM];
+  }
+
+  // The piece of the wall a screen shows: { left, top, w, h } in millimetres, down the wall
+  // being positive. It runs between the middles of the screen's edges, so two screens that
+  // share an edge share it on the wall as well. Null for a screen seen from behind or edge on,
+  // or one that is behind the person: that one keeps a scene of its own.
+  function wall(p, eye) {
+    const at = (a, b) => [0, 1, 2].map((i) => p.c[i] + p.r[i] * a * p.w / 2 + p.u[i] * b * p.h / 2);
+    const left = bearing(eye, at(-1, 0))[0], right = bearing(eye, at(1, 0))[0];
+    const top = bearing(eye, at(0, 1))[1], bottom = bearing(eye, at(0, -1))[1];
+    // Its face has to be towards the person, and it cannot wrap round behind them.
+    const facing = (p.c[0] - eye[0]) * p.n[0] + (p.c[1] - eye[1]) * p.n[1] + (p.c[2] - eye[2]) * p.n[2] < 0;
+    if (!facing || !(right - left > 1) || !(bottom - top > 1) || right - left > Math.PI * ARM) return null;
+    return { left, top, w: right - left, h: bottom - top };
+  }
+
+  // ---------- lines in the room ----------
+
+  // A straight line in the room as it shows on a screen: its two ends as [across, down], with
+  // the part that is not beyond the screen cut off. Null when none of it is.
+  function line(p, eye, a, b) {
+    const reach = (p.c[0] - eye[0]) * p.n[0] + (p.c[1] - eye[1]) * p.n[1] + (p.c[2] - eye[2]) * p.n[2];
+    const side = reach < 0 ? -1 : 1, least = Math.abs(reach) * 0.05;
+    const deep = (q) => side * ((q[0] - eye[0]) * p.n[0] + (q[1] - eye[1]) * p.n[1] + (q[2] - eye[2]) * p.n[2]);
+    const da = deep(a), db = deep(b);
+    if (da < least && db < least) return null;
+    const cut = (from, to, f) => [0, 1, 2].map((i) => from[i] + (to[i] - from[i]) * f);
+    if (da < least) a = cut(a, b, (least - da) / (db - da) + 1e-6);
+    else if (db < least) b = cut(b, a, (least - db) / (da - db) + 1e-6);
+    const A = through(p, eye, a), B = through(p, eye, b);
+    return A && B ? [A, B] : null;
+  }
+
+  // The floor is a grid of squares this size, this far below the eye, running this far to
+  // each side, this far behind the person and this far ahead.
+  // The ceiling is the same grid, this far above the eye, for a screen that looks up.
+  const SQUARE = 500, DROP = 450, RISE = 1400, ASIDE = 8000, BEHIND = 8000, AHEAD = 16000;
+
+  // Calls `draw(a, b, near)` for every piece of the floor's lines that shows on the screen:
+  // the two ends as [across, down], and near as 0 (far off) to 1 (at the person's feet).
+  // `shift` slides the cross lines towards the person, in millimetres. `lift` is how far above
+  // the eye the grid lies: the floor when it is left out.
+  function floorThrough(p, eye, shift, draw, lift = -DROP) {
+    const y = eye[1] + lift, slid = ((shift % SQUARE) + SQUARE) % SQUARE;
+    const piece = (a, b) => {
+      const seen = line(p, eye, a, b);
+      if (!seen) return;
+      const mx = (a[0] + b[0]) / 2 - eye[0], mz = (a[2] + b[2]) / 2 - eye[2];
+      draw(seen[0], seen[1], Math.max(0, 1 - Math.hypot(mx, mz) / AHEAD));
+    };
+    // Lines running away from the person, in lengths so that each fades with its distance.
+    for (let x = -ASIDE; x <= ASIDE; x += SQUARE) {
+      for (let z = BEHIND; z > -AHEAD; z -= 2500) piece([eye[0] + x, y, eye[2] + z], [eye[0] + x, y, eye[2] + Math.max(-AHEAD, z - 2500)]);
+    }
+    // Lines across, in halves.
+    for (let z = BEHIND + slid; z > -AHEAD; z -= SQUARE) {
+      piece([eye[0] - ASIDE, y, eye[2] + z], [eye[0], y, eye[2] + z]);
+      piece([eye[0], y, eye[2] + z], [eye[0] + ASIDE, y, eye[2] + z]);
+    }
+  }
+
+  // ---------- trails of light on the floor ----------
+  // Each trail runs along the floor's lines, turning square now and then, on a course that is
+  // worked out once from its number. So every window knows where every trail is from the clock.
+
+  // How long a trail's light lasts behind it, and how fast it goes at 100%, in millimetres.
+  const TAIL = 7000, RUN = 2600;
+  const courses = [];
+  function course(i) {
+    if (courses[i]) return courses[i];
+    const roll = dice(0x7a11 + i * 977), turns = [[1, 0], [0, -1], [-1, 0], [0, 1]];
+    let x = Math.round((roll() * 2 - 1) * 8) * SQUARE, z = -Math.round(2 + roll() * 18) * SQUARE, way = Math.floor(roll() * 4);
+    const at = [[x, z]], far = [0];
+    for (let n = 0; n < 48; n++) {
+      // Turn left or right, and back towards the middle when the next run would leave the floor.
+      let next = (way + (roll() < 0.5 ? 1 : 3)) % 4;
+      const run = (1 + Math.floor(roll() * 6)) * SQUARE;
+      const out = (w) => Math.abs(x + turns[w][0] * run) > 5000 || z + turns[w][1] * run > 500 || z + turns[w][1] * run < -11000;
+      if (out(next)) next = (next + 2) % 4;
+      if (out(next)) continue;
+      way = next; x += turns[way][0] * run; z += turns[way][1] * run;
+      at.push([x, z]); far.push(far[far.length - 1] + run);
+    }
+    return (courses[i] = { at, far, total: far[far.length - 1] });
+  }
+
+  // Calls `draw(a, b, bright, i)` for every piece of every trail that shows on the screen at
+  // `seconds`: the two ends as [across, down], bright as 1 at the head down to 0 at the end of
+  // its light, and the trail's number. A piece with `a` equal to `b` is the head itself.
+  function trailsThrough(p, eye, seconds, count, draw) {
+    const y = eye[1] - DROP + 4;
+    for (let i = 0; i < count; i++) {
+      const c = course(i);
+      if (!(c.total > 0)) continue;
+      // The whole course and then the time its light takes to die away, over and over.
+      const head = (seconds * RUN + 9000 + i * 3700) % (c.total + TAIL);
+      const from = Math.max(0, head - TAIL), to = Math.min(head, c.total);
+      const spot = (d, n) => { const f = (d - c.far[n]) / (c.far[n + 1] - c.far[n]); return [eye[0] + c.at[n][0] + (c.at[n + 1][0] - c.at[n][0]) * f, y, eye[2] + c.at[n][1] + (c.at[n + 1][1] - c.at[n][1]) * f]; };
+      for (let n = 0; n + 1 < c.at.length; n++) {
+        if (c.far[n + 1] <= from || c.far[n] >= to) continue;
+        // In short lengths, so that the light fades along a straight run.
+        for (let d = Math.max(from, c.far[n]); d < Math.min(to, c.far[n + 1]); d += SQUARE) {
+          const end = Math.min(to, c.far[n + 1], d + SQUARE), seen = line(p, eye, spot(d, n), spot(end, n));
+          if (seen) draw(seen[0], seen[1], 1 - (head - (d + end) / 2) / TAIL, i);
+          if (seen && end === head) { const tip = through(p, eye, spot(end, n)); if (tip) draw(tip, tip, 1, i); }
+        }
+      }
+    }
+  }
+
+  return { panel, corners, through, stars, starsThrough, dice, bearing, wall, line, floorThrough, course, trailsThrough, SEEN, WIDE, LONG, PACE, ARM, SQUARE, DROP, RISE, TAIL, RUN };
 })();

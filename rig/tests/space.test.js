@@ -96,3 +96,97 @@ test('only placed screens are kept, in millimetres, and lengths are shown in cen
   assert.deepStrictEqual([kept.screens.proj.x, kept.screens.proj.yaw, kept.screens.proj.width, kept.screens.proj.name, kept.eye[2]], [2500, -90, 2400, 'Projector', 900]);
   assert.deepStrictEqual([Room.shown('x', 2500), Room.shown('yaw', -90), Room.shown('width', 677.3)], [250, -90, 67.7]);
 });
+
+// ---------- the wall round the person, the floor and the trails ----------
+
+test('two screens that share an edge share it on the wall', () => {
+  const left = Space.wall(Space.panel(screen({ x: -600 })), eye), right = Space.wall(Space.panel(screen()), eye);
+  assert.ok(near(left.left + left.w, right.left), `${left.left + left.w} and ${right.left}`);
+  const above = Space.wall(Space.panel(screen({ y: 300 })), eye);
+  assert.ok(near(above.top + above.h, right.top), 'and one above the other');
+  // Straight ahead at arm's length the wall is life size.
+  assert.ok(Math.abs(right.w - 2 * Math.atan(0.5) * 600) < 1e-6 && near(right.left, -right.w / 2));
+  assert.ok(right.top < 0 && near(right.top, -right.h / 2), 'down the wall is positive');
+});
+
+test('a screen turned to face the person has its own piece of the wall, further round', () => {
+  const side = Space.wall(Space.panel(screen({ x: -527.5, z: 153.5, yaw: 43.97, width: 440, height: 495 })), eye);
+  const front = Space.wall(Space.panel(screen()), eye);
+  assert.ok(side && side.left + side.w / 2 < front.left, 'to the left of the one in front');
+  assert.strictEqual(Space.wall(Space.panel(screen({ z: 1400, yaw: 180 })), eye), null, 'none for one behind the person');
+  assert.strictEqual(Space.wall(Space.panel(screen({ yaw: 180 })), eye), null, 'or one seen from the back');
+  assert.strictEqual(Space.wall(Space.panel(screen({ z: 1400, width: 520, height: 290 })), eye), null, 'or one behind the person that has not been turned round');
+});
+
+test('a line in the room is cut where it comes too near, and shows where its ends do', () => {
+  const p = Space.panel(screen());
+  const whole = Space.line(p, eye, [-300, -150, -600], [300, 150, -600]);
+  assert.deepStrictEqual(Array.from(whole, (e) => Array.from(e, (n) => Math.round(n * 1e6) / 1e6)), [[0.25, 0.75], [0.75, 0.25]]);
+  assert.strictEqual(Space.line(p, eye, [0, 0, 700], [50, 0, 900]), null, 'all of it behind the person');
+  // From under the person's feet out to the horizon: the near end is cut, the far end is not.
+  const cut = Space.line(p, eye, [0, -450, 2000], [0, -450, -9000]);
+  assert.ok(cut && cut.flat().every(Number.isFinite));
+  const far = Space.through(p, eye, [0, -450, -9000]);
+  assert.ok(near(cut[1][0], far[0]) && near(cut[1][1], far[1]));
+  assert.ok(cut[0][1] > 1, 'the near end is below the screen');
+});
+
+test('the floor lies below the horizon, and its far lines are the faint ones', () => {
+  const p = Space.panel(screen()), pieces = [];
+  Space.floorThrough(p, eye, 0, (a, b, close) => pieces.push([a, b, close]));
+  assert.ok(pieces.length > 100);
+  assert.ok(pieces.every(([a, b]) => a[1] > 0.5 - 1e-9 && b[1] > 0.5 - 1e-9), 'none of it above the middle of a screen at eye height');
+  assert.ok(pieces.every(([, , close]) => close >= 0 && close <= 1));
+  const onScreen = pieces.filter(([a, b]) => [a, b].some((e) => e[0] > 0 && e[0] < 1 && e[1] > 0 && e[1] < 1));
+  assert.ok(onScreen.length > 40, `${onScreen.length} pieces in view`);
+  // Slid by a whole square it is the same floor.
+  const again = [];
+  Space.floorThrough(p, eye, Space.SQUARE, (a, b) => again.push([a, b]));
+  assert.strictEqual(JSON.stringify(again), JSON.stringify(pieces.map(([a, b]) => [a, b])));
+});
+
+test('a trail keeps to the floor\'s lines, turns square, and is the same in every window', () => {
+  for (let i = 0; i < 12; i++) {
+    const c = Space.course(i);
+    assert.ok(c.at.length > 10 && c.total > 20000, `trail ${i} goes somewhere: ${c.total}`);
+    for (let n = 0; n + 1 < c.at.length; n++) {
+      const [x, z] = c.at[n], [x2, z2] = c.at[n + 1];
+      assert.ok((x === x2) !== (z === z2), 'each run is along one line');
+      assert.ok(x2 % Space.SQUARE === 0 && z2 % Space.SQUARE === 0, 'and ends on a crossing');
+      assert.ok(Math.abs(x2) <= 5000 && z2 <= 500 && z2 >= -11000, 'on the floor');
+      if (n > 0) assert.ok((c.at[n - 1][0] === x) !== (x === x2), 'with a square turn between runs');
+    }
+  }
+  const other = vm.runInNewContext(read('space.js') + '\nSpace', { Math, Float32Array });
+  assert.strictEqual(JSON.stringify(other.course(3)), JSON.stringify(Space.course(3)));
+});
+
+test('a trail is brightest at its head, fades behind it, and moves on with the clock', () => {
+  const p = Space.panel(screen({ width: 4000, height: 3000 }));
+  const at = (seconds) => { const all = []; Space.trailsThrough(p, eye, seconds, 1, (a, b, bright, i) => all.push({ a, b, bright, i, head: a === b })); return all; };
+  // Part of the way down the first trail's course.
+  const now = at(10), heads = now.filter((d) => d.head);
+  assert.strictEqual(heads.length, 1);
+  assert.ok(now.length > 5 && now.every((d) => d.bright > 0 && d.bright <= 1 && d.i === 0));
+  const lines = now.filter((d) => !d.head);
+  assert.ok(lines[lines.length - 1].bright > lines[0].bright, 'the newest piece is the brightest');
+  const later = at(11).filter((d) => d.head)[0];
+  assert.ok(Math.hypot(later.a[0] - heads[0].a[0], later.a[1] - heads[0].a[1]) > 0.001, 'the head has moved');
+  // Once the course is run the light dies away and there is no head, then it starts again.
+  const c = Space.course(0), end = (c.total + Space.TAIL / 2) / Space.RUN;
+  assert.strictEqual(at(end).filter((d) => d.head).length, 0);
+  assert.ok(at(end).length > 0, 'its light is still dying away');
+  assert.strictEqual(JSON.stringify(at(10 + (c.total + Space.TAIL) / Space.RUN).length), JSON.stringify(now.length));
+});
+
+test('a trail that crosses from one screen to the next meets itself at the edge', () => {
+  // Two screens side by side on the wall: a point on the floor seen at the right edge of the
+  // left one is at the left edge of the right one, at the same height.
+  const left = Space.panel(screen({ x: -600 })), right = Space.panel(screen());
+  const y = eye[1] - Space.DROP;
+  for (const z of [-900, -2500, -7000]) {
+    // Where the ray through the shared edge meets the floor at this depth.
+    const x = -300 * (600 - z) / 600, a = Space.through(left, eye, [x, y, z]), b = Space.through(right, eye, [x, y, z]);
+    assert.ok(near(a[0], 1) && near(b[0], 0) && near(a[1], b[1]), `${a} and ${b}`);
+  }
+});
