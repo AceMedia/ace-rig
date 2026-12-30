@@ -28,11 +28,13 @@ pub enum Face {
     Sign(char),
     /// The Start key. It lies and grows as a picture does.
     Start(Start),
+    /// The Recycle Bin, full or empty, drawn as the Start key is.
+    Bin(Start, bool),
     Space(u32),
     Divider,
 }
 
-/// What is behind the sign of the Start key.
+/// What is behind the sign of the Start key or of the bin.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Back {
     None,
@@ -71,6 +73,16 @@ pub fn start_picture(light: bool) -> &'static str {
         "mark:start"
     } else {
         "mark:start:dark"
+    }
+}
+
+/// The same for the bin.
+pub fn bin_sign(full: bool, light: bool) -> &'static str {
+    match (full, light) {
+        (false, true) => "mark:bin",
+        (false, false) => "mark:bin:dark",
+        (true, true) => "mark:bin:full",
+        (true, false) => "mark:bin:full:dark",
     }
 }
 
@@ -168,13 +180,13 @@ pub fn plate(skin: &Skin, scale: f32, look_up: &dyn Fn(&str) -> Option<[u8; 3]>)
 }
 
 /// The shape of a cell for the layout. `text` measures lines at a size and gives their length
-/// along the strip.
+/// along the strip. All are whole pixels, so what comes after it lies on whole ones too.
 pub fn item(cell: &Cell, icon: f32, scale: f32, text: &dyn Fn(&[String]) -> f32) -> layout::Item {
     match &cell.face {
-        Face::Picture(_) | Face::Sign(_) | Face::Start(_) => layout::Item { len: icon, icon: true, spills: true },
-        Face::Text(lines) => layout::Item { len: text(lines), icon: false, spills: false },
-        Face::Space(px) => layout::Item { len: *px as f32 * scale, icon: false, spills: false },
-        Face::Divider => layout::Item { len: (1.0 * scale).max(1.0), icon: false, spills: false },
+        Face::Picture(_) | Face::Sign(_) | Face::Start(_) | Face::Bin(..) => layout::Item { len: icon, icon: true, spills: true },
+        Face::Text(lines) => layout::Item { len: text(lines).ceil(), icon: false, spills: false },
+        Face::Space(px) => layout::Item { len: (*px as f32 * scale).round(), icon: false, spills: false },
+        Face::Divider => layout::Item { len: scale.round().max(1.0), icon: false, spills: false },
     }
 }
 
@@ -288,7 +300,7 @@ impl Group<'_> {
                     across = s.plate();
                     add(id.clone(), place(span, across), solid, What::Text { lines: lines.clone(), size: self.text_size, ink: ink.colour, shade: ink.shade });
                 }
-                Face::Start(start) => {
+                Face::Start(start) | Face::Bin(start, _) => {
                     let corners = match start.back {
                         Back::None => None,
                         Back::Windows => Some(WINDOWS),
@@ -303,7 +315,12 @@ impl Group<'_> {
                     let light = start.light.unwrap_or_else(|| corners.map_or(ink.colour[0] > 127, |c| ink::light_on(&c)));
                     // Smaller on a tile, so that the tile is seen around it and between its squares.
                     let in_by = if corners.is_some() { size * TILE_EDGE } else { 0.0 };
-                    add(id.clone(), place((span.0 + in_by, span.1 - in_by), (icon.0 + in_by, icon.1 - in_by)), solid, What::Picture(start_picture(light).into()));
+                    let in_by = if size == s.icon { in_by.round() } else { in_by };
+                    let sign = match cell.face {
+                        Face::Bin(_, full) => bin_sign(full, light),
+                        _ => start_picture(light),
+                    };
+                    add(id.clone(), place((span.0 + in_by, span.1 - in_by), (icon.0 + in_by, icon.1 - in_by)), solid, What::Picture(sign.into()));
                 }
                 Face::Space(_) => {}
                 Face::Divider => {
@@ -688,7 +705,11 @@ mod tests {
     }
     /// The Start key alone, as it is drawn over `ink` with Windows' animations on or off.
     fn start(st: Start, ink: Ink, moving: bool) -> Vec<Node> {
-        let c = Cell { face: Face::Start(st), ..cell("start", 0) };
+        alone(Face::Start(st), ink, moving)
+    }
+
+    fn alone(face: Face, ink: Ink, moving: bool) -> Vec<Node> {
+        let c = Cell { face, ..cell("start", 0) };
         let s = strip(Edge::Right, std::slice::from_ref(&c));
         let laid = s.lay();
         let mut out = Vec::new();
@@ -728,6 +749,35 @@ mod tests {
         let accent = start(Start { back: Back::Accent, radius: 8, ..plain }, PLAIN, true);
         assert_eq!(accent[0].what, What::Tile { corners: [[0, 0x40, 0x80]; 4], turn_ms: 0, radius: Some(12.0) });
         assert_eq!(sign(&accent), "mark:start");
+    }
+
+    #[test]
+    fn the_bin_is_of_the_start_keys_family_and_shows_whether_it_is_full() {
+        use super::super::ink::PLAIN;
+        let look = Start { back: Back::Windows, turn_ms: 16_000, light: None, radius: 0 };
+        let dark_ink = Ink { colour: [0; 3], shade: false };
+        let sign = |all: &[Node]| match &all.last().unwrap().what {
+            What::Picture(p) => p.clone(),
+            other => panic!("{other:?}"),
+        };
+        for (moving, look) in [(true, look), (false, look), (true, Start { back: Back::Accent, radius: 8, ..look }), (true, Start { back: Back::None, ..look })] {
+            for ink in [PLAIN, dark_ink] {
+                let (key, empty, full) = (start(look, ink, moving), alone(Face::Bin(look, false), ink, moving), alone(Face::Bin(look, true), ink, moving));
+                // The same tile in the same place, moving in the same way, with a sign as large.
+                for bin in [&empty, &full] {
+                    assert_eq!(bin.len(), key.len());
+                    assert!(bin.iter().zip(&key).all(|(b, k)| b.rect == k.rect && (matches!(b.what, What::Picture(_)) || b.what == k.what)));
+                }
+                // The sign is as light or dark as that of Start, and says how the bin is.
+                let dark = sign(&key).ends_with(":dark");
+                assert_eq!((sign(&empty).as_str(), sign(&full).as_str()), (bin_sign(false, !dark), bin_sign(true, !dark)));
+            }
+        }
+        let all: std::collections::HashSet<_> = [(false, false), (false, true), (true, false), (true, true)].map(|(f, l)| bin_sign(f, l)).into();
+        assert_eq!(all.len(), 4);
+        // It lies and grows as an icon does.
+        let bin = Cell { face: Face::Bin(look, true), ..cell("bin", 0) };
+        assert_eq!(item(&bin, 48.0, 1.0, &|_| 0.0), item(&cell("a", 0), 48.0, 1.0, &|_| 0.0));
     }
 
     #[test]

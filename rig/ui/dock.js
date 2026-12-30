@@ -50,6 +50,8 @@ DockLook.setBorder = (s, on, kept) => {
 // How the Start key is drawn in the preview: what is behind its sign, if anything.
 DockLook.start = (options) => 'start' + (['windows', 'accent'].includes(options?.back) ? ' ' + options.back : '');
 // A time for growing or getting small again.
+// The bin is Start's twin, and has its colours unless told otherwise. 'plain' is Windows' own.
+DockLook.bin = (options) => (options?.back === 'plain' ? 'app bin' : 'bin' + ({ accent: ' accent', none: '' }[options?.back] ?? ' windows'));
 DockLook.ms = (v) => (v ? v + ' ms' : 'At once');
 // The first time, the way back is shown before the taskbar goes. Afterwards the switch just works.
 DockLook.asksFirst = (state, on) => on && !state.dock.kept;
@@ -282,7 +284,8 @@ const dockPage = (() => {
     if (p.kind === 'apps') return Array.from({ length: 5 }, (_, n) => square('app a' + n));
     if (p.kind === 'tray') return Array.from({ length: 3 }, () => square('tray'));
     if (p.kind === 'launcher') return [square(DockLook.start(p.options))];
-    if (p.kind === 'folder' || p.kind === 'bin') return p.kind === 'folder' && !p.options.path ? [] : [square('app ' + p.kind)];
+    if (p.kind === 'bin') return [square(DockLook.bin(p.options))];
+    if (p.kind === 'folder') return p.options.path ? [square('app folder')] : [];
     const marks = DockLook.marks(p.kind, p.options, onSide(s.edge));
     if (marks) return marks.map(([what, isText]) => {
       const t = el('span', { class: isText ? 'clock' : 'sign' }, isText ? what.flatMap((x, i) => (i ? [el('br'), x] : [x])) : what);
@@ -297,7 +300,7 @@ const dockPage = (() => {
     return [t];
   }
   function growing(bar, s, by, side) {
-    const icons = () => $$('i.app, i.start, i.tray', bar), rest = s.icon * by, reach = rest * s.reach / 10;
+    const icons = () => $$('i.app, i.start, i.bin, i.tray', bar), rest = s.icon * by, reach = rest * s.reach / 10;
     const mid = (n) => { const r = n.getBoundingClientRect(); return side ? (r.top + r.bottom) / 2 : (r.left + r.right) / 2; };
     bar.onpointermove = (e) => { const p = side ? e.clientY : e.clientX; icons().map((n) => [n, DockLook.grown(mid(n) - p, reach, s.grow / 100)]).forEach(([n, f]) => { n.style.width = n.style.height = rest * f + 'px'; }); };
     bar.onpointerleave = () => icons().forEach((n) => { n.style.width = n.style.height = rest + 'px'; });
@@ -316,6 +319,10 @@ const dockPage = (() => {
     const kind = state.kinds.find((k) => k.id === p.kind), name = kind?.name || p.kind, k = `piece/${group}/${i}`;
     const set = (prop, v) => { p.options = { ...p.options, [prop]: v }; changed(true); };
     const flag = (prop, label, help = '', on = true) => toggle(`${k}/${prop}`, label, help, p.options[prop] ?? on, (v) => set(prop, v));
+    // What Start and the bin have in common.
+    const signRows = (back) => [
+      ...(back === 'windows' ? [choice(k + '/motion', 'The colours move', 'Still when animations are off in Windows, and nothing runs while the strip is out of view.', [['slow', 'Slowly'], ['lively', 'Lively'], ['still', 'Not at all']], p.options.motion || 'slow', (v) => set('motion', v))] : []),
+      choice(k + '/contrast', 'Sign', 'It has a thin line of the other tone around it, so it is seen on anything.', [['auto', 'Light or dark by what is behind it'], ['light', 'Light'], ['dark', 'Dark']], p.options.contrast || 'auto', (v) => set('contrast', v))];
     const more = {
       apps: () => [
         choice(k + '/labels', 'Names', '', [['hover', 'Under the pointer'], ['beside', onSide(strips[at].edge) ? 'Beside the icon (only at the top or bottom)' : 'Beside the icon'], ['none', 'Off']], p.options.labels || 'hover', (v) => set('labels', v)),
@@ -373,8 +380,10 @@ const dockPage = (() => {
       spacer: () => [slider(k + '/size', 'Size', 'A gap with nothing in it: it sets things apart as a divider does, without the line.', { get v() { return p.options.size ?? 12; }, set v(n) { p.options = { ...p.options, size: n }; } }, 'v', 1, 200)],
       launcher: () => [
         choice(k + '/back', 'Behind the sign', 'A tile as large as the icon. Windows\' colours go round its corners.', [['none', 'Nothing'], ['windows', 'Windows\' colours'], ['accent', 'Windows accent colour']], p.options.back || 'none', (v) => set('back', v)),
-        ...(p.options.back === 'windows' ? [choice(k + '/motion', 'The colours move', 'Still when animations are off in Windows, and nothing runs while the strip is out of view.', [['slow', 'Slowly'], ['lively', 'Lively'], ['still', 'Not at all']], p.options.motion || 'slow', (v) => set('motion', v))] : []),
-        choice(k + '/contrast', 'Sign', 'It has a thin line of the other tone around it, so it is seen on anything.', [['auto', 'Light or dark by what is behind it'], ['light', 'Light'], ['dark', 'Dark']], p.options.contrast || 'auto', (v) => set('contrast', v))],
+        ...signRows(p.options.back || 'none')],
+      bin: () => [
+        choice(k + '/back', 'Look', 'Drawn like the Start key: empty it is open, and full its lid is up. Or the picture Windows has for it.', [['windows', 'On Windows\' colours'], ['accent', 'On the Windows accent colour'], ['none', 'The sign alone'], ['plain', 'Windows\' own bin']], p.options.back || 'windows', (v) => set('back', v)),
+        ...(p.options.back === 'plain' ? [] : signRows(p.options.back || 'windows'))],
     }[p.kind]?.() || [];
     return el('details', { class: 'dock-piece', open: opened.has(k), ontoggle: (e) => (e.target.open ? opened.add(k) : opened.delete(k)) },
       el('summary', {}, el('b', {}, name), kind?.ready ? null : el('span', { class: 'muted small' }, ' In a later version'), orderKeys(g.pieces, i, name, (next) => { g.pieces = next; opened.clear(); changed(true); })),

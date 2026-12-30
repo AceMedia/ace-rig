@@ -213,6 +213,34 @@ mod tests {
         assert_eq!(px, vec![10, 200, 30, 200, 0, 0, 0, 0]);
     }
 
+    /// The app's icon is the mark alone, at every size Windows asks for, with a dark line round it.
+    #[test]
+    fn the_app_icon_is_the_mark_with_no_tile_behind_it() {
+        let ico = include_bytes!("../icons/icon.ico");
+        let number = |at: usize| u32::from_le_bytes(ico[at..at + 4].try_into().unwrap()) as usize;
+        let mut sizes = Vec::new();
+        for n in 0..ico[4] as usize {
+            let at = 6 + n * 16;
+            let img = tauri::image::Image::from_bytes(&ico[number(at + 12)..][..number(at + 8)]).unwrap();
+            let (side, px) = (img.width() as usize, img.rgba());
+            assert_eq!((side % 256, img.height() as usize), (ico[at] as usize, side));
+            sizes.push(side);
+            let alpha = |x: usize, y: usize| px[(y * side + x) * 4 + 3];
+            // Nothing in the corners, where a tile would be.
+            assert!([(0, 0), (side - 1, 0), (side / 8, side / 8), (side - 1, side - 1)].iter().all(|(x, y)| alpha(*x, *y) == 0), "{side}");
+            let filled = px.chunks_exact(4).filter(|p| p[3] > 127).count() * 100 / (side * side);
+            assert!((30..70).contains(&filled), "{side}: {filled}%");
+            // It takes nearly all of the room there is, to the left and to the right.
+            let seen = |x: usize| (0..side).any(|y| alpha(x, y) > 60);
+            let (first, last) = ((0..side).find(|x| seen(*x)).unwrap(), (0..side).rfind(|x| seen(*x)).unwrap());
+            assert!((last + 1 - first) * 100 >= side * 85, "{side}: {first} to {last}");
+            // The light parts of the mark never lie at its very edge.
+            let light = |x: usize, y: usize| { let p = &px[(y * side + x) * 4..][..4]; p[3] == 255 && p[..3].iter().all(|c| *c > 220) };
+            assert!((1..side - 1).all(|y| (1..side - 1).all(|x| !light(x, y) || (alpha(x - 1, y) > 0 && alpha(x + 1, y) > 0 && alpha(x, y - 1) > 0 && alpha(x, y + 1) > 0))), "{side}");
+        }
+        assert_eq!(sizes, [16, 20, 24, 32, 40, 48, 64, 256]);
+    }
+
     /// With ACE_RIG_DUMP set, writes a raw RGBA strip (clean, stopped, five glitch frames,
     /// one chart) there so the tray artwork can be looked at.
     #[test]

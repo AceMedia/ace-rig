@@ -90,7 +90,12 @@ mod sign {
 
 const BINS: [&str; 2] = ["bin:empty", "bin:full"];
 
-/// Windows draws the bin as it is at that moment, so there is a picture for each.
+/// Whether a bin piece shows Windows' own picture and not the one that is drawn here.
+pub fn plain_bin(p: &Piece) -> bool {
+    p.kind == "bin" && p.word("back", &BIN_BACKS) == "plain"
+}
+
+/// Windows draws its bin as it is at that moment, so there is a picture for each.
 pub fn bin_picture(full: bool) -> &'static str {
     BINS[full as usize]
 }
@@ -404,8 +409,30 @@ pub fn ours(program: &str, tooltip: &str, me: &str) -> Ours {
 /// What is behind the sign of the Start key, how fast Windows' colours go round there, and the
 /// tone of the sign. The first of each unless told otherwise.
 pub const BACKS: [&str; 3] = ["none", "windows", "accent"];
+/// The same for the bin, where "plain" is Windows' own picture of it.
+pub const BIN_BACKS: [&str; 4] = ["windows", "accent", "none", "plain"];
 pub const MOTIONS: [&str; 3] = ["slow", "still", "lively"];
 pub const CONTRASTS: [&str; 3] = ["auto", "light", "dark"];
+
+/// How a piece wants its key: Start or the bin.
+fn key_look(p: &Piece, backs: &[&'static str]) -> Start {
+    let back = match p.word("back", backs) {
+        "windows" => Back::Windows,
+        "accent" => Back::Accent,
+        _ => Back::None,
+    };
+    let turn_ms = match p.word("motion", &MOTIONS) {
+        "still" => 0,
+        "lively" => 5000,
+        _ => 16_000,
+    };
+    let light = match p.word("contrast", &CONTRASTS) {
+        "light" => Some(true),
+        "dark" => Some(false),
+        _ => None,
+    };
+    Start { back, turn_ms, light, radius: p.skin.radius }
+}
 
 /// The name of an app: beside its icon under the pointer, always beside it, or not at all.
 pub const LABELS: [&str; 3] = ["hover", "beside", "none"];
@@ -484,24 +511,7 @@ pub fn put(p: &Piece, f: &Facts, side: bool) -> Vec<(Cell, Target)> {
             let lines = if side || p.flag("stacked", false) { lines } else { vec![lines.join("  ")] };
             vec![(cell("clock", Face::Text(lines), &name), Target::Clock)]
         }
-        "launcher" => {
-            let back = match p.word("back", &BACKS) {
-                "windows" => Back::Windows,
-                "accent" => Back::Accent,
-                _ => Back::None,
-            };
-            let turn_ms = match p.word("motion", &MOTIONS) {
-                "still" => 0,
-                "lively" => 5000,
-                _ => 16_000,
-            };
-            let light = match p.word("contrast", &CONTRASTS) {
-                "light" => Some(true),
-                "dark" => Some(false),
-                _ => None,
-            };
-            vec![(cell("start", Face::Start(Start { back, turn_ms, light, radius: p.skin.radius }), "Start"), Target::Start)]
-        }
+        "launcher" => vec![(cell("start", Face::Start(key_look(p, &BACKS)), "Start"), Target::Start)],
         "search" => vec![(cell("search", Face::Sign(sign::SEARCH), "Search"), Target::Chord(Chord::Search))],
         "overview" => vec![(cell("overview", Face::Sign(sign::OVERVIEW), "All windows and desktops"), Target::Chord(Chord::Overview))],
         "peek" => vec![(cell("peek", Face::Sign(sign::DESKTOP), "Show the desktop"), Target::Chord(Chord::ShowDesktop))],
@@ -573,7 +583,8 @@ pub fn put(p: &Piece, f: &Facts, side: bool) -> Vec<(Cell, Target)> {
         }
         "bin" => {
             let full = f.known.bin.unwrap_or(false);
-            vec![(cell("bin", Face::Picture(bin_picture(full).into()), if full { "Recycle Bin" } else { "Recycle Bin, empty" }), Target::Bin)]
+            let face = if plain_bin(p) { Face::Picture(bin_picture(full).into()) } else { Face::Bin(key_look(p, &BIN_BACKS), full) };
+            vec![(cell("bin", face, if full { "Recycle Bin" } else { "Recycle Bin, empty" }), Target::Bin)]
         }
         "weather" => {
             // It stays without a town, or it could not be found to be given one.
@@ -906,6 +917,22 @@ mod tests {
         let mut p = piece("launcher", json!({ "back": "windows" }));
         p.skin.radius = 9;
         assert!(matches!(put(&p, &Facts::default(), false)[0].0.face, Face::Start(Start { radius: 9, .. })));
+    }
+
+    #[test]
+    fn the_bin_is_our_own_unless_windows_is_asked_for() {
+        let bin = |options, full| put(&piece("bin", options), &Facts { known: Known { bin: Some(full), ..Known::default() }, ..Facts::default() }, true)[0].0.clone();
+        let ours = Start { back: Back::Windows, turn_ms: 16_000, light: None, radius: 0 };
+        assert_eq!((bin(json!({}), false).face, bin(json!({}), true).face), (Face::Bin(ours, false), Face::Bin(ours, true)));
+        assert_eq!((bin(json!({}), false).name.as_str(), bin(json!({}), true).name.as_str()), ("Recycle Bin, empty", "Recycle Bin"));
+        assert_eq!(bin(json!({ "back": "accent", "motion": "still", "contrast": "dark" }), true).face, Face::Bin(Start { back: Back::Accent, turn_ms: 0, light: Some(false), radius: 0 }, true));
+        assert_eq!(bin(json!({ "back": "none" }), true).face, Face::Bin(Start { back: Back::None, ..ours }, true));
+        assert_eq!(bin(json!({ "back": "rainbow" }), true).face, Face::Bin(ours, true));
+        // Windows' own, which has a picture for each state.
+        assert_eq!((bin(json!({ "back": "plain" }), false).face, bin(json!({ "back": "plain" }), true).face), (Face::Picture("bin:empty".into()), Face::Picture("bin:full".into())));
+        assert!(plain_bin(&piece("bin", json!({ "back": "plain" }))) && !plain_bin(&Piece::of("bin")) && !plain_bin(&piece("launcher", json!({ "back": "plain" }))));
+        // Not known yet is as good as empty: nothing says there is something in it.
+        assert!(matches!(put(&Piece::of("bin"), &Facts::default(), false)[0].0.face, Face::Bin(_, false)));
     }
 
     #[test]

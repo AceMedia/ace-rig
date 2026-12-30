@@ -11,6 +11,7 @@
 use super::ink;
 use super::pixels::{cassette, grain, halo, Pixels};
 use super::scene::{turned, Node, Plate, What};
+use super::sharp::{self, resized};
 use super::squircle::{self, Step};
 use crate::colour::{Colour, Fill};
 use std::collections::HashMap;
@@ -61,6 +62,8 @@ pub struct Painter {
     formats: HashMap<(u32, bool), IDWriteTextFormat>,
     signs: Option<&'static str>,
     pictures: HashMap<String, Arc<Pixels>>,
+    /// The same as the compositor has them, each at the sizes it was shown at.
+    drawn: HashMap<String, Vec<((u32, u32), CompositionDrawingSurface)>>,
     /// Goes up with every change of a picture, so visuals know theirs is old.
     versions: HashMap<String, u64>,
     // Last, as the compositor needs it until the end.
@@ -102,7 +105,7 @@ impl Painter {
         let text = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
         // The compositor reads an outline on a thread of its own.
         let shapes = unsafe { D2D1CreateFactory::<ID2D1Factory>(D2D1_FACTORY_TYPE_MULTI_THREADED, None)? };
-        Ok(Painter { compositor, device, under, text, shapes, formats: HashMap::new(), signs: None, pictures: HashMap::new(), versions: HashMap::new(), _queue: queue })
+        Ok(Painter { compositor, device, under, text, shapes, formats: HashMap::new(), signs: None, pictures: HashMap::new(), drawn: HashMap::new(), versions: HashMap::new(), _queue: queue })
     }
 
     /// Whether the graphics device was taken away, as when the driver restarts.
@@ -120,6 +123,7 @@ impl Painter {
         let (under, drawing) = d2d()?;
         unsafe { self.device.cast::<windows::Win32::System::WinRT::Composition::ICompositionGraphicsDeviceInterop>()?.SetRenderingDevice(&drawing) }?;
         self.under = under;
+        self.drawn.clear();
         self.versions.values_mut().for_each(|v| *v += 1);
         Ok(())
     }
@@ -127,6 +131,7 @@ impl Painter {
     /// Lets go of the pictures nobody wants any more.
     pub fn keep_pictures(&mut self, wanted: impl Fn(&str) -> bool) {
         self.pictures.retain(|name, _| wanted(name));
+        self.drawn.retain(|name, _| wanted(name));
     }
 
     pub fn set_picture(&mut self, name: &str, p: Pixels) {
@@ -134,6 +139,7 @@ impl Painter {
             return;
         }
         self.pictures.insert(name.into(), Arc::new(p));
+        self.drawn.remove(name);
         *self.versions.entry(name.into()).or_default() += 1;
     }
 
@@ -212,6 +218,25 @@ impl Painter {
             context.DrawBitmap(&bitmap, None, 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None);
             Ok(())
         })
+    }
+
+    /// A picture of the store at the very size it is drawn at. The compositor only looks at four
+    /// points for each one it shows, so a picture it has to make much smaller gets rough edges.
+    /// Each size is made once: an icon that grows and shrinks again finds its own.
+    fn picture_at(&mut self, name: &str, size: (u32, u32)) -> Result<Option<CompositionDrawingSurface>> {
+        // More than an icon on its way takes. The oldest goes first.
+        const SIZES: usize = 16;
+        let Some(p) = self.pictures.get(name) else { return Ok(None) };
+        if let Some(there) = self.drawn.get(name).and_then(|all| all.iter().find(|d| d.0 == size)) {
+            return Ok(Some(there.1.clone()));
+        }
+        let made = self.picture(&resized(p, size.0, size.1))?;
+        let all = self.drawn.entry(name.into()).or_default();
+        if all.len() >= SIZES {
+            all.remove(0);
+        }
+        all.push((size, made.clone()));
+        Ok(Some(made))
     }
 
     /// A tile laid side by side over a whole surface.
@@ -584,7 +609,7 @@ enum View {
 struct Kept {
     what: What,
     version: u64,
-    /// For text and signs, the size it was drawn at.
+    /// For pictures, text and signs, the size it was drawn at.
     drawn: (u32, u32),
     view: View,
 }
@@ -633,6 +658,7 @@ impl Canvas {
                     let side = whole.0.max(whole.1).next_multiple_of(SIGN_STEP);
                     (side, side)
                 }
+                What::Picture(_) => (sharp::drawn(size.0), sharp::drawn(size.1)),
                 _ => (0, 0),
             };
             let still = matches!(n.what, What::Text { .. });
@@ -693,8 +719,8 @@ impl Canvas {
             What::Tile { corners, turn_ms, .. } => View::Tile(painter.tile(corners, *turn_ms)?),
             What::Picture(name) => {
                 // Not there yet: an empty place, filled when its picture comes.
-                let Some(p) = painter.pictures.get(name).cloned() else { return Ok(View::Sprite(painter.compositor.CreateSpriteVisual()?)) };
-                View::Sprite(Self::image(painter, &painter.picture(&p)?)?)
+                let Some(s) = painter.picture_at(name, drawn)? else { return Ok(View::Sprite(painter.compositor.CreateSpriteVisual()?)) };
+                View::Sprite(Self::image(painter, &s)?)
             }
             What::Text { lines, size, ink, shade } => {
                 let s = painter.words(lines, *size, *ink, *shade, drawn.0, drawn.1)?;
@@ -710,7 +736,7 @@ impl Canvas {
     fn image(painter: &Painter, s: &CompositionDrawingSurface) -> Result<SpriteVisual> {
         let brush = painter.compositor.CreateSurfaceBrushWithSurface(s)?;
         brush.SetStretch(CompositionStretch::Fill)?;
-        // Smooth when it is smaller than it was drawn, as an icon at rest is.
+        // Smooth when it is smaller than it was drawn, as an icon that grows is.
         brush.SetBitmapInterpolationMode(CompositionBitmapInterpolationMode::MagLinearMinLinearMipLinear)?;
         painter.sprite(&brush, Vector2::default())
     }

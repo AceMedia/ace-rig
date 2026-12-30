@@ -40,7 +40,6 @@ function Save-Mark([int]$px, [bool]$tile, [string]$file) {
     $g.FillRectangle($br,$x0,$y0,[int][math]::Ceiling(($x+1)*$k)-$x0,[int][math]::Ceiling(($y+1)*$k)-$y0); $br.Dispose() } } }
   $g.Dispose(); $bmp.Save($file); $bmp.Dispose()
 }
-Save-Mark 1056 $true "$Out\app-icon.png"
-Save-Mark 96 $false "$Out\glyph.png"
+Save-Mark 96 $false "$Out\glyph.png"   # make-icons.mjs makes the app's icons from this one
 Save-Mark 480 $true "$Out\logo-preview.png"
 'done'

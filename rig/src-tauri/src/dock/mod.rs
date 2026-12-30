@@ -5,6 +5,7 @@
 //! is there, and comes back at once when the dock is not, whatever the reason.
 
 pub mod apps;
+pub mod bin;
 pub mod grow;
 pub mod ink;
 pub mod keys;
@@ -19,6 +20,7 @@ pub mod press;
 pub mod preview;
 pub mod room;
 pub mod scene;
+pub mod sharp;
 pub mod show;
 pub mod signs;
 pub mod squircle;
@@ -36,6 +38,8 @@ pub mod paint;
 pub mod reader;
 #[cfg(windows)]
 pub mod shell;
+#[cfg(windows)]
+pub mod webapp;
 
 use crate::taskbar::BarNow;
 use crate::{bar, game, store_settings, AppState};

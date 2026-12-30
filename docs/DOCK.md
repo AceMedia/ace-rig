@@ -50,7 +50,7 @@ Native windows from Rust, drawn with Windows' own compositor (Windows.UI.Composi
 | | Native, compositor | WebView window |
 |---|---|---|
 | Resting cost | no drawing at rest; the pointer is looked at every 25 ms, as for the hidden taskbar | a page process for each window. Measured on this PC: 35 to 89 MB each, beside a shared graphics process of 209 MB. Ace Rig's own process is 19 MB |
-| Growth | the compositor scales pictures it already has | layout and paint in the page |
+| Growth | the compositor scales pictures it already has, made anew every 8 px | layout and paint in the page |
 | Blur | host backdrop, cut to any rounded shape | only the window's own corners, 8 px at most |
 | Clicks beside the dock | go to what is below | the window's whole rectangle takes them |
 | Accessibility | has to be written (stage 3) | comes with the page |
@@ -120,6 +120,16 @@ Search, overview and desktops work by Windows' own shortcuts, sent as keys: ther
 The tile is as large as the icon and grows with it. Its corners have the radius of the piece's own look, or a quarter of its size at 0; the page shows that slider only while the piece has a background of its own. It is two blends on each other, one from the top left to the bottom right and one between the other two corners that is clear in its middle (`Painter::tile`). The compositor takes the colours round: each stop of a blend has a `ColorKeyFrameAnimation` that runs for ever, so no code of Ace Rig runs in any frame. It stands still when animations are off in Windows. When a strip goes out of view, or the group with the tile does, the tile is let go of and made anew when it comes back (`Canvas::rest`).
 
 With `auto` the sign is light or dark by what is behind it: on a tile whichever has the better contrast with the worst of the tile's colours (dark on Windows' four, as white is weak on the yellow), and without a tile as the text of that place is, by the backgrounds of the strip, the group and the piece. What is behind a dock with no background is not known, so there it is light. Either way each square has a thin line of the other tone around it that ends softly, so the sign is also seen where the guess was wrong. An older dock has no options and gets `none` and `auto`: the sign it had, with that line added.
+
+**The Recycle Bin** is drawn like the Start key: the same tile, colours, motion and tone of the sign, by the same options. Its first word for `back` is `windows`, and it has one more, `plain`: Windows' own picture of the bin. The sign is made in `bin.rs`. Empty it is a line round nothing with its lid on, and full it is solid with two squares pushing the lid up. A dock from before this has no options for its bin and so gets the new one.
+
+**Pictures of apps** are always asked of Windows at 256 px and made smaller here (`sharp.rs`), as Windows itself takes the next smaller icon of a program and stretches it. They are kept at twice the size they grow to, and each is brought to the very size it is shown at. Three things are put right on the way:
+
+- Most icons come from Windows with colours that are not multiplied by their alpha (`Pixels::from_windows`). Taken as they are, soft edges shine and get steps.
+- For a program that only has small icons Windows draws the small one in the middle of a large thin frame. The icon is taken out of it (`unframed`).
+- Firefox makes the icon of a web app by stretching the picture of its tab, often from 16 px. When what Windows shows has less in it than its size says (`detail`), the site's own larger picture is taken from `favicons.sqlite` in the Firefox profile (`webapp.rs`), with the SQLite in Windows. Only for an id in Firefox's own list of web apps, and only the picture of the page that app opens. The file is opened to read, without a lock, and nothing is asked of the internet. What Firefox has only in the file beside its store (`-wal`) is not seen, so an app without a picture is looked up again every ten minutes.
+
+There is no store of icons on the disk, so nothing old can come back after an update.
 
 **A gap in place of a divider** is the Space piece (`spacer`): a divider takes one pixel and draws a line, a space takes its `size` and draws nothing. Neither grows, takes a click or has a name. A space is kept where it is put, also at the end of a group.
 
