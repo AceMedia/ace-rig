@@ -275,7 +275,7 @@ function dashDraw() {
     el('h2', { class: 'group' }, 'Pages'),
     el('div', { class: 'card' },
       el('div', { class: 'actions' }, tabs, cassette(add)),
-      el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, 'Name'), el('div', { class: 'help' }, 'With more than one page the dashboard shows a dot for each. Press a dot, or swipe along the screen, to turn the page.')), name),
+      el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, 'Name'), el('div', { class: 'help' }, 'With more than one page the dashboard shows a mark for each along its bottom edge. Swipe along the screen to turn the page, or touch its left or right edge for an arrow.')), name),
       el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, 'Grid'), el('div', { class: 'help' }, 'Columns and rows over the whole screen. More of them place tiles more finely.')),
         el('div', { class: 'dash-grid-size' }, count('columns', 'Columns', least((t) => t.x + t.w, 4), 24), el('span', { 'aria-hidden': 'true' }, 'by'), count('rows', 'Rows', least((t) => t.y + t.h, 2), 12))),
       el('div', { class: 'field' }, el('div', {}, el('div', { class: 'help' }, 'Removing a page removes its tiles.')), el('div', { class: 'actions end' }, cassette(first, gone)))),

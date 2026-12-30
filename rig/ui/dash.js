@@ -940,8 +940,11 @@ function build() {
     grid.style.setProperty('--cols', p.columns); grid.style.setProperty('--rows', p.rows);
     grid.append(...tilesNow().map((t) => arrangeTile(p, t, grid)));
   }
-  const dots = pages.length > 1 ? el('nav', { class: 'dash-dots', 'aria-label': 'Pages' }, pages.map((pg, i) => el('button', { type: 'button', 'aria-label': pg.name, title: pg.name, 'aria-current': i === at ? 'page' : false, onclick: () => turn(i) }))) : null;
-  stage.replaceChildren(grid, ...(arranging ? [arrangeBar(p)] : []), ...(dots ? [dots] : []));
+  // Which page this is: a thin strip along the bottom edge that takes no room from the tiles.
+  // It only shows. The arrows at the sides, a swipe and the menu turn the page.
+  const strip = pages.length > 1 ? el('div', { class: 'dash-strip', role: 'img', 'aria-label': `Page ${at + 1} of ${pages.length}: ${p.name}` }, pages.map((_, i) => el('i', { class: i === at ? 'on' : '' }))) : null;
+  stage.replaceChildren(grid, ...(arranging ? [arrangeBar(p)] : []), ...(strip ? [strip] : []), ...arrows);
+  edgeShow(edge);
   drawn = '';
   fill();
   drawKeys();
@@ -1202,6 +1205,59 @@ function turn(to) {
   at = to;
   build();
 }
+// Touch the left or right edge of the screen, or bring the mouse to it, and an arrow comes out
+// there to turn the page that way. It goes back in by itself, and there is none where there is
+// no page that way. The same two keys are kept from one drawing of the page to the next, so one
+// can be pressed again and again.
+const EDGE = 28;
+let edge = 0, edgeOff = 0, edgeOver = false, edgeArmed = false, edgeTap = null;
+const arrows = [-1, 1].map((d) => {
+  const k = key(el('span', { class: 'chev' }), (e) => {
+    // Only a press that began on the arrow counts: not the tap that brought it out, let go over it.
+    if (e.detail && !edgeArmed) return;
+    edgeArmed = false; turn(at + d); edgeShow(d);
+  }, 'btn-ghost');
+  k.setAttribute('aria-label', d < 0 ? 'Previous page' : 'Next page');
+  const box = cassette(k);
+  box.classList.add('dash-edge', d < 0 ? 'left' : 'right');
+  box.inert = true;
+  box.addEventListener('pointerdown', () => { edgeArmed = true; });
+  // A mouse resting on the arrow keeps it out.
+  box.addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse') edgeOver = true; });
+  box.addEventListener('pointerleave', () => { edgeOver = false; });
+  return box;
+});
+function edgeShow(d) {
+  clearTimeout(edgeOff);
+  edge = d && !arranging && !(game && gameView) && pages[at + d] ? d : 0;
+  arrows.forEach((a, i) => { const on = edge === (i ? 1 : -1); a.classList.toggle('out', on); a.inert = !on; });
+  if (!edge) edgeOver = false;
+  // Not while it is held down or the mouse is on it.
+  else edgeOff = setTimeout(() => edgeShow(edgeOver || arrows.some((a) => a.querySelector(':active')) ? edge : 0), 2500);
+}
+const edgeOf = (e, reach) => { const r = stage.getBoundingClientRect(); return e.clientX - r.left < reach ? -1 : r.right - e.clientX < reach ? 1 : 0; };
+stage.addEventListener('pointerdown', (e) => {
+  edgeTap = null;
+  if (e.target.closest('.dash-edge')) { edgeShow(edge); return; }
+  edgeArmed = false;
+  const d = edgeOf(e, EDGE);
+  // A finger brings the arrow out when it lifts, if it stayed put: the start of a swipe from
+  // the edge is not a call for the arrow, which would then lie under the next swipe.
+  if (d && e.pointerType === 'touch') { edgeTap = [d, e.clientX, e.clientY]; if (edge !== d) edgeShow(0); }
+  else if (d || edge) edgeShow(d);
+}, true);
+stage.addEventListener('pointerup', (e) => {
+  const t = edgeTap; edgeTap = null;
+  if (t && Math.hypot(e.clientX - t[1], e.clientY - t[2]) <= 12) edgeShow(t[0]);
+}, true);
+stage.addEventListener('pointercancel', () => { edgeTap = null; }, true);
+stage.addEventListener('pointermove', (e) => {
+  if (e.pointerType !== 'mouse') return;
+  const d = edgeOf(e, EDGE);
+  if (d) { if (d !== edge) edgeShow(d); }
+  // Away from the arrow that is out: it goes back in.
+  else if (edge && edgeOf(e, 140) !== edge) edgeShow(0);
+});
 function fill() {
   if (game && gameView) { gameFill(); return; }
   for (const t of tilesNow()) { const box = boxOf(t); if (box) TILES[t.kind].fill?.(box, t); }
@@ -1274,7 +1330,7 @@ stage.addEventListener('pointerup', (e) => {
   if (!swipe) return;
   const dx = e.clientX - swipe[0], dy = e.clientY - swipe[1];
   swipe = null;
-  if (Math.abs(dx) > 90 && Math.abs(dx) > 2 * Math.abs(dy)) turn(at + (dx < 0 ? 1 : -1));
+  if (Math.abs(dx) > 90 && Math.abs(dx) > 2 * Math.abs(dy)) { turn(at + (dx < 0 ? 1 : -1)); edgeShow(0); }
 });
 
 (async function init() {

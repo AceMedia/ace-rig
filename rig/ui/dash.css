@@ -19,11 +19,21 @@ body.dash .pixel.label { font-size: 11px; flex: none; }
 @container (max-height: 96px) { .dash-tile > .pixel.label { font-size: 10px; } }
 .dash-tile.card + .dash-tile.card { margin-top: 4px; }
 
-/* Pages: one dot each, large enough for a finger. */
-.dash-dots { display: flex; justify-content: center; gap: 4px; padding-bottom: 2px; }
-.dash-dots button { all: unset; width: 64px; height: 40px; display: grid; place-items: center; cursor: pointer; }
-.dash-dots button::before { content: ""; width: 12px; height: 12px; background: var(--muted); opacity: .45; }
-.dash-dots button[aria-current]::before { background: var(--accent); opacity: 1; }
+/* Pages: a strip of square-cut marks along the bottom edge, one each, in the page's own
+   margin, so it takes nothing from the tiles. It is only looked at. */
+.dash-strip { position: absolute; left: 0; right: 0; bottom: 0; height: 4px; display: flex; justify-content: center; gap: 4px; pointer-events: none; }
+.dash-strip i { width: 20px; height: 4px; background: var(--muted); opacity: .4; }
+.dash-strip i.on { background: var(--accent); opacity: 1; }
+/* The arrows that turn the page: out of sight at the sides until that edge is touched. */
+.dash-edge { position: absolute; top: 50%; z-index: 3; margin: 0; opacity: 0; visibility: hidden; transition: transform .16s ease-out, opacity .16s ease-out, visibility 0s .16s; }
+.dash-edge.left { left: 8px; transform: translate(-120%, -50%); }
+.dash-edge.right { right: 8px; transform: translate(120%, -50%); }
+.dash-edge.out { opacity: 1; visibility: visible; transform: translate(0, -50%); transition-delay: 0s; }
+body.dash .dash-edge > .cassette-aperture > .btn { --key: 96px; --u: 1px; --d: 3px; --arc-face-h: var(--key); --arc-shift: 5px; box-sizing: border-box; width: 64px; height: var(--key); min-height: var(--key); min-block-size: var(--key); margin: 0; justify-content: center; }
+/* The arrowhead: two square-cut strokes. */
+.dash-edge .chev { display: block; width: 18px; height: 18px; border: solid currentColor; border-width: 5px 5px 0 0; transform: translateX(-4px) rotate(45deg); }
+.dash-edge.left .chev { transform: translateX(4px) rotate(-135deg); }
+@media (prefers-reduced-motion: reduce) { .dash-edge { transition: none; } }
 
 .kind-clock .time { font-size: min(52cqh, 30cqw); font-weight: 750; line-height: 1; white-space: nowrap; font-variant-numeric: tabular-nums; letter-spacing: -.02em; }
 .kind-clock .date { color: var(--muted); font-size: max(13px, min(11cqh, 7.4cqw)); margin-top: 4cqh; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
