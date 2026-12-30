@@ -100,6 +100,7 @@ fn d2d() -> Result<(ID3D11Device, ID2D1Device)> {
 impl Painter {
     /// For the thread that runs the strips' windows. It has to read its messages.
     pub fn new() -> Result<Painter> {
+        super::shell::keep_com()?;
         let options = DispatcherQueueOptions { dwSize: std::mem::size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA };
         let queue = unsafe { CreateDispatcherQueueController(options)? };
         let compositor = Compositor::new()?;
@@ -814,5 +815,30 @@ mod tests {
         assert!(near(ends(0, 200.0, 50.0), ((100.0, 50.0), (100.0, 0.0))));
         assert!(near(ends(180, 200.0, 50.0), ((100.0, 0.0), (100.0, 50.0))));
         assert!(near(ends(45, 100.0, 100.0), ((0.0, 100.0), (100.0, 0.0))));
+    }
+
+    /// A dock that is turned off and on again has a new painter on a new thread. When the last
+    /// thread that used COM ends, Windows unloads the compositor, and a painter made after that
+    /// must not use what is left of it. In a program of its own: here other tests keep COM up.
+    #[test]
+    fn a_new_painter_starts_after_everything_else_let_go_of_com() {
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+        const ALONE: &str = "ACE_RIG_PAINTERS_ALONE";
+        if std::env::var_os(ALONE).is_some() {
+            for _ in 0..3 {
+                let one = std::thread::spawn(|| {
+                    unsafe {
+                        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+                    }
+                    drop(Painter::new().unwrap());
+                });
+                one.join().unwrap();
+            }
+            return;
+        }
+        let me = std::thread::current().name().unwrap().to_string();
+        let ran = std::process::Command::new(std::env::current_exe().unwrap()).args([me.as_str(), "--exact", "--test-threads=1"]).env(ALONE, "1").output().unwrap();
+        let said = String::from_utf8_lossy(&ran.stdout);
+        assert!(ran.status.success() && said.contains("1 passed"), "{}: {said}", ran.status);
     }
 }

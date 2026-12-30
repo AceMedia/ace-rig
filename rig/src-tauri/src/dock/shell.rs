@@ -32,6 +32,16 @@ pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
+/// Keeps COM up until Ace Rig ends. To be called before anything of `windows::UI` or
+/// `windows::Media` is made: the windows crate keeps the factory of each such class for ever, but
+/// Windows unloads the library it lies in when the last thread that used COM ends. The next use
+/// would then read memory that is gone.
+pub fn keep_com() -> windows::core::Result<()> {
+    static KEPT: std::sync::OnceLock<windows::core::Result<()>> = std::sync::OnceLock::new();
+    // Never given back, so what it returns is not needed.
+    KEPT.get_or_init(|| unsafe { windows::Win32::System::Com::CoIncrementMTAUsage() }.map(|_| ())).clone()
+}
+
 fn tuple(r: RECT) -> Rect {
     (r.left, r.top, r.right, r.bottom)
 }
