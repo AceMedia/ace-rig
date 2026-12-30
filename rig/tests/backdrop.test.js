@@ -273,10 +273,10 @@ test('with Windows set to reduce motion, the shared scenes still have something 
   for (const name of ['scan', 'trails']) {
     const s = stage(2560, 1440, spaceSource + '\n', { matchMedia: () => ({ matches: true }) });
     s.Backdrop.setRoom(() => ({ eye: [0, 0, 600], panel: SpaceForTests.panel(ROOM[0][2]) }));
-    s.Backdrop.set(name, () => ({ count: 0.1 }));
+    s.Backdrop.set(name);
     const drawn = s.frame();
     if (name === 'scan') assert.ok(drawn.some((d) => d.kind === 'rect' && d.h > 5 && d.y < 190 && d.y + d.h > -190), 'a band is on the main screen');
-    else assert.ok(drawn.some((d) => d.kind === 'arc'), 'the one trail has a head');
+    else assert.ok(drawn.some((d) => d.kind === 'stroke' && d.colour !== '#ff4fd8'), 'a trail is on the main screen');
   }
 });
 
