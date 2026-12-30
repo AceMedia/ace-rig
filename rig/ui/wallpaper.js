@@ -47,5 +47,22 @@ listen('wallpaper', (e) => show(e.payload));
 const askHold = () => invoke('wallpaper_paused').then(hold).catch(() => {});
 listen('wallpaper-pause', askHold);
 askHold();
+// Where this window's screen is in the room, so a scene that can is drawn as one scene across
+// the screens. Asked again when settings change and now and then, since screens come and go.
+let room = null;
+let roomWas = '';
+const askRoom = () => invoke('wallpaper_panel').then((v) => {
+  room = v ? { eye: v.eye, panel: Space.panel(v.screen) } : null;
+  // With Windows set to reduce motion a scene is drawn once, so draw it again for a new place.
+  const now = JSON.stringify(v);
+  if (now !== roomWas && matchMedia('(prefers-reduced-motion: reduce)').matches && scene !== 'none') { const name = scene; scene = ''; setScene(name); }
+  roomWas = now;
+}).catch(() => {});
+Backdrop.setRoom(() => room);
+listen('settings', askRoom);
+listen('wallpaper', askRoom);
+listen('wallpaper-screens', askRoom);
+setInterval(askRoom, 5000);
+askRoom();
 listen('snapshot', (e) => Backdrop.setLoad(e.payload.host_cpu / 100));
 invoke('wallpaper_get').then(show);

@@ -79,6 +79,17 @@ const Backdrop = (() => {
       label: 'Starfield',
       knobs: { strength: 'Brightness', count: 'Number of stars', size: 'Star size', speed: 'Speed', colour: 'Colour of the near stars', colour2: 'Colour of the far stars' },
       draw(c, s, w, h, t, k) {
+        // With a place in the room, this screen is a window onto one sky that every screen
+        // shares: a star that leaves this one comes onto the next. See space.js.
+        if (k.room && typeof Space !== 'undefined') {
+          const scale = Math.max(1, Math.min(w, h) / 900) * k.size, far = k.second2 || k.ink;
+          Space.starsThrough(k.room.panel, k.room.eye, k.wall, k.speed, k.count, (across, down, near) => {
+            c.globalAlpha = k.a(0.4 + 0.6 * near); c.fillStyle = near > 0.7 ? k.accent : far;
+            c.beginPath(); c.arc(across * w, down * h, (0.5 + near * 1.6) * scale, 0, 6.2832); c.fill();
+          });
+          c.globalAlpha = 1;
+          return;
+        }
         const want = starCount(w, h, k.count), stars = s.stars || (s.stars = []);
         while (stars.length < want) stars.push({ x: rand(-1, 1), y: rand(-1, 1), z: rand(0.05, 1) });
         stars.length = want;
@@ -159,6 +170,8 @@ const Backdrop = (() => {
       accent: t.colour || v('--accent') || '#ff4fd8', second: t.colour2 || v('--hot') || '#ffc23d', second2: t.colour2, ink: v('--ink') || '#eeeef0', load,
       speed: t.speed, strength: t.strength, count: t.count, size: t.size,
       a: (alpha) => Math.max(0, Math.min(1, alpha * t.strength)), hex,
+      // This window's screen in the room, when it has one, and the clock every window shares.
+      room: room?.() || null, wall: still.matches ? 0 : Date.now() / 1000,
     };
   }
 
@@ -188,7 +201,7 @@ const Backdrop = (() => {
     return () => { stopped = true; cancelAnimationFrame(raf); c.clearRect(0, 0, canvas.width, canvas.height); };
   }
 
-  let stopMain = null, held = false;
+  let stopMain = null, held = false, room = null;
   return {
     // Holds every scene on its current frame, or lets them move again.
     hold(on) { held = !!on; },
@@ -216,6 +229,9 @@ const Backdrop = (() => {
       const watch = setInterval(() => { if (!canvas.isConnected) { stop(); clearInterval(watch); } }, 2000);
       return canvas;
     },
+    // Tells the scenes where this window's screen is in the room: a function that gives
+    // { eye, panel } as space.js makes them, or nothing for a window that stands alone.
+    setRoom(f) { room = f; },
     setLoad(v) { load = Math.max(0, Math.min(1, v || 0)); },
   };
 })();
