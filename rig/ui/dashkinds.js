@@ -278,7 +278,26 @@ const dashLyricLate = (t) => Math.max(-20, Math.min(20, Math.round(Number(t?.opt
 const dashLyricLateWords = (n) => (n === 0 ? 'In time' : `${Math.abs(n) / 2} s ${n > 0 ? 'later' : 'earlier'}`);
 // What is shown of what was found: lines with a time where the song has them and the player
 // says where it is, lines to read otherwise. Nothing found is nothing shown.
-function dashLyricLines(found, timed) {
+// What was done to find the words of the song in front, in a sentence for the tile's menu.
+// `d` is what the app said of it, none while it was not asked. `at` is how the tile stands:
+// whether a song plays, whether its lyrics are off, whether it is too low for a line, and
+// whether the player says how far the song is.
+function dashLyricWhy(d, at) {
+  if (!at.playing) return 'Nothing with a title is playing.';
+  if (at.off) return 'Lyrics are switched off for this tile.';
+  if (at.low) return 'This tile is too low to show a line, so nothing is asked. Make it taller, or open it full screen.';
+  if (!d) return 'Not asked yet.';
+  const w = d.why || {}, names = `\u201c${w.title || ''}\u201d by \u201c${w.artist || ''}\u201d`;
+  if (w.trouble === 'unnamed') return `The player gives ${w.title ? 'no artist' : 'no title'}, so nothing was asked.`;
+  if (w.trouble === 'off') return `Finding lyrics online is off, and nothing is kept for ${names}.`;
+  if (w.trouble === 'wait') return `lrclib.net asked to be left alone for a while, so ${names} was not asked for.`;
+  if (w.trouble === 'failed') return `lrclib.net could not be reached for ${names}. It is tried again shortly.`;
+  const length = w.seconds ? '' : ' The player gives no length.';
+  if (!d.found) return `${d.from === 'cache' ? 'Asked lrclib.net earlier' : 'Asked lrclib.net'} for ${names}: nothing found.${length}`;
+  const how = { kept: 'Kept on this PC', exact: 'Found on lrclib.net', names: 'Found on lrclib.net by its names alone', search: 'Found on lrclib.net by a search' }[w.how] || 'Found';
+  const kind = d.instrumental ? 'it has no words' : !(d.synced || []).length ? 'words without times' : at.timed ? 'timed lines' : 'timed lines, shown without their times because the player does not say how far the song is';
+  return `${how} for ${names}: ${kind}.${length}`;
+}function dashLyricLines(found, timed) {
   if (!found?.found) return { synced: false, lines: [] };
   if (timed && found.synced?.length) return { synced: true, lines: found.synced };
   const plain = found.plain?.length ? found.plain : (found.synced || []).map((l) => l.text);

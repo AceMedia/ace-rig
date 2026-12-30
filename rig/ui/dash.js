@@ -623,7 +623,7 @@ function lyricsWant(p) {
   if (key === lyr.key && !(key && lyr.at && !lyr.data?.found && Date.now() - lyr.at > 60000)) return;
   lyr = { key, data: key === lyr.key ? lyr.data : null, at: 0 };
   // Not at once: a player names its new song a piece at a time, and the length comes last.
-  if (key) setTimeout(() => { if (lyr.key === key) invoke('lyrics_for', { id: p.id }).then((r) => { if (lyr.key === key) { lyr.data = r; lyr.at = Date.now(); fillMedia(); } }).catch(() => { if (lyr.key === key) lyr.at = Date.now(); }); }, 1500);
+  if (key) setTimeout(() => { if (lyr.key === key) invoke('lyrics_for', { id: p.id }).then((r) => { if (lyr.key === key) { lyr.data = r; lyr.at = Date.now(); fillMedia(); lyricsWhy?.(); } }).catch(() => { if (lyr.key === key) lyr.at = Date.now(); }); }, 1500);
 }
 function lyricsShow(box, t, p) {
   const slot = $('.media-lyrics', box);
@@ -651,6 +651,8 @@ function lyricsShow(box, t, p) {
 function lyricsTick() { if (lyr.data?.found && !document.hidden) for (const t of tilesNow()) if (t.kind === 'media' && boxOf(t)) lyricsShow(boxOf(t), t, (dashOption(t, 'show') === 'one' ? media.slice(0, 1) : media)[0]); }
 // Finding lyrics online is the owner's to switch on, here, where it says what is sent and to whom.
 let lyricsState = null;
+// Writes anew, into the menu that is open, what was done to find the words.
+let lyricsWhy = null;
 let lyricsStateAt = 0;
 function lyricsRows(t, again, x, y) {
   // An answer that comes late draws this tile's menu again only while it is still the one open,
@@ -665,8 +667,17 @@ function lyricsRows(t, again, x, y) {
   const anew = () => { lyr = { key: '', data: null, at: 0 }; fillMedia(); redraw(); };
   const turn = (on) => invoke('lyrics_online_set', { on }).then(() => invoke('lyrics_state')).then((n) => { heard(n); anew(); }).catch((e) => toast(e?.message ?? e, true));
   const shift = (n) => { t.options = { ...t.options, late: Math.max(-20, Math.min(20, n)) }; again(); };
+  // Why there are words or none, for the song in front: said here and written down nowhere.
+  const why = el('p', { class: 'why lyrics-why' });
+  lyricsWhy = () => {
+    if (!why.isConnected) { lyricsWhy = null; return; }
+    const p = (dashOption(t, 'show') === 'one' ? media.slice(0, 1) : media)[0], box = boxOf(t);
+    why.textContent = dashLyricWhy(p && lyr.key === [p.id, p.title, p.artist].join('\n') ? lyr.data : null, { playing: !!(p && p.title), off: dashOption(t, 'lyrics') === false, low: !!box && box.clientHeight <= 150, timed: p?.position_s != null });
+  };
+  setTimeout(() => lyricsWhy?.());
   // Looking online can be switched off, and what was found forgotten, also where the tile shows no lyrics.
   return [
+    why,
     menuRow('Find lyrics online', [menuKey('On', () => turn(true), !!s.online), menuKey('Off', () => turn(false), !s.online)]),
     el('p', { class: 'why' }, `${s.sends} ${s.credit}. ${s.kept} kept on this PC.`),
     menuRow('Lyrics kept', [menuKey('Forget lyrics', () => invoke('lyrics_forget').then(() => invoke('lyrics_state')).then((n) => { heard(n); anew(); }).catch((e) => toast(e?.message ?? e, true)))]),
