@@ -43,6 +43,7 @@ mod taskbar;
 mod tweaks;
 mod update;
 mod wallpaper;
+mod space;
 mod dash;
 mod remote;
 mod win;
@@ -172,6 +173,9 @@ pub struct Settings {
     assist: assist::Assist,
     /// Other computers, watched over SSH.
     remote: remote::Remote,
+    /// Where the screens are in the room.
+    #[serde(deserialize_with = "space::lenient")]
+    space: space::Space,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -212,6 +216,7 @@ impl Default for Settings {
             dash_themes: Vec::new(),
             assist: assist::Assist::default(),
             remote: remote::Remote::default(),
+            space: space::Space::default(),
         }
     }
 }
@@ -452,6 +457,7 @@ fn save_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> 
         s.assist = now.assist.clone();
         s.remote = now.remote.clone();
         s.dictate = now.dictate.clone();
+        s.space = now.space.clone();
         store_settings(&s)?;
         let changed = now.wallpaper != s.wallpaper;
         *now = s.clone();
@@ -535,6 +541,53 @@ fn wallpaper_screens(state: State<AppState>) -> WallpaperScreens {
     WallpaperScreens { screens: monitors::places(), picked }
 }
 
+/// The room for the page that sets it: every screen with its place, and where the person sits.
+#[derive(Serialize)]
+struct SpaceView {
+    on: bool,
+    eye: [f64; 3],
+    screens: Vec<space::Seen>,
+}
+
+#[tauri::command(async)]
+fn space_get(state: State<AppState>) -> SpaceView {
+    let space = state.settings.lock().unwrap().space.clone();
+    SpaceView { on: space.on, eye: space.eye, screens: space.seen(&monitors::places()) }
+}
+
+/// Keeps the room. It has its own command so that a window saving its other settings cannot
+/// put an older room back.
+#[tauri::command]
+fn space_set(app: AppHandle, state: State<AppState>, space: space::Space) -> Result<(), String> {
+    let mut space = space;
+    space.tidy();
+    let s = {
+        let mut now = state.settings.lock().unwrap();
+        let mut s = now.clone();
+        s.space = space;
+        store_settings(&s)?;
+        *now = s.clone();
+        s
+    };
+    let _ = app.emit("settings", s);
+    Ok(())
+}
+
+/// The place in the room of the screen the asking wallpaper window fills, and where the person
+/// sits. Nothing when the room is off, so the window draws its scene on its own as before.
+#[derive(Serialize)]
+struct WallpaperPanel {
+    eye: [f64; 3],
+    screen: space::Seen,
+}
+
+#[tauri::command(async)]
+fn wallpaper_panel(window: tauri::WebviewWindow, state: State<AppState>) -> Option<WallpaperPanel> {
+    let space = state.settings.lock().unwrap().space.clone();
+    let rect = wallpaper::slot(window.label()).and_then(|n| WALLPAPER_ROOMS.lock().unwrap_or_else(|e| e.into_inner()).get(n).copied())?;
+    space.at(rect, &monitors::places()).map(|screen| WallpaperPanel { eye: space.eye, screen })
+}
+
 /// Set once the saved wallpaper has been brought back after the start. Until then the watch
 /// leaves the screens alone.
 static WALLPAPER_UP: AtomicBool = AtomicBool::new(false);
@@ -577,7 +630,11 @@ fn wallpaper_layout(app: &AppHandle) -> Result<(), String> {
             return Err(e);
         }
     }
-    *WALLPAPER_ROOMS.lock().unwrap_or_else(|e| e.into_inner()) = rooms;
+    let moved = std::mem::replace(&mut *WALLPAPER_ROOMS.lock().unwrap_or_else(|e| e.into_inner()), rooms.clone()) != rooms;
+    if moved {
+        // Each window asks again which screen it is on, for its place in the room.
+        let _ = app.emit("wallpaper-screens", ());
+    }
     Ok(())
 }
 
@@ -1958,6 +2015,9 @@ pub fn run() {
             wallpaper_get,
             wallpaper_paused,
             wallpaper_screens,
+            wallpaper_panel,
+            space_get,
+            space_set,
             dash::dash_state,
             dash::dash_set,
             dash::dash_pages,

@@ -7,14 +7,14 @@ const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '..', 'ui', 'backdrop.js'), 'utf8');
 
 // A page with one canvas that notes what is drawn, and frames that come when asked for.
-function stage(w = 2560, h = 1440) {
+function stage(w = 2560, h = 1440, before = '', more = {}) {
   let next = null, now = 0;
   const drawn = [];
   const c = new Proxy({ globalAlpha: 1, fillStyle: '', strokeStyle: '' }, {
     get(o, k) {
       if (k in o) return o[k];
       if (k === 'createRadialGradient' || k === 'createLinearGradient') return () => ({ addColorStop(_, col) { drawn.push({ kind: 'stop', colour: col }); } });
-      if (k === 'arc') return (x, y, r) => drawn.push({ kind: 'arc', r, alpha: o.globalAlpha, colour: o.fillStyle });
+      if (k === 'arc') return (x, y, r) => drawn.push({ kind: 'arc', x, y, r, alpha: o.globalAlpha, colour: o.fillStyle });
       if (k === 'stroke') return () => drawn.push({ kind: 'stroke', alpha: o.globalAlpha, colour: o.strokeStyle, width: o.lineWidth });
       return () => {};
     },
@@ -24,9 +24,9 @@ function stage(w = 2560, h = 1440) {
     matchMedia: () => ({ matches: false }),
     getComputedStyle: () => ({ getPropertyValue: (n) => ({ '--accent': '#ff4fd8', '--hot': '#ffc23d', '--ink': '#eeeef0' }[n] || '') }),
     document: { documentElement: {}, hidden: false, body: { classList: { toggle() {} } }, getElementById: () => canvas, createElement: () => canvas },
-    requestAnimationFrame: (f) => { next = f; return 1; }, cancelAnimationFrame() {}, setInterval: () => 0, clearInterval() {},
+    requestAnimationFrame: (f) => { next = f; return 1; }, cancelAnimationFrame() {}, setInterval: () => 0, clearInterval() {}, ...more,
   };
-  const Backdrop = vm.runInNewContext(source + '\nBackdrop', world);
+  const Backdrop = vm.runInNewContext(before + source + '\nBackdrop', world);
   const frame = () => { drawn.length = 0; now += 40; next(now); return [...drawn]; };
   return { Backdrop, canvas, frame };
 }
@@ -74,4 +74,28 @@ test('every scene has a speed, a strength and a colour to set, and draws at both
     for (const d of drawn) if ('alpha' in d) assert.ok(d.alpha >= 0 && d.alpha <= 1, `${name} alpha`);
   }
   assert.strictEqual(stage().Backdrop.knobs('none').length, 0);
+});
+
+test('with a place in the room, Starfield is one sky across the screens', () => {
+  const space = fs.readFileSync(path.join(__dirname, '..', 'ui', 'space.js'), 'utf8');
+  const clock = { Date: { now: () => 5e9 } };
+  const flat = (x, width) => ({ x, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0, width, height: 300 });
+  const sky = (x, width, px) => {
+    const { Backdrop, frame } = stage(px, 500, space, clock);
+    const Space = vm.runInNewContext(space + '\nSpace');
+    Backdrop.setRoom(() => ({ eye: [0, 0, 600], panel: Space.panel(flat(x, width)) }));
+    Backdrop.set('stars');
+    return frame().filter((d) => d.kind === 'arc' && d.y >= 0 && d.y <= 500);
+  };
+  const whole = sky(0, 1200, 2000), left = sky(-300, 600, 1000), right = sky(300, 600, 1000);
+  const on = (list, from, to) => list.filter((d) => d.x >= from && d.x < to).map((d) => [Math.round(d.x), Math.round(d.y)]);
+  assert.ok(on(whole, 0, 2000).length > 60, 'stars on show');
+  // The left half of the wide screen is the left screen, and the right half the right one.
+  assert.deepStrictEqual(on(left, 0, 1000), on(whole, 0, 1000));
+  assert.deepStrictEqual(on(right, 0, 1000), on(whole, 1000, 2000).map(([x, y]) => [x - 1000, y]));
+  // A window with no place in the room keeps a sky of its own.
+  const { Backdrop, frame } = stage(1000, 500, space, clock);
+  Backdrop.setRoom(() => null);
+  Backdrop.set('stars');
+  assert.ok(frame().some((d) => d.kind === 'arc'));
 });

@@ -123,8 +123,11 @@ const systemPages = {
       pageHead('Explorer and desktop', 'How File Explorer behaves, and what is behind your desktop icons.'),
       tweaksFor('desktop', { empty: 'There is nothing to set here on this PC.', missing: 'Explorer settings need a newer version of Ace Rig.' }),
       el('h2', { class: 'group' }, 'Desktop wallpaper'),
-      el('div', { class: 'card', id: 'wallpaper' }));
+      el('div', { class: 'card', id: 'wallpaper' }),
+      el('h2', { class: 'group' }, 'Screens in the room'),
+      el('div', { class: 'card', id: 'room' }));
     drawWallpaper();
+    Room.show($('#room'));
     readWallpaperScreens();
   },
 
