@@ -15,6 +15,7 @@ pub mod model;
 pub mod pc;
 pub mod pieces;
 pub mod pixels;
+pub mod press;
 pub mod preview;
 pub mod room;
 pub mod scene;
@@ -25,6 +26,8 @@ pub mod towns;
 pub mod visit;
 pub mod weather;
 
+#[cfg(windows)]
+pub mod click;
 #[cfg(windows)]
 pub mod host;
 #[cfg(windows)]

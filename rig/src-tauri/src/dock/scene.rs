@@ -199,6 +199,8 @@ pub struct Group<'a> {
     pub accent: [u8; 3],
     /// How far each cell has jumped inwards. Empty when none does.
     pub lifts: &'a [f32],
+    /// The cell that is being pressed, and how far down it is, 0 to 1.
+    pub press: Option<(usize, f32)>,
     /// The cell the keyboard is on.
     pub chosen: Option<usize>,
     /// Windows' animations are on, so what moves by itself may.
@@ -215,6 +217,15 @@ pub fn around_piece(strip: &layout::Strip, scale: f32, spans: impl Iterator<Item
 /// How high an icon jumps, in parts of its size. Its window has room for that, which is also
 /// enough for the number on its corner.
 pub const JUMP: f32 = 0.35;
+
+/// How far an item goes down under a press, at 100%.
+const PRESS: f32 = 2.0;
+
+/// The same in pixels, `far` of the way there. Down is down on the screen, at whichever edge the
+/// strip is, as the light on the dock comes from above. `room` is what the plate has left there.
+fn sunk(far: f32, scale: f32, room: f32) -> f32 {
+    (PRESS * scale).round().max(1.0).min(room.max(0.0)) * far.clamp(0.0, 1.0)
+}
 
 /// How far a strip has to slide until nothing of it is seen, shadow included.
 pub fn travel(strip: &layout::Strip, halo: f32) -> f32 {
@@ -247,6 +258,16 @@ impl Group<'_> {
             let icon = s.across(s.icon.min(size), size);
             let icon = (icon.0 + lift, icon.1 + lift);
             let solid = if cell.marks.faint { 0.45 } else { 1.0 };
+            let down = match self.press {
+                Some((at, far)) if at == n => sunk(far, self.scale, self.below(cell, span)),
+                _ => 0.0,
+            };
+            // Only what is the item's own goes down. The dots beside it are on the plate.
+            let flat = &place;
+            let place = |along: Span, across: Span| {
+                let r = flat(along, across);
+                (r.0, r.1 + down, r.2, r.3 + down)
+            };
             let mut across = icon;
             match &cell.face {
                 Face::Picture(p) => add(id.clone(), place(span, icon), solid, What::Picture(p.clone())),
@@ -278,7 +299,7 @@ impl Group<'_> {
                     add(id.clone(), place(span, (s.plate().0 + short, s.plate().1 - short)), 0.35, What::Dot(self.ink.colour));
                 }
             }
-            self.dots(&id, cell.marks, span, &place, &mut add);
+            self.dots(&id, cell.marks, span, flat, &mut add);
             if matches!(cell.face, Face::Picture(_)) {
                 self.signs(&id, cell.marks, span, icon, &place, &mut add);
             }
@@ -291,6 +312,20 @@ impl Group<'_> {
         if let Some(span) = self.laid.more {
             add("more".into(), place(span, s.plate()), 1.0, What::Text { lines: vec!["...".into()], size: self.text_size, ink: self.ink.colour, shade: self.ink.shade });
         }
+    }
+
+    /// How much of the plate is below an item. Across the strip that is reckoned from its size at
+    /// rest: an icon that has grown may hang out of the plate already, and goes down all the same.
+    fn below(&self, cell: &Cell, span: Span) -> f32 {
+        let s = self.strip;
+        if matches!(s.edge, Edge::Left | Edge::Right) {
+            return self.laid.span.1 - span.1;
+        }
+        let high = match &cell.face {
+            Face::Text(lines) => lines.len() as f32 * self.text_size * 1.4,
+            _ => s.icon.min(span.1 - span.0),
+        };
+        (s.thickness - high) / 2.0
     }
 
     /// The number on the corner of an icon that is further from the screen edge, and how far
@@ -400,7 +435,7 @@ mod tests {
         let back = plate(skin, 1.0, &|_| None);
         let list: Vec<(&Cell, usize)> = cells.iter().map(|c| (c, 0)).collect();
         let mut out = Vec::new();
-        Group { id: "g", strip: &s, laid: &laid.groups[0], cells: &list, plate: back.as_ref(), pieces: &[], far, scale: 1.0, text_size: 12.0, ink: super::super::ink::PLAIN, inks: &[], accent: [1, 2, 3], lifts: &[], chosen: None, moving: true }.nodes(24.0, &mut out);
+        Group { id: "g", strip: &s, laid: &laid.groups[0], cells: &list, plate: back.as_ref(), pieces: &[], far, scale: 1.0, text_size: 12.0, ink: super::super::ink::PLAIN, inks: &[], accent: [1, 2, 3], lifts: &[], press: None, chosen: None, moving: true }.nodes(24.0, &mut out);
         out
     }
 
@@ -477,7 +512,7 @@ mod tests {
         let laid = s.lay();
         let draw = |lift: f32| {
             let mut out = Vec::new();
-            Group { id: "g", strip: &s, laid: &laid.groups[0], cells: &[(&c, 0)], plate: None, pieces: &[], far: 1.0, scale: 1.0, text_size: 12.0, ink: super::super::ink::PLAIN, inks: &[], accent: [1, 2, 3], lifts: &[lift], chosen: Some(0), moving: true }.nodes(24.0, &mut out);
+            Group { id: "g", strip: &s, laid: &laid.groups[0], cells: &[(&c, 0)], plate: None, pieces: &[], far: 1.0, scale: 1.0, text_size: 12.0, ink: super::super::ink::PLAIN, inks: &[], accent: [1, 2, 3], lifts: &[lift], press: None, chosen: Some(0), moving: true }.nodes(24.0, &mut out);
             out
         };
         let (rest, up) = (draw(0.0), draw(10.0));
@@ -488,13 +523,55 @@ mod tests {
         assert!(ring.0 < icon.0 && ring.1 < icon.1 && ring.2 > icon.2 && ring.3 > icon.3);
     }
 
+    #[test]
+    fn a_press_is_a_little_way_down_and_never_out_of_the_plate() {
+        assert_eq!([sunk(1.0, 1.0, 10.0), sunk(1.0, 1.5, 10.0), sunk(1.0, 2.0, 10.0), sunk(0.5, 1.0, 10.0)], [2.0, 3.0, 4.0, 1.0]);
+        assert_eq!([sunk(0.0, 1.0, 10.0), sunk(1.0, 2.0, 1.5), sunk(1.0, 1.0, 0.0), sunk(1.0, 1.0, -9.0)], [0.0, 1.5, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_pressed_item_goes_down_on_the_screen_at_every_edge_and_alone() {
+        for edge in [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom] {
+            let start = Face::Start(Start { back: Back::Windows, turn_ms: 0, light: None, radius: 0 });
+            let mut cells = [cell("a", 1), cell("b", 1), Cell { face: start, ..cell("c", 1) }, Cell { face: Face::Text(vec!["12:00".into()]), ..cell("d", 0) }];
+            cells[1].marks.badge = 3;
+            let list: Vec<(&Cell, usize)> = cells.iter().map(|c| (c, 0)).collect();
+            let s = strip(edge, &cells);
+            let rest = s.lay().groups[0].clone();
+            let grown = s.grown(&rest, &[true, true, true, false], rest.items[1].unwrap().0 + 20.0, 1.0);
+            assert_ne!(rest, grown);
+            let plate = plate(&back("#ffffff"), 1.0, &|_| None);
+            let draw = |laid: &Laid, press| {
+                let mut out = Vec::new();
+                Group { id: "g", strip: &s, laid, cells: &list, plate: plate.as_ref(), pieces: &[], far: 1.0, scale: 1.0, text_size: 12.0, ink: super::super::ink::PLAIN, inks: &[], accent: [1, 2, 3], lifts: &[], press, chosen: None, moving: true }.nodes(24.0, &mut out);
+                out
+            };
+            for (n, own) in [(0, vec!["g/0-a"]), (1, vec!["g/0-b", "g/0-b/badge", "g/0-b/number"]), (2, vec!["g/0-c", "g/0-c/tile"]), (3, vec!["g/0-d"])] {
+                // The growth under the pointer is as it was, and the press comes on top of it.
+                for laid in [&rest, &grown] {
+                    let (up, down) = (draw(laid, None), draw(laid, Some((n, 1.0))));
+                    assert_eq!(up.len(), down.len());
+                    for (u, d) in up.iter().zip(&down) {
+                        let by = if own.contains(&u.id.as_str()) { 2.0 } else { 0.0 };
+                        assert_eq!(d.rect, (u.rect.0, u.rect.1 + by, u.rect.2, u.rect.3 + by), "{edge:?} {}", u.id);
+                        assert_eq!((&u.id, u.opacity, &u.what), (&d.id, d.opacity, &d.what));
+                    }
+                }
+                let down = draw(&rest, Some((n, 1.0)));
+                let (all, item) = (down[0].rect, down.iter().find(|d| d.id == own[0]).unwrap().rect);
+                // The place of a text is as high as the plate, and its letters are not.
+                assert!(n == 3 || item.3 <= all.3, "{edge:?} {item:?} in {all:?}");
+            }
+        }
+    }
+
     /// The Start key alone, as it is drawn over `ink` with Windows' animations on or off.
     fn start(st: Start, ink: Ink, moving: bool) -> Vec<Node> {
         let c = Cell { face: Face::Start(st), ..cell("start", 0) };
         let s = strip(Edge::Right, std::slice::from_ref(&c));
         let laid = s.lay();
         let mut out = Vec::new();
-        Group { id: "g", strip: &s, laid: &laid.groups[0], cells: &[(&c, 0)], plate: None, pieces: &[], far: 1.0, scale: 1.5, text_size: 12.0, ink, inks: &[], accent: [0, 0x40, 0x80], lifts: &[], chosen: None, moving }.nodes(24.0, &mut out);
+        Group { id: "g", strip: &s, laid: &laid.groups[0], cells: &[(&c, 0)], plate: None, pieces: &[], far: 1.0, scale: 1.5, text_size: 12.0, ink, inks: &[], accent: [0, 0x40, 0x80], lifts: &[], press: None, chosen: None, moving }.nodes(24.0, &mut out);
         out
     }
 
@@ -552,7 +629,7 @@ mod tests {
             let list: Vec<(&Cell, usize)> = cells.iter().map(|c| (c, 0)).collect();
             let draw = |laid: &Laid| {
                 let mut out = Vec::new();
-                Group { id: "g", strip: &s, laid, cells: &list, plate: None, pieces: &[], far: 1.0, scale: 1.0, text_size: 12.0, ink: super::super::ink::PLAIN, inks: &[], accent: [1, 2, 3], lifts: &[], chosen: None, moving: true }.nodes(24.0, &mut out);
+                Group { id: "g", strip: &s, laid, cells: &list, plate: None, pieces: &[], far: 1.0, scale: 1.0, text_size: 12.0, ink: super::super::ink::PLAIN, inks: &[], accent: [1, 2, 3], lifts: &[], press: None, chosen: None, moving: true }.nodes(24.0, &mut out);
                 out
             };
             // The side towards the screen edge, and how far the icon goes from there.

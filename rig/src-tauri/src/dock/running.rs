@@ -578,6 +578,15 @@ fn look(app: &AppHandle) {
 
 fn answer(app: &AppHandle, a: Ask) {
     let done = match a {
+        // The settings may be in use while they are written, so they are read where that may wait.
+        Ask::Click(way) => {
+            let app = app.clone();
+            return click::play(way, move || {
+                let state = app.state::<AppState>();
+                let s = locked(&state.settings);
+                s.click_sounds.then_some(s.click_volume)
+            });
+        }
         Ask::Problem(e) => {
             log(&e);
             *locked(&ERROR) = Some(e);
