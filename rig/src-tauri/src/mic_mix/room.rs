@@ -111,7 +111,8 @@ impl Room {
                     (self.onset, self.loudest) = ((self.mic, self.music), -90.0);
                 } else if (0.15..0.4).contains(&self.since) {
                     self.loudest = self.loudest.max(now);
-                } else if (0.4..0.4 + dt).contains(&self.since) && down > 5.0 && self.loudest < self.onset.0 - 0.6 * down {
+                } else if (0.4..0.4 + dt).contains(&self.since) && down > 5.0 && self.loudest < self.onset.0 - 0.6 * down && self.loudest > self.onset.0 - down - 6.0 {
+                    // Had it gone further down than the music, it was a short sound that is over.
                     self.sure = self.sure.max(self.onset.0 - self.onset.1);
                     *s = s.max(self.sure);
                 }
@@ -210,10 +211,11 @@ pub struct Howl {
     mean: f32,
     even: u32,
     /// How loud the microphone was when that was taken for a howl, and how long ago. A howl gets
-    /// quieter when it is turned down. A fan does not, and is not taken for one again.
+    /// quieter when it is turned down. A fan does not, and is
+    /// not taken for one again unless it gets louder.
     mic: f32,
     asked: Option<(f32, u32)>,
-    fan: bool,
+    fan: f32,
 }
 
 impl Howl {
@@ -246,7 +248,7 @@ impl Howl {
             even: 0,
             mic: 0.0,
             asked: None,
-            fan: false,
+            fan: -200.0,
         }
     }
 
@@ -286,7 +288,9 @@ impl Howl {
         if let Some((was, looks)) = &mut self.asked {
             *looks += 1;
             if *looks as f32 * HOP as f32 / self.hz > 1.0 {
-                self.fan |= mic > *was - 3.0;
+                if mic > *was - 3.0 {
+                    self.fan = self.fan.max(mic);
+                }
                 self.asked = None;
             }
         }
@@ -298,7 +302,7 @@ impl Howl {
         }
         let lasted = |n: u32, secs: f32| n as f32 * HOP as f32 / self.hz >= secs;
         let certain = lasted(self.alone, ALONE) || lasted(self.steady, AMONG) || lasted(self.pressed, PRESSED) || speakers && lasted(self.limited, PRESSED_ROOM);
-        let even = !self.fan && lasted(self.even, EVEN);
+        let even = mic > self.fan + 3.0 && lasted(self.even, EVEN);
         if even && !certain {
             self.asked = Some((mic, 0));
         }

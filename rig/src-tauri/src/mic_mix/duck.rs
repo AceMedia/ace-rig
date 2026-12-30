@@ -201,6 +201,7 @@ impl<S: Sessions, K: Store> Ducker<S, K> {
     /// Puts back what was lost and has turned up again, among `found`.
     fn mend(&mut self, found: &[Found]) {
         let (sessions, held) = (&self.sessions, &self.held);
+        let known: Vec<String> = self.lost.iter().map(|k| k.key.clone()).collect();
         // The newest first: that is the volume Windows remembers of a program.
         self.lost.reverse();
         self.lost.retain(|k| {
@@ -208,8 +209,13 @@ impl<S: Sessions, K: Store> Ducker<S, K> {
             // since.
             let same = found.iter().any(|f| f.key == k.key);
             let mut left = true;
-            for f in found.iter().filter(|f| if same { f.key == k.key } else { f.id == k.id && !k.others.contains(&f.key) }) {
+            for f in found.iter().filter(|f| if same { f.key == k.key } else { f.id == k.id }) {
                 if held.iter().any(|h| h.key == f.key) {
+                    continue;
+                }
+                // One that was there with it has a volume of its own, unless it began again and
+                // took over the low one.
+                if !same && k.others.contains(&f.key) && (known.contains(&f.key) || !sessions.get(&f.key).is_some_and(|v| is_low(v, k.base))) {
                     continue;
                 }
                 match sessions.get(&f.key) {
@@ -224,20 +230,28 @@ impl<S: Sessions, K: Store> Ducker<S, K> {
         self.lost.reverse();
     }
 
+    /// One that began again under its name: what it was given meanwhile went nowhere, and it began
+    /// with the low volume of before. That is not somebody's choice.
+    fn began_again(&mut self, found: &[Found], now: u64) {
+        for f in found.iter().filter(|f| f.again) {
+            let Some(h) = self.held.iter_mut().find(|h| h.key == f.key) else { continue };
+            if let Some(v) = self.sessions.get(&f.key).filter(|v| h.lately(now) && is_low(*v, h.base)) {
+                (h.set, h.low) = (v, Some(now));
+            }
+        }
+    }
+
     /// Sees who plays now: every half second, so that a program that starts in the middle of a
     /// song comes down too.
     pub fn look(&mut self, now: u64) {
         let Some(found) = self.sessions.look(false) else { return };
+        self.began_again(&found, now);
         self.mend(&found);
         for f in &found {
-            let Some(v) = self.sessions.get(&f.key) else { continue };
-            if let Some(h) = self.held.iter_mut().find(|h| h.key == f.key) {
-                // What it was given meanwhile went nowhere, and it began with a low volume.
-                if f.again && h.lately(now) && is_low(v, h.base) {
-                    (h.set, h.low) = (v, Some(now));
-                }
+            if self.held.iter().any(|h| h.key == f.key) {
                 continue;
             }
+            let Some(v) = self.sessions.get(&f.key) else { continue };
             // A new stream of a program that is low starts as low. What it goes back to is what
             // the other one goes back to: the one it is most like, if there are several.
             let near = |h: &&Held| ((h.set - v).abs() * 1e6) as u32;
@@ -323,6 +337,7 @@ impl<S: Sessions, K: Store> Ducker<S, K> {
         self.read(now);
         self.lost.retain(|k| now.saturating_sub(k.at) < MONTH);
         if let Some(found) = self.sessions.look(true) {
+            self.began_again(&found, now);
             self.mend(&found);
         }
         self.write(now);
@@ -934,7 +949,7 @@ mod tests {
     #[test]
     fn a_stream_that_was_there_all_along_says_nothing_about_one_that_went() {
         // Also after a crash, when only the file knows.
-        for crash in [false, true] {
+        for (crash, again) in [(false, false), (true, false), (false, true), (true, true)] {
             let (w, mut d) = with(&[("game#a", 0.8), ("game#b", 0.8)]);
             w.with("game#b", |s| s.sounding = false);
             d.end(0);
@@ -950,6 +965,15 @@ mod tests {
                 d
             };
             assert!(d.waits() && w.at("game#b") == 0.8);
+            // Unless it began again, with the volume that the other left behind.
+            if again {
+                w.gone("game#b");
+                w.add("game#b", 1.0);
+                assert!(w.at("game#b") < 0.3);
+                d.search(6);
+                assert_eq!((w.at("game#b"), d.waits()), (0.8, false));
+                continue;
+            }
             w.add("game#c", 1.0);
             assert!(w.at("game#c") < 0.3);
             d.search(6);
@@ -964,10 +988,14 @@ mod tests {
         let low = w.at("spotify");
         d.step(0.0, 1);
         // All of that went to the old one, and the new one is still low.
-        w.with("spotify", |s| (s.volume, s.again) = (low, true));
-        d.look(1);
-        d.step(0.0, 1);
-        assert_eq!(w.at("spotify"), 0.8);
+        // Whichever look sees it first.
+        for everywhere in [false, true] {
+            w.with("spotify", |s| (s.volume, s.again) = (low, true));
+            if everywhere { d.search(1) } else { d.look(1) }
+            w.with("spotify", |s| s.again = false);
+            d.step(0.0, 1);
+            assert_eq!(w.at("spotify"), 0.8);
+        }
     }
 
     #[test]

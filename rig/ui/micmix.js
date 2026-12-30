@@ -44,7 +44,7 @@ const MicMix = (() => {
       while (v.next) {
         const change = v.change, { keep } = v.next;
         v.next = null; v.change = {}; v.last = Date.now(); v.unsaved = !keep;
-        try { now = await invoke('mic_mix_change', { change, keep, heard: 'monitor' in change ? v.heard : null }); } catch (e) { now = null; toast(e?.message ?? e, true); }
+        try { now = await invoke('mic_mix_change', { change, keep, heard: 'monitor' in change ? v.heard : null }); } catch (e) { now = v.other = null; v.moved = false; toast(e?.message ?? e, true); }
       }
       v.busy = false;
       // What was refused is shown as it is, and not as it was meant.
@@ -55,7 +55,7 @@ const MicMix = (() => {
     const put = (k, to) => { v.set[k] = v.change[k] = to; };
     /** The settings as they are now, from here or from another window. What is still on its way from here is newer. */
     v.take = (now) => {
-      if (v.busy) { v.other = now; return; }
+      if (v.busy) { if (Object.keys(now).length) v.other = now; return; }
       if (v.next || v.timer || Object.keys(v.change).length) return;
       Object.assign(v.set, now);
       v.follow.forEach((f) => f());

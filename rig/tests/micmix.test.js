@@ -11,7 +11,7 @@ const OFF = { phase: 'off', input: '', output: '', latency_ms: null, windows_lis
 const ON = { ...OFF, phase: 'on', input: 'Mic', output: 'Phones', latency_ms: 22.5, output_id: 'p1' };
 const DEVICES = { inputs: [{ id: 'm1', name: 'Mic' }], outputs: [{ id: 'p1', name: 'Phones', usual: true, suggested: 'headphones' }, { id: 'sp', name: 'Speakers', usual: false, suggested: 'speakers' }] };
 
-async function card({ set = SET, state = OFF, start = ON, missing = false, slow = 0 } = {}) {
+async function card({ set = SET, state = OFF, start = ON, missing = false, slow = 0, refuse = false } = {}) {
   const calls = [], heard = {}, toasts = []; set = { ...set };
   const el = (tag, attrs = {}, ...kids) => {
     const e = {
@@ -37,7 +37,7 @@ async function card({ set = SET, state = OFF, start = ON, missing = false, slow 
     invoke: async (name, args) => {
       calls.push([name, args && JSON.parse(JSON.stringify(args))]);
       if (missing) throw 'command mic_mix_settings not found';
-      if (name === 'mic_mix_change') { if (slow) await wait(slow); Object.assign(set, args.change); heard['mic-mix-settings']?.({ payload: { ...set } }); return { ...set }; }
+      if (name === 'mic_mix_change') { if (slow) await wait(slow); if (refuse) throw 'The disk is full.'; Object.assign(set, args.change); heard['mic-mix-settings']?.({ payload: { ...set } }); return { ...set }; }
       return { mic_mix_settings: { ...set }, mic_mix_state: state, mic_mix_devices: DEVICES, mic_mix_start: start, mic_mix_stop: OFF }[name];
     },
   };
@@ -204,6 +204,13 @@ test('what another window changes while something is on its way is not lost', as
   c.heard['mic-mix-settings']({ payload: { ...SET, reverb: true, gate: false, duck: 5 } });
   assert.equal(String(c.named('How far the music goes down while you sing').value), '0');
   await wait(5);
+});
+
+test('a change that is refused is taken back, and the level stands where it is heard', async () => {
+  const c = await card({ set: { ...SET, monitor: 80 }, state: { ...ON, held_low: 20 }, refuse: true, slow: 60 }), s = c.named('How loud you hear yourself');
+  s.value = '21'; s.onchange(); s.onpointerup(); await wait(100);
+  assert.deepEqual(c.toasts, ['The disk is full.']);
+  assert.equal(s.value, '20');
 });
 
 test('a howl under a finger is not undone by what is left of the press', async () => {
