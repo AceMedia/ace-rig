@@ -153,3 +153,17 @@ function dashKeyInk(colour) {
   const n = parseInt(colour.slice(1), 16), lum = (0.299 * (n >> 16) + 0.587 * (n >> 8 & 255) + 0.114 * (n & 255)) / 255;
   return lum > 0.6 ? '#16171a' : '#ffffff';
 }
+// ---------- seen through ----------
+// How see-through tiles can be made from the dashboard's menus, in percent, and how much shade
+// of the page's colour can lie over a background.
+const DASH_GLASS = [[0, 'Solid'], [25, '25%'], [50, '50%'], [75, '75%'], [100, 'Clear']];
+const DASH_VEIL = [[0, 'None'], [20, '20%'], [40, '40%'], [60, '60%'], [80, '80%']];
+// How see-through a tile is: its own amount where it has one, the look's otherwise.
+function dashTileGlass(t, look) {
+  const own = t?.options?.glass;
+  const n = own === '' || own == null ? NaN : Number(own);
+  return Number.isFinite(n) ? Math.min(100, Math.max(0, Math.round(n))) : Math.min(100, Math.max(0, Number(look?.glass) || 0));
+}
+// Whether a tile lets so much through that its words need an edge to be read by. Only where
+// there is something behind the tiles to show.
+const dashTileThin = (t, look) => !!look?.back && dashTileGlass(t, look) >= 60;

@@ -14,9 +14,10 @@ let weatherAt = 0;    // when it was last asked for
 let assist = null;    // Claude and ChatGPT: whether each is open, and the prompts for them
 let assistAt = 0;      // when that was last asked for
 // How it looks: the style, and colours of the user's own where they chose any (dash.css).
-let look = { style: 'dither', accent: '', ground: '', line: '', label: '', data: '', page: '', ink: '', tint: '', key: '', back: '', picture: '', glass: 0 };
+let look = { style: 'dither', accent: '', ground: '', line: '', label: '', data: '', page: '', ink: '', tint: '', key: '', back: '', picture: '', glass: 0, veil: 0 };
 let themes = [];       // looks saved under names
-const BACKS = [['', 'Colour'], ['picture', 'Picture'], ['wallpaper', 'Wallpaper']];
+// 'clear' is nothing at all: the window shows what is behind it, the live wallpaper itself.
+const BACKS = [['', 'Colour'], ['picture', 'Picture'], ['wallpaper', 'Wallpaper'], ['clear', 'See-through']];
 const LOOKS = [['dither', 'Dithered'], ['plain', 'Plain']];
 const COLOURS = [['', 'Theme'], ['#ff4fd8', 'Pink'], ['#f39510', 'Amber'], ['#4ade80', 'Green'], ['#38d6e8', 'Cyan'], ['#6c8cff', 'Blue'], ['#ff5d5d', 'Red'], ['#e8e8e8', 'White']];
 function applyLook() {
@@ -27,10 +28,23 @@ function applyLook() {
   set('--accent', look.accent); set('--accent-text', look.accent); set('--dash-ground', look.ground); set('--dash-line', look.line); set('--dash-label', look.label); set('--dash-data', look.data);
   set('--dash-page', look.page); set('--ink', look.ink); set('--dash-tint', look.tint); set('--dash-key', look.key);
   set('--dash-glass', look.glass ? look.glass + '%' : '');
+  set('--dash-veil', look.back && look.veil ? look.veil + '%' : '');
+  if (look.back) document.body.dataset.back = look.back; else delete document.body.dataset.back;
+  glassMark();
   document.body.toggleAttribute('data-keyed', !!look.key);
   backFollow();
   // Charts draw in the colour themselves.
   if (pages.length) fill();
+}
+// Each tile's own amount of see-through, and whether its words need an edge to be read by.
+function glassMark() {
+  for (const t of pages.length ? tilesNow() : []) {
+    const box = document.querySelector(`.dash-tile[data-tile="${t.id}"]`);
+    if (!box) continue;
+    const own = t.options?.glass;
+    if (own === '' || own == null) box.style.removeProperty('--dash-glass'); else box.style.setProperty('--dash-glass', dashTileGlass(t, look) + '%');
+    box.toggleAttribute('data-thin', dashTileThin(t, look));
+  }
 }
 // What is behind the tiles: the page's colour, a picture from this PC, or the scene the live
 // wallpaper shows now. A wallpaper that is a video is not played twice: the colour stands in.
@@ -976,6 +990,7 @@ function build() {
   const strip = pages.length > 1 ? el('div', { class: 'dash-strip', role: 'img', 'aria-label': `Page ${at + 1} of ${pages.length}: ${p.name}` }, pages.map((_, i) => el('i', { class: i === at ? 'on' : '' }))) : null;
   stage.replaceChildren(grid, ...(arranging ? [arrangeBar(p)] : []), ...(strip ? [strip] : []), ...arrows);
   edgeShow(edge);
+  glassMark();
   drawn = '';
   fill();
   drawKeys();
@@ -998,7 +1013,7 @@ function arrangeTile(p, t, grid) {
   const grip = el('span', { class: 'grip', 'aria-hidden': 'true' });
   const gone = el('button', { type: 'button', class: 'gone', 'aria-label': `Remove ${dashTileName(t)}`, 'data-k': 'arrange-remove-' + t.id, onclick: () => { p.tiles = p.tiles.filter((x) => x !== t); save(); build(); } }, '\u00d7');
   const box = el('div', { class: 'dash-cover', 'data-k': 'arrange-' + t.id, style: place() }, el('span', { class: 'pixel label' }, dashTileName(t)), gone, grip);
-  dashDrag(p, t, box, grip, grid, () => { box.style.cssText = place(); const real = boxOf(t); if (real) real.style.cssText = place(); }, (changed) => { if (changed) { save(); fill(); } });
+  dashDrag(p, t, box, grip, grid, () => { box.style.cssText = place(); const real = boxOf(t); if (real) { real.style.gridColumn = ` / span `; real.style.gridRow = ` / span `; } }, (changed) => { if (changed) { save(); fill(); } });
   return box;
 }
 function arrangeBar(p) {
@@ -1252,7 +1267,9 @@ function tileMenu(t, x, y) {
     : t.kind === 'weather' ? menuRow('Towns', [menuKey('Find a town', () => townFind(t, x, y)), ...(weather?.towns || []).filter((w) => w.own).map((w) => menuKey('Forget ' + w.name, () => invoke('dash_weather_set', { remove: w.id }).then(() => { if (dashOption(t, 'town') === w.id) { t.options = { ...t.options, town: '' }; save(); } return loadWeather(); }).then(() => { build(); tileMenu(t, x, y); }).catch((e) => toast(e?.message ?? e, true))))])
       : t.kind === 'key' ? menuRow('Key', [menuKey('Set up', () => keyWrite(t, deck.find((k) => k.id === t.options?.key), x, y))])
       : t.kind === 'deck' || t.kind === 'assist' ? menuRow('Set up', [menuKey(t.kind === 'deck' ? 'Edit the keys' : 'Edit the prompts', page('dash'))]) : null;
-  openMenu(x, y, dashTileName(t), [own, ...rows,
+  // How see-through this tile is: as the look has it, or an amount of its own.
+  const glass = menuRow('See-through', [menuKey('As the rest', () => set('glass', ''), (t.options?.glass ?? '') === ''), ...DASH_GLASS.map(([v, text]) => menuKey(text, () => set('glass', String(v)), String(t.options?.glass ?? '') === String(v)))]);
+  openMenu(x, y, dashTileName(t), [own, ...rows, glass,
     menuRow('Size', [menuKey('Narrower', size(-1, 0)), menuKey('Wider', size(1, 0)), menuKey('Shorter', size(0, -1)), menuKey('Taller', size(0, 1))]),
     menuRow(null, [menuKey('Arrange', () => arrange(true)), menuKey('Remove', () => { p.tiles = p.tiles.filter((x) => x !== t); save(); build(); }, null, 'close')])]);
   menuOf = { id: t.id, x, y };
@@ -1266,6 +1283,8 @@ function boardMenu(x, y) {
     pages.length > 1 ? menuRow('Page', pages.map((pg, i) => menuKey(pg.name, () => turn(i), i === at))) : null,
     menuRow('Look', LOOKS.map(([v, text]) => menuKey(text, () => setLook({ style: v }).then(() => boardMenu(x, y)), look.style === v))),
     menuRow('Behind', BACKS.filter(([v]) => v !== 'picture' || look.picture).map(([v, text]) => menuKey(text, () => setLook({ back: v }).then(() => boardMenu(x, y)), look.back === v))),
+    menuRow('Tiles', DASH_GLASS.map(([v, text]) => menuKey(text, () => setLook({ glass: v }).then(() => boardMenu(x, y)), (look.glass || 0) === v))),
+    look.back ? menuRow('Shade', DASH_VEIL.map(([v, text]) => menuKey(text, () => setLook({ veil: v }).then(() => boardMenu(x, y)), (look.veil || 0) === v))) : null,
     themes.length ? menuRow('Theme', themes.map((t) => menuKey(t.name, () => setLook(t.look).then(() => boardMenu(x, y)), JSON.stringify(t.look) === JSON.stringify(look)))) : null,
     menuRow(null, [menuKey('Colours', () => coloursMenu(x, y)), game ? menuKey('Game view', () => { gameView = true; build(); loadGpu(); }) : null, menuKey('Arrange', () => arrange(true)), menuKey('Dashboard page', () => { closeMenu(); invoke('show_main', { tab: 'dash' }).catch((e) => toast(e, true)); })])]);
   menuOf = { x, y };

@@ -191,14 +191,22 @@ pub struct Look {
     pub back: String,
     /// The picture for the "picture" background: a file on this PC.
     pub picture: String,
-    /// How see-through the tiles are, in percent, so that the background shows.
+    /// How see-through the tiles are, in percent, so that the background shows. A tile may have
+    /// an amount of its own, in its option "glass".
     pub glass: u8,
+    /// How much of the page's colour lies over a background that is not the colour, in percent:
+    /// a shade that keeps what is on the tiles readable.
+    pub veil: u8,
 }
 
-/// Behind the tiles: the page's colour, a picture, or the scene the live wallpaper shows.
-pub const BACKS: [&str; 3] = ["", "picture", "wallpaper"];
-/// A tile is never so see-through that it cannot be read.
-pub const GLASS_MOST: u8 = 80;
+/// Behind the tiles: the page's colour, a picture, the scene the live wallpaper shows drawn
+/// again on the page, or nothing at all ("clear"), so that the window is see-through to what is
+/// behind it on its screen: the wallpaper itself, in step with the other screens.
+pub const BACKS: [&str; 4] = ["", "picture", "wallpaper", "clear"];
+/// The shade over a background, at most: some of the background always shows.
+pub const VEIL_MOST: u8 = 90;
+/// A tile may be wholly see-through: its words, charts, keys and edge stay.
+pub const GLASS_MOST: u8 = 100;
 const PICTURES: [(&str, &str); 6] = [(".png", "image/png"), (".jpg", "image/jpeg"), (".jpeg", "image/jpeg"), (".webp", "image/webp"), (".bmp", "image/bmp"), (".gif", "image/gif")];
 const PICTURE_MOST: u64 = 12 * 1024 * 1024;
 pub const THEMES_MOST: usize = 12;
@@ -253,7 +261,7 @@ pub const STYLES: [&str; 2] = ["dither", "plain"];
 impl Default for Look {
     fn default() -> Look {
         let none = String::new;
-        Look { style: STYLES[0].into(), accent: none(), ground: none(), line: none(), label: none(), data: none(), page: none(), ink: none(), tint: none(), key: none(), back: none(), picture: none(), glass: 0 }
+        Look { style: STYLES[0].into(), accent: none(), ground: none(), line: none(), label: none(), data: none(), page: none(), ink: none(), tint: none(), key: none(), back: none(), picture: none(), glass: 0, veil: 0 }
     }
 }
 
@@ -278,6 +286,7 @@ impl Look {
             self.back.clear();
         }
         self.glass = self.glass.min(GLASS_MOST);
+        self.veil = self.veil.min(VEIL_MOST);
         self
     }
 }
@@ -286,9 +295,27 @@ pub fn look_lenient<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Look, D::E
     Ok(serde_json::from_value::<Look>(serde_json::Value::deserialize(d)?).unwrap_or_default().tidy())
 }
 
+/// `--dash-back clear` (or another of `BACKS`) shows the dashboard with that behind its tiles
+/// for this run, for testing. It is never written to the settings.
+fn tried_back() -> Option<&'static str> {
+    static TRIED: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
+    *TRIED.get_or_init(|| {
+        let word = std::env::args().skip_while(|a| a != "--dash-back").nth(1)?;
+        BACKS.iter().copied().find(|b| *b == word && *b != "picture")
+    })
+}
+
+/// The look as the dashboard is to show it now.
+fn shown(mut look: Look) -> Look {
+    if let Some(back) = tried_back() {
+        look.back = back.into();
+    }
+    look
+}
+
 #[tauri::command]
 pub fn dash_look(app: AppHandle) -> Look {
-    app.state::<AppState>().settings.lock().unwrap().dash_look.clone()
+    shown(app.state::<AppState>().settings.lock().unwrap().dash_look.clone())
 }
 
 /// The look, from the Dashboard page or from the dashboard's own menu. Both hear it as the
@@ -298,15 +325,24 @@ pub fn dash_look_set(app: AppHandle, window: WebviewWindow, look: Look) -> Resul
     if window.label() != LABEL {
         crate::only_main(&window)?;
     }
-    let look = look.tidy();
+    let mut look = look.tidy();
     {
         let st = app.state::<AppState>();
         let mut s = st.settings.lock().unwrap();
+        // In a run that tries a background, the pages hold the tried one and would hand it back
+        // with any other change: what is stored keeps the background it had.
+        if tried_back().is_some() {
+            look.back = s.dash_look.back.clone();
+        }
         let before = std::mem::replace(&mut s.dash_look, look.clone());
         if let Err(e) = crate::store_settings(&s) {
             s.dash_look = before;
             return Err(e);
         }
+    }
+    let look = shown(look);
+    if let Some(w) = app.get_webview_window(LABEL) {
+        os::clear(&w, look.back == "clear");
     }
     let _ = app.emit("dash-look", &look);
     Ok(look)
@@ -515,6 +551,11 @@ fn note(what: &str) {
     }
 }
 
+/// Whether the look has nothing behind the tiles, so that the window is to be seen through.
+fn clear(app: &AppHandle) -> bool {
+    dash_look(app.clone()).back == "clear"
+}
+
 fn open(app: &AppHandle) -> Result<WebviewWindow, String> {
     tauri::WebviewWindowBuilder::new(app, LABEL, tauri::WebviewUrl::App("dash.html".into()))
         .title("Ace Rig dashboard")
@@ -524,6 +565,9 @@ fn open(app: &AppHandle) -> Result<WebviewWindow, String> {
         .skip_taskbar(true)
         .focused(false)
         .visible(false)
+        // So that a look with nothing behind the tiles shows what is behind the window. The page
+        // paints its own colour for every other look.
+        .transparent(true)
         .build()
         .map_err(|e| e.to_string())
 }
@@ -542,12 +586,13 @@ fn sync(app: &AppHandle) {
             note(if d.on { "its screen is away, closed" } else { "off" });
         }
         (None, None) => {}
-        (Some(r), Some(w)) => os::place(&w, r, false),
+        (Some(r), Some(w)) => { os::place(&w, r, false); os::clear(&w, clear(app)); }
         (Some(r), None) => match open(app) {
             Ok(w) => {
                 os::place(&w, r, true);
                 // Coming onto a screen with another scaling, Windows may have resized it.
                 os::place(&w, r, false);
+                os::clear(&w, clear(app));
                 note(&format!("on, at {r:?}"));
             }
             Err(e) => note(&format!("the window could not be made: {e}")),
@@ -594,9 +639,10 @@ mod os {
     use super::Rect;
     use tauri::WebviewWindow;
     use windows_sys::Win32::Foundation::{HWND, RECT};
+    use windows_sys::Win32::Graphics::Gdi::{RedrawWindow, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, IsWindowVisible, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_BOTTOM, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE,
-        WS_EX_NOACTIVATE,
+        GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, IsWindowVisible, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_BOTTOM, LWA_ALPHA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        SW_SHOWNOACTIVATE, WS_EX_LAYERED, WS_EX_NOACTIVATE,
         WS_EX_TOOLWINDOW,
     };
 
@@ -622,11 +668,40 @@ mod os {
         }
     }
 
+    /// Marks the window as one that may be seen through, or as a solid one again. The mark is
+    /// what tells the live wallpaper, and the browser that draws it, that this window hides
+    /// nothing: without it the wallpaper stops under a window that covers its screen. It still
+    /// takes every touch and click, on a tile or between them.
+    pub fn clear(w: &WebviewWindow, on: bool) {
+        let Ok(h) = w.hwnd() else { return };
+        let h = h.0 as HWND;
+        let _one = STYLE.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe {
+            let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+            let want = if on { ex | WS_EX_LAYERED as isize } else { ex & !(WS_EX_LAYERED as isize) };
+            if want != ex {
+                SetWindowLongPtrW(h, GWL_EXSTYLE, want);
+                if on {
+                    // A layered window is not drawn until it is told how: whole, as it is.
+                    SetLayeredWindowAttributes(h, 0, 255, LWA_ALPHA);
+                } else {
+                    // One that stops being layered is drawn anew, with all that is in it.
+                    RedrawWindow(h, std::ptr::null(), std::ptr::null_mut(), RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
+                }
+            }
+        }
+    }
+
+    /// The window's styles are read, changed and written whole, from more than one thread: one
+    /// at a time, so that no change is lost.
+    static STYLE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// Lets the window take the keyboard and brings it to the front, or makes it again a window
     /// that never takes it, below the others. Says whether it has the keyboard afterwards.
     pub fn keyboard(w: &WebviewWindow, on: bool) -> bool {
         let Ok(h) = w.hwnd() else { return false };
         let h = h.0 as HWND;
+        let _one = STYLE.lock().unwrap_or_else(|e| e.into_inner());
         unsafe {
             let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
             if on {
@@ -645,6 +720,7 @@ mod os {
 #[cfg(not(windows))]
 mod os {
     pub fn place(_w: &tauri::WebviewWindow, _r: super::Rect, _first: bool) {}
+    pub fn clear(_w: &tauri::WebviewWindow, _on: bool) {}
     pub fn keyboard(_w: &tauri::WebviewWindow, _on: bool) -> bool {
         false
     }
@@ -691,6 +767,14 @@ mod tests {
         assert_eq!((l.back.as_str(), l.picture.as_str()), ("", ""));
         assert_eq!(Look { back: "video".into(), ..Look::default() }.tidy().back, "");
         assert_eq!(Look { back: "wallpaper".into(), ..Look::default() }.tidy().back, "wallpaper");
+        // Nothing behind the tiles at all, tiles that may be wholly see-through, and a shade
+        // that always leaves some of the background.
+        let l = Look { back: "clear".into(), glass: 200, veil: 200, ..Look::default() }.tidy();
+        assert_eq!((l.back.as_str(), l.glass, l.veil), ("clear", 100, VEIL_MOST));
+        // A look saved before there was a shade has none.
+        assert_eq!(serde_json::from_str::<Look>(r#"{"style":"plain","glass":40}"#).unwrap().tidy().veil, 0);
+        // A window marked as layered is one the wallpaper does not stop under.
+        assert!(crate::wallpaper::see_through(0x0008_0000));
         assert_eq!((picture_kind("a.PNG"), picture_kind("a.png.exe"), picture_kind("a.webp")), (Some("image/png"), None, Some("image/webp")));
         assert_eq!((base64(b""), base64(b"f"), base64(b"fo"), base64(b"foo"), base64(b"foob")), ("".into(), "Zg==".into(), "Zm8=".into(), "Zm9v".into(), "Zm9vYg==".to_string()));
         // Themes: named, one of each name, their looks tidied, and no more than there is room for.

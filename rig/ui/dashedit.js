@@ -312,7 +312,7 @@ function lookRows() {
     return el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, label), el('div', { class: 'help' }, help + (dashLook[name] ? '' : ' Now the theme\u2019s own.'))),
       el('div', { class: 'actions end' }, input, dashLook[name] ? cassette(key('Theme\u2019s own', () => lookSave({ [name]: '' }), 'btn-ghost')) : null));
   };
-  const back = el('div', { class: 'chooser' }, cassette([['', 'Colour'], ['picture', 'Picture'], ['wallpaper', 'Wallpaper']].map(([v, text]) => {
+  const back = el('div', { class: 'chooser' }, cassette([['', 'Colour'], ['picture', 'Picture'], ['wallpaper', 'Wallpaper'], ['clear', 'See-through']].map(([v, text]) => {
     const b = key(text, () => { if (v === 'picture' && !file.value.trim()) { toast('Type the full path of a picture first.', true); return; } lookSave(v === 'picture' ? { back: v, picture: file.value.trim() } : { back: v }); });
     b.setAttribute('aria-pressed', String((dashLook.back || '') === v));
     return b;
@@ -320,8 +320,10 @@ function lookRows() {
   const file = el('input', { type: 'text', 'data-ace': true, value: dashLook.picture || '', placeholder: 'D:\\Pictures\\sky.jpg', 'aria-label': 'Picture file', spellcheck: 'false', 'data-k': 'look-picture' });
   const usePicture = () => { if (file.value.trim()) lookSave({ back: 'picture', picture: file.value.trim() }).then(() => { if (dashLook.back !== 'picture') toast('That is not a picture Ace Rig can show (.png, .jpg, .webp, .bmp or .gif).', true); }); };
   file.onkeydown = (e) => { if (e.key === 'Enter') usePicture(); };
-  const glass = el('input', { type: 'range', 'data-ace': true, min: '0', max: '80', step: '5', value: String(dashLook.glass || 0), 'aria-label': 'How see-through the tiles are', 'data-k': 'look-glass' });
+  const glass = el('input', { type: 'range', 'data-ace': true, min: '0', max: '100', step: '5', value: String(dashLook.glass || 0), 'aria-label': 'How see-through the tiles are', 'data-k': 'look-glass' });
   glass.addEventListener('change', () => lookSave({ glass: Number(glass.value) }));
+  const veil = el('input', { type: 'range', 'data-ace': true, min: '0', max: '90', step: '5', value: String(dashLook.veil || 0), 'aria-label': 'How much shade lies over the background', 'data-k': 'look-veil' });
+  veil.addEventListener('change', () => lookSave({ veil: Number(veil.value) }));
   const saved = dashThemes.map((t) => { const b = key(t.name, () => lookSave(t.look)); b.setAttribute('aria-pressed', String(JSON.stringify(t.look) === JSON.stringify(dashLook))); return b; });
   const now = dashThemes.find((t) => JSON.stringify(t.look) === JSON.stringify(dashLook));
   const themeSet = (name, remove) => invoke('dash_theme_set', { name, remove }).then((t) => { dashThemes = t; dashRedraw(); }).catch((e) => toast(e?.message ?? e, true));
@@ -341,10 +343,11 @@ function lookRows() {
       colour('key', 'Keys', 'The faces of the keys.')),
     el('h2', { class: 'group', id: 'dash-behind' }, 'Behind the tiles'),
     el('div', { class: 'card' },
-      el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, 'Background'), el('div', { class: 'help' }, 'A colour, a picture from this PC, or the scene the live wallpaper shows now, drawn again behind the tiles. A wallpaper that is a video is not played a second time: the colour stands in for it.')), back),
+      el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, 'Background'), el('div', { class: 'help' }, 'A colour, a picture from this PC, or the scene the live wallpaper shows now, drawn again behind the tiles. A wallpaper that is a video is not played a second time: the colour stands in for it. See-through draws nothing: the dashboard shows what is behind it on its screen, which is the live wallpaper itself, in step with the other screens.')), back),
       colour('page', 'Page colour', 'The page behind the tiles, and around a picture that does not fill it.'),
       el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, 'Picture'), el('div', { class: 'help' }, 'The full path of a .png, .jpg, .webp, .bmp or .gif file, 12 MB at most. Press Enter to use it. It is read from the disk and goes nowhere.')), file),
-      el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, 'See-through tiles'), el('div', { class: 'help' }, 'How much of the background shows through each tile. None at the left.')), glass)),
+      el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, 'See-through tiles'), el('div', { class: 'help' }, 'How much of the background shows through each tile. None at the left, all of it at the right: the words, charts, keys and edges stay as they are. A tile can have an amount of its own, from its menu on the dashboard.')), glass),
+      el('div', { class: 'field' }, el('div', {}, el('div', { class: 'name' }, 'Shade'), el('div', { class: 'help' }, 'How much of the page colour lies over a background that is not the colour, so that the tiles are easier to read. None at the left.')), veil)),
     el('h2', { class: 'group', id: 'dash-themes' }, 'Themes'),
     el('div', { class: 'card' },
       el('div', { class: 'field stack' }, el('div', {}, el('div', { class: 'name' }, 'Saved themes'), el('div', { class: 'help' }, saved.length ? 'Press one to use it. They are in the dashboard\u2019s own menu too.' : 'None yet. Set the colours and the background as you like them, then save them under a name.')),

@@ -331,7 +331,15 @@ body.dash #backdrop { position: fixed; inset: 0; width: 100%; height: 100%; disp
 body.dash:not(.has-backdrop) #backdrop { display: none; }
 body.dash .dash-page { position: relative; z-index: 1; }
 body.dash[data-look="plain"] .dash-tile.card { background: color-mix(in srgb, var(--dash-ground, var(--bg-2)) var(--dash-solid), transparent); }
-body.dash[data-look="dither"] .dash-tile.card { background: color-mix(in srgb, var(--dash-line, var(--hairline)) var(--dash-solid), transparent); }
+/* A tile may have an amount of its own, so what is left solid is worked out on the tile. */
+body.dash .dash-tile { --dash-solid: calc(100% - var(--dash-glass, 0%)); }
+/* The line round a dithered tile is drawn as a line, along the four edges and the two cut
+   corners, so that it stays whole however see-through the ground inside it is. */
+body.dash[data-look="dither"] .dash-tile.card { --l: var(--dash-line, var(--hairline)); background:
+  linear-gradient(var(--l) 0 0) top / 100% 2px no-repeat, linear-gradient(var(--l) 0 0) bottom / 100% 2px no-repeat,
+  linear-gradient(var(--l) 0 0) left / 2px 100% no-repeat, linear-gradient(var(--l) 0 0) right / 2px 100% no-repeat,
+  linear-gradient(to bottom right, transparent calc(50% - 3px), var(--l) calc(50% - 3px), var(--l) 50%, transparent 50%) top left / 15px 15px no-repeat,
+  linear-gradient(to top left, transparent calc(50% - 3px), var(--l) calc(50% - 3px), var(--l) 50%, transparent 50%) bottom right / 15px 15px no-repeat; }
 body.dash[data-look="dither"] .dash-tile.card::before { background: color-mix(in srgb, var(--dash-ground, var(--bg-2)) var(--dash-solid), transparent); }
 body.dash[data-look="dither"] .dash-tile.card::after { background: linear-gradient(var(--dash-label, #ff7a45) 0 0) right 18px top 0 / 28px 4px no-repeat, color-mix(in srgb, var(--dash-tint, var(--accent)) 34%, transparent); }
 /* Key faces of the user's own colour. A chosen or held-down key keeps its own. */
@@ -410,3 +418,19 @@ body.dash .dash-tile.kind-key .ace-cassette > .cassette-aperture > .btn.btn.own-
 /* Save stays in reach where the menu is taller than the screen and scrolls. */
 .dash-menu .key-save { position: sticky; bottom: -12px; padding: 8px 0 12px; margin-bottom: -12px; background: var(--bg-2); z-index: 1; }
 body.dash .dash-menu .chip-key .key-icon { font-size: 24px; }
+/* ---------- seen through ----------
+   body[data-back] says what is behind the tiles. With "clear" the page paints nothing there, and
+   the window shows what is behind it on its screen: the live wallpaper itself. --dash-veil is a
+   shade of the page's colour over any background that is not the colour, and a tile that lets
+   most of the background through gives its words an edge of that colour to be read by. */
+html:has(> body.dash[data-back="clear"]), body.dash[data-back="clear"] { background: transparent !important; }
+body.dash[data-back]::after { content: ""; position: fixed; inset: 0; z-index: 0; pointer-events: none; background: var(--dash-page, var(--bg)); opacity: var(--dash-veil, 0%); }
+/* The well of a chart on the plain look is as see-through as its tile. */
+body.dash[data-look="plain"] .kind-chart .plot canvas { background: color-mix(in srgb, var(--below) var(--dash-solid), transparent); }
+/* The backing of a chart's words thins with its tile, and the words keep an edge. */
+body.dash .kind-chart .chart-words { background: linear-gradient(to bottom, color-mix(in srgb, var(--dash-ground, var(--bg-2)) calc(var(--dash-solid) * 0.86), transparent) 62%, transparent); }
+body.dash[data-look="dither"] .kind-chart .chart-words { background: linear-gradient(to bottom, transparent 6px, color-mix(in srgb, var(--dash-ground, var(--bg-2)) calc(var(--dash-solid) * 0.86), transparent) 6px, color-mix(in srgb, var(--dash-ground, var(--bg-2)) calc(var(--dash-solid) * 0.86), transparent) 62%, transparent); }
+body.dash[data-back] .dash-tile[data-thin] .chart-words { text-shadow: 0 0 3px var(--dash-page, var(--bg)), 0 0 7px var(--dash-page, var(--bg)), 0 1px 2px var(--dash-page, var(--bg)); }
+/* What has a solid ground of its own needs no edge. */
+body.dash[data-back] .dash-tile[data-thin] :is(.term-screen, .cal-day.today) { text-shadow: none; }
+body.dash[data-back] .dash-tile[data-thin] { text-shadow: 0 0 3px var(--dash-page, var(--bg)), 0 0 7px var(--dash-page, var(--bg)), 0 1px 2px var(--dash-page, var(--bg)); }
