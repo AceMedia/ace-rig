@@ -72,8 +72,68 @@ pub struct Seen {
     /// Placed by the user. Otherwise it is where Windows has it.
     pub set: bool,
     pub main: bool,
+    /// Where its width and height come from: "set" by the user, "screen" when the screen
+    /// itself says how big it is, or "guessed" at 96 pixels to the inch.
+    pub sized: &'static str,
+    /// The pixels it has across and down. Nothing for a screen that is away.
+    pub pixels: (i32, i32),
     #[serde(flatten)]
     pub panel: Panel,
+}
+
+/// Asked for a screen's real size by its id: the lit width and height in millimetres, when
+/// the screen says. `reported` is the real one; tests have their own.
+pub type Sizes<'a> = &'a dyn Fn(&str) -> Option<(f64, f64)>;
+
+/// The lit size a screen gives in its own description of itself (its EDID), in millimetres.
+/// The exact figures of its preferred picture are used when it has them, else the whole
+/// centimetres of its summary. Nothing for a projector and others that give no size.
+pub fn edid_size(edid: &[u8]) -> Option<(f64, f64)> {
+    if edid.len() < 128 || edid[..8] != [0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0] {
+        return None;
+    }
+    let fits = |w: f64, h: f64| (w >= WIDTHS.0 && h >= WIDTHS.0 && w <= 5000.0 && h <= 5000.0).then_some((w, h));
+    // The first detailed timing: a pixel clock that is not zero marks it as one.
+    let exact = (edid[54] != 0 || edid[55] != 0)
+        .then(|| (f64::from(u16::from(edid[66]) | (u16::from(edid[68] >> 4) << 8)), f64::from(u16::from(edid[67]) | (u16::from(edid[68] & 0x0f) << 8))))
+        .and_then(|(w, h)| fits(w, h));
+    exact.or_else(|| fits(f64::from(edid[21]) * 10.0, f64::from(edid[22]) * 10.0))
+}
+
+/// Where Windows keeps what a screen says of itself, from the screen's lasting id
+/// (`\\?\DISPLAY#maker#instance#{...}`).
+fn edid_key(id: &str) -> Option<String> {
+    let mut parts = id.trim_start_matches(r"\\?\").split('#');
+    let (kind, maker, instance) = (parts.next()?, parts.next()?, parts.next()?);
+    let plain = |s: &str| !s.is_empty() && s.len() < 100 && !s.contains(['\\', '/']);
+    (kind.eq_ignore_ascii_case("DISPLAY") && plain(maker) && plain(instance)).then(|| format!(r"SYSTEM\CurrentControlSet\Enum\DISPLAY\{maker}\{instance}\Device Parameters"))
+}
+
+/// The size the connected screen with this id says it has. Read once for each screen and
+/// remembered: it is asked for many times a second while a screen is being dragged.
+pub fn reported(id: &str) -> Option<(f64, f64)> {
+    static KNOWN: std::sync::Mutex<BTreeMap<String, Option<(f64, f64)>>> = std::sync::Mutex::new(BTreeMap::new());
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(size) = known.get(id) {
+        return *size;
+    }
+    let size = edid_key(id).and_then(|key| read_edid(&key)).and_then(|bytes| edid_size(&bytes));
+    if known.len() < 4 * MOST {
+        known.insert(id.to_string(), size);
+    }
+    size
+}
+
+#[cfg(windows)]
+fn read_edid(key: &str) -> Option<Vec<u8>> {
+    use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ};
+    let key = winreg::RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(key, KEY_READ).ok()?;
+    key.get_raw_value("EDID").ok().map(|v| v.bytes)
+}
+
+#[cfg(not(windows))]
+fn read_edid(_key: &str) -> Option<Vec<u8>> {
+    None
 }
 
 fn within(v: f64, low: f64, high: f64, or: f64) -> f64 {
@@ -118,47 +178,55 @@ impl Space {
 
     /// Every screen with its place: the connected ones in the order Windows gives them, then
     /// the placed ones that are away.
-    pub fn seen(&self, places: &[Place]) -> Vec<Seen> {
+    pub fn seen(&self, places: &[Place], sizes: Sizes) -> Vec<Seen> {
         let mut out: Vec<Seen> = places
             .iter()
             .map(|p| {
                 let kept = self.screens.get(&p.id);
-                let mut panel = kept.cloned().unwrap_or_else(|| own(p, places));
+                let mut panel = kept.cloned().unwrap_or_else(|| own(p, places, sizes));
                 panel.name = p.name.clone();
-                Seen { id: p.id.clone(), here: true, set: kept.is_some(), main: p.main, panel }
+                let sized = if kept.is_some() { "set" } else if sizes(&p.id).is_some() { "screen" } else { "guessed" };
+                Seen { id: p.id.clone(), here: true, set: kept.is_some(), main: p.main, sized, pixels: (p.rect.2 - p.rect.0, p.rect.3 - p.rect.1), panel }
             })
             .collect();
         for (id, panel) in &self.screens {
             if !places.iter().any(|p| &p.id == id) {
-                out.push(Seen { id: id.clone(), here: false, set: true, main: false, panel: panel.clone() });
+                out.push(Seen { id: id.clone(), here: false, set: true, main: false, sized: "set", pixels: (0, 0), panel: panel.clone() });
             }
         }
         out
     }
 
     /// The place of the screen that fills `rect`, when the room is in use.
-    pub fn at(&self, rect: (i32, i32, i32, i32), places: &[Place]) -> Option<Seen> {
+    pub fn at(&self, rect: (i32, i32, i32, i32), places: &[Place], sizes: Sizes) -> Option<Seen> {
         if !self.on {
             return None;
         }
         let id = &places.iter().find(|p| p.rect == rect)?.id;
-        self.seen(places).into_iter().find(|s| &s.id == id)
+        self.seen(places, sizes).into_iter().find(|s| &s.id == id)
     }
 }
 
-/// Where the Windows arrangement puts a screen: flat on the wall, a pixel 1/96 inch, measured
-/// from the middle of the main screen.
-pub fn own(place: &Place, places: &[Place]) -> Panel {
+/// Where the Windows arrangement puts a screen: flat on the wall, measured from the middle of
+/// the main screen. It is as big as it says it is, or a pixel is 1/96 inch when it does not
+/// say. Screens that touch in the Windows arrangement touch in the room, whatever their sizes:
+/// the way between two middles is measured half in the one screen's pixels and half in the
+/// other's.
+pub fn own(place: &Place, places: &[Place], sizes: Sizes) -> Panel {
     let middle = |r: (i32, i32, i32, i32)| ((r.0 + r.2) as f64 / 2.0, (r.1 + r.3) as f64 / 2.0);
-    let main = places.iter().find(|p| p.main).or(places.first()).map(|p| middle(p.rect)).unwrap_or((0.0, 0.0));
-    let (cx, cy) = middle(place.rect);
+    let pixels = |r: (i32, i32, i32, i32)| (f64::from(r.2 - r.0).max(1.0), f64::from(r.3 - r.1).max(1.0));
+    let real = |p: &Place| sizes(&p.id).unwrap_or_else(|| (pixels(p.rect).0 * MM_PER_PIXEL, pixels(p.rect).1 * MM_PER_PIXEL));
+    let first = places.iter().find(|p| p.main).or(places.first()).unwrap_or(place);
+    let (main, (cx, cy)) = (middle(first.rect), middle(place.rect));
+    let ((mw, mh), (pw, ph)) = (pixels(first.rect), pixels(place.rect));
+    let ((mrw, mrh), (width, height)) = (real(first), real(place));
     let mut panel = Panel {
         name: place.name.clone(),
-        x: (cx - main.0) * MM_PER_PIXEL,
+        x: (cx - main.0) * (mrw + width) / (mw + pw),
         // Windows counts down the screen, the room counts up.
-        y: (main.1 - cy) * MM_PER_PIXEL,
-        width: (place.rect.2 - place.rect.0) as f64 * MM_PER_PIXEL,
-        height: (place.rect.3 - place.rect.1) as f64 * MM_PER_PIXEL,
+        y: (main.1 - cy) * (mrh + height) / (mh + ph),
+        width,
+        height,
         ..Default::default()
     };
     panel.tidy();
@@ -194,9 +262,66 @@ mod tests {
         (a - b).abs() < 0.01
     }
 
+    /// No screen says how big it is.
+    fn none(_: &str) -> Option<(f64, f64)> {
+        None
+    }
+
+    /// What a screen says of itself, with the given sizes in it.
+    fn edid(cm: (u8, u8), mm: Option<(u16, u16)>) -> Vec<u8> {
+        let mut e = vec![0u8; 128];
+        e[..8].copy_from_slice(&[0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0]);
+        (e[21], e[22]) = cm;
+        if let Some((w, h)) = mm {
+            (e[54], e[55]) = (0x1d, 0x56);
+            (e[66], e[67], e[68]) = (w as u8, h as u8, (((w >> 8) as u8) << 4) | (h >> 8) as u8);
+        }
+        e
+    }
+
+    #[test]
+    fn a_screen_says_how_big_it_is() {
+        assert_eq!(edid_size(&edid((60, 34), Some((597, 336)))), Some((597.0, 336.0)), "to the millimetre when it gives that");
+        assert_eq!(edid_size(&edid((60, 34), None)), Some((600.0, 340.0)), "else in whole centimetres");
+        assert_eq!(edid_size(&edid((0, 0), None)), None, "a projector gives nothing");
+        assert_eq!(edid_size(&edid((16, 9), Some((16, 9)))), Some((160.0, 90.0)), "exact figures too small to be a screen are passed over for the summary");
+        assert_eq!(edid_size(&edid((16, 9), Some((1600, 900)))), Some((1600.0, 900.0)));
+        assert_eq!(edid_size(&[0; 64]), None);
+        let mut bad = edid((60, 34), None);
+        bad[0] = 1;
+        assert_eq!(edid_size(&bad), None);
+        assert_eq!(edid_key(r"\\?\DISPLAY#GSM5BF5#7&2ea0abdb&0&UID264#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}").as_deref(), Some(r"SYSTEM\CurrentControlSet\Enum\DISPLAY\GSM5BF5\7&2ea0abdb&0&UID264\Device Parameters"));
+        assert_eq!(edid_key("main"), None);
+        assert_eq!(edid_key(r"\\?\DISPLAY#..\x#y#{z}"), None);
+    }
+
+    #[test]
+    fn a_screen_that_says_its_size_starts_at_that_size_and_still_touches_its_neighbours() {
+        // The main screen is a 27 inch one and the tall one is denser; the others do not say.
+        let says = |id: &str| match id {
+            "main" => Some((597.0, 336.0)),
+            "tall" => Some((440.0, 495.0)),
+            _ => None,
+        };
+        let seen = Space::default().seen(&desk(), &says);
+        let by = |id: &str| seen.iter().find(|s| s.id == id).unwrap();
+        let (main, tall, touch, right) = (by("main"), by("tall"), by("touch"), by("right"));
+        assert_eq!((main.sized, tall.sized, touch.sized, right.sized), ("screen", "screen", "guessed", "guessed"));
+        assert_eq!((main.panel.width, main.panel.height, main.pixels), (597.0, 336.0, (2560, 1440)));
+        assert!(near(touch.panel.width, 1920.0 * MM_PER_PIXEL));
+        assert!(near(tall.panel.x + tall.panel.width / 2.0, -main.panel.width / 2.0), "the tall one still ends where the main one begins");
+        assert!(near(right.panel.x - right.panel.width / 2.0, main.panel.width / 2.0));
+        assert!(near(touch.panel.y + touch.panel.height / 2.0, -main.panel.height / 2.0), "and the one below still hangs from its bottom edge");
+        // Once placed it is as the user set it, whatever the screen says.
+        let mut space = Space::default();
+        space.screens.insert("main".into(), Panel { width: 700.0, height: 400.0, ..Default::default() });
+        let placed = space.seen(&desk(), &says);
+        assert_eq!((placed[0].sized, placed[0].panel.width), ("set", 700.0));
+    }
+
     #[test]
     fn a_screen_nobody_placed_is_where_windows_has_it() {
-        let seen = Space::default().seen(&desk());
+        let seen = Space::default().seen(&desk(), &none);
         assert_eq!(seen.iter().map(|s| (s.id.as_str(), s.here, s.set)).collect::<Vec<_>>(), [("main", true, false), ("touch", true, false), ("right", true, false), ("tall", true, false)]);
         let main = &seen[0].panel;
         assert!(near(main.x, 0.0) && near(main.y, 0.0) && near(main.z, 0.0), "the main screen is the middle of the room");
@@ -217,17 +342,17 @@ mod tests {
         space.screens.insert("right".into(), Panel { name: "Old name".into(), x: 900.0, z: 250.0, yaw: -35.0, width: 530.0, height: 300.0, ..Default::default() });
         space.screens.insert("projector".into(), Panel { name: "Projector".into(), x: 3000.0, yaw: -90.0, width: 2400.0, height: 1350.0, ..Default::default() });
         space.tidy();
-        let seen = space.seen(&desk());
+        let seen = space.seen(&desk(), &none);
         let right = seen.iter().find(|s| s.id == "right").unwrap();
         assert!(right.set && right.here && right.panel.yaw == -35.0 && right.panel.x == 900.0);
         assert_eq!(right.panel.name, "Screen right", "a connected screen goes by the name it has now");
         let away = seen.last().unwrap();
         assert_eq!((away.id.as_str(), away.here, away.set, away.panel.name.as_str(), away.panel.width), ("projector", false, true, "Projector", 2400.0));
         // The wallpaper asks by the rectangle its window fills.
-        assert_eq!(space.at((2560, 0, 4480, 1080), &desk()).unwrap().id, "right");
-        assert!(space.at((1, 2, 3, 4), &desk()).is_none());
+        assert_eq!(space.at((2560, 0, 4480, 1080), &desk(), &none).unwrap().id, "right");
+        assert!(space.at((1, 2, 3, 4), &desk(), &none).is_none());
         space.on = false;
-        assert!(space.at((2560, 0, 4480, 1080), &desk()).is_none(), "nothing is drawn through the room while it is off");
+        assert!(space.at((2560, 0, 4480, 1080), &desk(), &none).is_none(), "nothing is drawn through the room while it is off");
     }
 
     #[test]

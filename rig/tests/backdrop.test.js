@@ -324,3 +324,106 @@ test('a screen behind the person keeps a flat scene of its own', () => {
   const behind = [1920, 1080, { x: 0, y: 0, z: 1400, yaw: 180, pitch: 0, roll: 0, width: 520, height: 290 }];
   for (const name of ['rain', 'plasma', 'scan', 'pulse']) assert.ok(marks(windowOn(behind, name).frame()).length > 0, name);
 });
+
+// ---------- the alignment guide ----------
+
+// A window showing the guide on a screen of the room.
+function guideOn([w, h, place], more = {}) {
+  const s = stage(w, h, spaceSource + '\n');
+  s.Backdrop.setRoom(() => ({ eye: [0, 0, 600], panel: SpaceForTests.panel(place), screen: { name: 'Main', sized: 'guessed', ...place, ...more } }));
+  s.Backdrop.set('guide');
+  return s.frame();
+}
+// The lines of a frame, as pairs of ends.
+function linesOf(list) {
+  const out = [];
+  for (let i = 0; i + 1 < list.length; i++) if (list[i].kind === 'to' && list[i + 1].kind === 'to') out.push([list[i], list[i + 1]]);
+  return out;
+}
+
+test('the alignment guide is not a wallpaper to pick, and draws on every screen of the room', () => {
+  const { Backdrop } = stage();
+  assert.ok(!Backdrop.names().some(([name]) => name === 'guide'));
+  for (const screen of ROOM) assert.ok(guideOn(screen).filter((d) => d.kind === 'stroke').length > 20, `on the ${screen[0]} by ${screen[1]} screen`);
+});
+
+test('on a screen flat on the wall the guide\'s squares are 5 cm by the size the screen is set to', () => {
+  // 600 mm across 2400 pixels: four pixels to the millimetre, so 200 pixels to a square.
+  const flat = [2400, 1200, { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0, width: 600, height: 300 }];
+  const uprights = linesOf(guideOn(flat)).filter(([a, b]) => Math.abs(a.x - b.x) < 1e-6 && Math.abs(a.y - b.y) > 1200).map(([a]) => Math.round(a.x * 1000) / 1000);
+  const across = [...new Set(uprights)].sort((a, b) => a - b);
+  assert.ok(across.length >= 12, `${across.length} uprights`);
+  for (let i = 1; i < across.length; i++) assert.ok(Math.abs(across[i] - across[i - 1] - 200) < 0.01, `${across[i - 1]} to ${across[i]}`);
+  assert.ok(across.includes(1200), 'one is straight ahead');
+  // Told it is half as wide, the same screen draws its squares twice as far apart: the
+  // pattern is the room's, so a wrong size shows against a tape measure.
+  const half = [2400, 1200, { ...flat[2], width: 300, height: 150 }];
+  const wide = [...new Set(linesOf(guideOn(half)).filter(([a, b]) => Math.abs(a.x - b.x) < 1e-6 && Math.abs(a.y - b.y) > 1200).map(([a]) => Math.round(a.x)))].sort((a, b) => a - b);
+  assert.strictEqual(wide[1] - wide[0], 400);
+});
+
+test('the guide has a ruler in centimetres on each screen, and says what the screen is taken to be', () => {
+  const flat = [2400, 1200, { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0, width: 600, height: 300 }];
+  const drawn = guideOn(flat, { name: 'LG SDQHD', sized: 'screen' });
+  // Ticks rise from the bottom edge every centimetre: 40 pixels apart here.
+  const ticks = [...new Set(linesOf(drawn).filter(([a, b]) => a.y === 1200 && a.x === b.x && b.y < 1200 && b.y > 1100).map(([a]) => a.x))].sort((a, b) => a - b);
+  assert.strictEqual(ticks.length, 61);
+  assert.ok(ticks.every((x, i) => Math.abs(x - i * 40) < 1e-6));
+  const words = drawn.filter((d) => d.kind === 'text').map((d) => d.s);
+  for (const cm of ['10', '20', '50']) assert.ok(words.includes(cm), `the ${cm} cm mark is numbered`);
+  assert.ok(words.includes('LG SDQHD'));
+  assert.ok(words.includes('60.0 x 30.0 cm, 26.4 inches corner to corner'), words.join(' | '));
+  assert.ok(words.includes('2400 x 1200 pixels, 102 to the inch'));
+  assert.ok(words.includes('Size as the screen reports it'));
+  assert.ok(words.includes('10 cm each way'));
+});
+
+test('the guide\'s rings are round on a screen that faces the person, and a line meets itself across a join', () => {
+  const S = SpaceForTests, eye = [0, 0, 600];
+  const p = S.panel({ x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0, width: 600, height: 300 });
+  const far = [];
+  S.ring(eye, 200, (a, b) => { const at = S.through(p, eye, a); far.push(Math.hypot((at[0] - 0.5) * 600, (at[1] - 0.5) * 300)); assert.ok(b); });
+  assert.strictEqual(far.length, 96);
+  assert.ok(far.every((d) => Math.abs(d - 200) < 1e-6), 'every point of the 20 cm ring is 20 cm from the middle of the glass');
+  // The eye-height line on a screen turned to the side leaves it where it enters the next.
+  const side = S.panel({ x: -520, y: 0, z: 160, yaw: 40, pitch: 0, roll: 0, width: 440, height: 300 });
+  const corner = S.corners(side)[1], onWall = [eye[0] + (corner[0] - eye[0]) * 600 / (600 - corner[2]), 0, 0];
+  const a = S.through(side, eye, onWall), b = S.through(side, eye, [onWall[0] - 400, 0, 0]);
+  assert.ok(Math.abs(a[0] - 1) < 1e-6 && Math.abs(a[1] - 0.5) < 1e-6 && Math.abs(b[1] - 0.5) < 1e-6, 'eye height is the middle of a screen whose middle is at eye height, however it is turned');
+});
+
+test('a diagonal in inches gives a screen its width and height by its shape', () => {
+  const S = SpaceForTests, size = S.fromDiagonal(27, 2560, 1440);
+  assert.ok(Math.abs(size.width - 597.7) < 0.1 && Math.abs(size.height - 336.2) < 0.1, JSON.stringify(size));
+  const square = S.fromDiagonal(10, 100, 100);
+  assert.ok(Math.abs(square.width - square.height) < 1e-9 && Math.abs(Math.hypot(square.width, square.height) - 254) < 1e-9);
+  assert.deepStrictEqual([...S.told({ name: '', sized: 'guessed', width: 508, height: 285.75 }, 1920, 1080)], ['A screen', '50.8 x 28.6 cm, 22.9 inches corner to corner', '1920 x 1080 pixels, 96 to the inch', 'Size guessed, at 96 pixels to the inch']);
+});
+
+test('the wallpaper window shows the guide while it is asked for, and its scene again after', async () => {
+  const dir = path.join(__dirname, '..', 'ui'), heard = {};
+  const screen = { name: 'Main', sized: 'guessed', x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0, width: 600, height: 337.5 };
+  const answers = { colour_app: '#ff4fd8', wallpaper_paused: true, wallpaper_panel: { eye: [0, 0, 600], screen, guide: false }, wallpaper_get: { kind: 'scene', scene: 'stars', tune: {} } };
+  const video = { hidden: true, dataset: {}, pause() {}, load() {}, removeAttribute() {}, play: () => Promise.resolve() };
+  const s = stage(1920, 1080, spaceSource + '\n', {
+    window: { __TAURI__: { core: { invoke: (name) => Promise.resolve(answers[name]), convertFileSrc: (f) => f }, event: { listen: (name, f) => { (heard[name] ||= []).push(f); } } } },
+  });
+  s.document.getElementById = (id) => (id === 'video' ? video : s.canvas);
+  s.document.documentElement.style = { setProperty() {} };
+  vm.runInContext(fs.readFileSync(path.join(dir, 'wallpaper.js'), 'utf8'), s.context);
+  const settle = () => new Promise((r) => setImmediate(r));
+  const ask = async (guide, more = {}) => { answers.wallpaper_panel = { eye: [0, 0, 600], screen: { ...screen, ...more }, guide }; for (const f of heard['wallpaper-screens']) f({}); await settle(); return s.frame(); };
+  await settle();
+  assert.ok(s.frame().some((d) => d.kind === 'arc'), 'stars to begin with');
+  // Held all the while, as a screen under a window is: the guide still comes and goes.
+  const on = await ask(true);
+  assert.ok(on.some((d) => d.kind === 'text' && d.s === '10 cm each way') && !on.some((d) => d.kind === 'arc'), 'the guide in place of the stars');
+  const moved = await ask(true, { width: 500 });
+  assert.ok(moved.some((d) => d.kind === 'text' && d.s.startsWith('50.0 x')), 'it follows a change of size while held');
+  // A new scene picked meanwhile waits behind the guide.
+  for (const f of heard.wallpaper) f({ payload: { kind: 'scene', scene: 'grid', tune: {} } });
+  await settle();
+  assert.ok(!s.frame().some((d) => d.kind === 'glow'));
+  const off = await ask(false);
+  assert.ok(off.some((d) => d.kind === 'glow') && !off.some((d) => d.kind === 'text'), 'the scene picked last is back');
+});
