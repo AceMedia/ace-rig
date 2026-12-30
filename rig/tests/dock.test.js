@@ -123,7 +123,7 @@ test('the Start key shows what is behind its sign, and a time of nothing is at o
   assert.deepEqual([Look.ms(0), Look.ms(90), Look.ms(1000)], ['At once', '90 ms', '1000 ms']);
 });
 
-test('the bin looks like the Start key unless Windows\' own is asked for', () => {
+test('the bin has the colours of the Start key unless Windows\' own is asked for', () => {
   assert.equal(Look.bin({}), 'bin windows');
   assert.equal(Look.bin(undefined), 'bin windows');
   assert.equal(Look.bin({ back: 'x" onload="' }), 'bin windows');

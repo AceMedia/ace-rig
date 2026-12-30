@@ -780,10 +780,9 @@ body.popup .toast { left: 12px; right: 12px; bottom: 12px; max-width: none; tran
 .dock-prev-group i.start.accent { background-image: conic-gradient(#f0f2f4 0 25%, #c3cad4 0 50%, #f0f2f4 0 75%, #c3cad4 0), linear-gradient(var(--accent), var(--accent)); }
 .dock-prev-group i.folder { background: #e8c15a; border-radius: 12%; }
 .dock-prev-group i.app.bin { background: #aab4c2; border-radius: 12% 12% 28% 28%; }
-.dock-prev-group i.bin { --sign: #f0f2f4; --line: linear-gradient(var(--sign), var(--sign)); --behind: linear-gradient(#0000, #0000); }
-.dock-prev-group i.bin:not(.app) { background: var(--line) 50% 28% / 54% 7% no-repeat, var(--line) 32% 60% / 8% 42% no-repeat, var(--line) 68% 60% / 8% 42% no-repeat, var(--line) 50% 78% / 40% 8% no-repeat, var(--behind); }
-.dock-prev-group i.bin.windows { --sign: #121212; --behind: conic-gradient(from 45deg, #7fba00, #ffb900 25%, #00a4ef 50%, #f25022 75%, #7fba00); }
-.dock-prev-group i.bin.accent { --behind: linear-gradient(var(--accent), var(--accent)); }
+.dock-prev-group i.bin:not(.app) { border-radius: 0; background: linear-gradient(#0000 41%, #0009 41% 45%, #0000 45%), #e4e6ea; clip-path: polygon(38% 6%, 62% 6%, 62% 14%, 76% 20%, 86% 33%, 86% 50%, 80% 50%, 75% 96%, 25% 96%, 20% 50%, 14% 50%, 14% 33%, 24% 20%, 38% 14%); }
+.dock-prev-group i.bin.windows { background: linear-gradient(#0000 41%, #0009 41% 45%, #0000 45%), conic-gradient(from 45deg, #7fba00, #ffb900 25%, #00a4ef 50%, #f25022 75%, #7fba00); }
+.dock-prev-group i.bin.accent { background: linear-gradient(#0000 41%, #0009 41% 45%, #0000 45%), var(--accent); }
 .dock-prev-group .sign { flex: none; display: grid; place-items: center; color: #f0f0f4; font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets"; line-height: 1; }
 .dock-prev-group i.line { align-self: stretch; width: 1px; margin: 5px 0; border-radius: 0; background: rgb(255 255 255 / 40%); }
 .dock-prev-strip:is([data-edge="left"], [data-edge="right"]) i.line { width: auto; height: 1px; margin: 0 5px; }

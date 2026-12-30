@@ -50,7 +50,7 @@ DockLook.setBorder = (s, on, kept) => {
 // How the Start key is drawn in the preview: what is behind its sign, if anything.
 DockLook.start = (options) => 'start' + (['windows', 'accent'].includes(options?.back) ? ' ' + options.back : '');
 // A time for growing or getting small again.
-// The bin is Start's twin, and has its colours unless told otherwise. 'plain' is Windows' own.
+// The bin has Start's colours in it unless told otherwise. 'plain' is Windows' own.
 DockLook.bin = (options) => (options?.back === 'plain' ? 'app bin' : 'bin' + ({ accent: ' accent', none: '' }[options?.back] ?? ' windows'));
 DockLook.ms = (v) => (v ? v + ' ms' : 'At once');
 // The first time, the way back is shown before the taskbar goes. Afterwards the switch just works.
@@ -320,9 +320,10 @@ const dockPage = (() => {
     const set = (prop, v) => { p.options = { ...p.options, [prop]: v }; changed(true); };
     const flag = (prop, label, help = '', on = true) => toggle(`${k}/${prop}`, label, help, p.options[prop] ?? on, (v) => set(prop, v));
     // What Start and the bin have in common.
-    const signRows = (back) => [
+    const signRows = (back, line) => [
       ...(back === 'windows' ? [choice(k + '/motion', 'The colours move', 'Still when animations are off in Windows, and nothing runs while the strip is out of view.', [['slow', 'Slowly'], ['lively', 'Lively'], ['still', 'Not at all']], p.options.motion || 'slow', (v) => set('motion', v))] : []),
-      choice(k + '/contrast', 'Sign', 'It has a thin line of the other tone around it, so it is seen on anything.', [['auto', 'Light or dark by what is behind it'], ['light', 'Light'], ['dark', 'Dark']], p.options.contrast || 'auto', (v) => set('contrast', v))];
+      line ? choice(k + '/contrast', 'Line around it', 'Thin, so that it is seen on anything.', [['auto', 'Light or dark by its colours'], ['light', 'Light'], ['dark', 'Dark']], p.options.contrast || 'auto', (v) => set('contrast', v))
+        : choice(k + '/contrast', 'Sign', 'It has a thin line of the other tone around it, so it is seen on anything.', [['auto', 'Light or dark by what is behind it'], ['light', 'Light'], ['dark', 'Dark']], p.options.contrast || 'auto', (v) => set('contrast', v))];
     const more = {
       apps: () => [
         choice(k + '/labels', 'Names', '', [['hover', 'Under the pointer'], ['beside', onSide(strips[at].edge) ? 'Beside the icon (only at the top or bottom)' : 'Beside the icon'], ['none', 'Off']], p.options.labels || 'hover', (v) => set('labels', v)),
@@ -382,8 +383,8 @@ const dockPage = (() => {
         choice(k + '/back', 'Behind the sign', 'A tile as large as the icon. Windows\' colours go round its corners.', [['none', 'Nothing'], ['windows', 'Windows\' colours'], ['accent', 'Windows accent colour']], p.options.back || 'none', (v) => set('back', v)),
         ...signRows(p.options.back || 'none')],
       bin: () => [
-        choice(k + '/back', 'Look', 'Drawn like the Start key: empty it is open, and full its lid is up. Or the picture Windows has for it.', [['windows', 'On Windows\' colours'], ['accent', 'On the Windows accent colour'], ['none', 'The sign alone'], ['plain', 'Windows\' own bin']], p.options.back || 'windows', (v) => set('back', v)),
-        ...(p.options.back === 'plain' ? [] : signRows(p.options.back || 'windows'))],
+        choice(k + '/back', 'Look', 'The bin itself has the colours, with nothing behind it. When there is something in it its lid is up.', [['windows', 'Windows\' colours'], ['accent', 'Windows accent colour'], ['none', 'One tone, light or dark'], ['plain', 'Windows\' own bin']], p.options.back || 'windows', (v) => set('back', v)),
+        ...(p.options.back === 'plain' ? [] : signRows(p.options.back || 'windows', p.options.back !== 'none'))],
     }[p.kind]?.() || [];
     return el('details', { class: 'dock-piece', open: opened.has(k), ontoggle: (e) => (e.target.open ? opened.add(k) : opened.delete(k)) },
       el('summary', {}, el('b', {}, name), kind?.ready ? null : el('span', { class: 'muted small' }, ' In a later version'), orderKeys(g.pieces, i, name, (next) => { g.pieces = next; opened.clear(); changed(true); })),

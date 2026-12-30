@@ -9,7 +9,6 @@
 //! take a second.
 
 use super::apps::{self, Act, App, Press, Window};
-use super::bin;
 use super::click::Way;
 use super::grow::{Swell, Times};
 use super::ink::{self, Ink, Layer};
@@ -422,16 +421,7 @@ fn worker(shared: &Arc<Shared>, orders: Orders, jobs: mpsc::Receiver<Job>, ask: 
                 pictures.push((name.into(), pieces::start_mark(keep, light)));
             }
         }
-        // The same for the bin, empty and full.
-        let bins = || dock.strips.iter().flat_map(|s| &s.groups).flat_map(|g| &g.pieces).filter(|p| p.kind == "bin");
-        if bins().any(|p| !pieces::plain_bin(p)) {
-            for (full, light) in [(false, true), (false, false), (true, true), (true, false)] {
-                let name = scene::bin_sign(full, light);
-                if anew(&mut sent, name, "", side) {
-                    pictures.push((name.into(), bin::mark(keep, full, light)));
-                }
-            }
-        }
+
         // Behind strips and groups. One that is no longer used is asked for anew if it comes back.
         let backs: Vec<&String> = dock.skins().map(|s| &s.picture).filter(|p| !p.is_empty()).collect();
         sent.retain(|key, _| !key.starts_with(scene::BACK_PICTURES) || backs.iter().any(|b| scene::back_picture(b) == *key));
@@ -462,7 +452,7 @@ fn worker(shared: &Arc<Shared>, orders: Orders, jobs: mpsc::Receiver<Job>, ask: 
         let known = locked(&shared.known).clone();
         // Folders, and Windows' own Recycle Bin as it is now.
         let pieces = || dock.strips.iter().flat_map(|s| &s.groups).flat_map(|g| &g.pieces);
-        let plain = known.bin.filter(|_| bins().any(pieces::plain_bin));
+        let plain = known.bin.filter(|_| pieces().any(pieces::plain_bin));
         let of_shell = pieces().filter_map(pieces::folder_of).map(|path| (pieces::folder_picture(path), path)).chain(plain.map(|full| (pieces::bin_picture(full).to_string(), pieces::BIN)));
         for (key, path) in of_shell {
             if anew(&mut sent, &key, "", side) {
@@ -3091,10 +3081,10 @@ pub(super) mod tests {
             std::thread::sleep(Duration::from_millis(2500));
             let (_, full) = keep("START_BIN_FULL");
             BIN_FULL.store(false, Ordering::SeqCst);
-            // The colours behind it go round, so only the points of the signs themselves count.
-            let dark = |p: &[u8]| p[..3].iter().all(|v| *v < 0x40);
-            let other = |a: &[u8], b: &[u8]| a.chunks_exact(4).zip(b.chunks_exact(4)).filter(|(a, b)| dark(a) != dark(b)).count();
-            println!("START the bin: {} points of the signs changed by themselves, {} when it was filled", other(&first, &later), other(&later, &full));
+            // The colours in it go round, so only what is as light as paper counts.
+            let paper = |p: &[u8]| p[..3].iter().all(|v| *v > 180);
+            let other = |a: &[u8], b: &[u8]| a.chunks_exact(4).zip(b.chunks_exact(4)).filter(|(a, b)| paper(a) != paper(b)).count();
+            println!("START the bin: {} light points changed by themselves, {} when it was filled", other(&first, &later), other(&later, &full));
             assert!(other(&later, &full) > other(&first, &later) + 20);
 
             // On the second app, long enough for it to have grown.
