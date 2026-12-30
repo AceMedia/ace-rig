@@ -566,11 +566,40 @@ fn space_set(app: AppHandle, state: State<AppState>, space: space::Space) -> Res
         let mut s = now.clone();
         s.space = space;
         store_settings(&s)?;
+        *SPACE_TRIED.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *now = s.clone();
         s
     };
     let _ = app.emit("settings", s);
     Ok(())
+}
+
+/// The room as it is while a screen is being dragged on the page: the wallpapers draw with it
+/// at once, and nothing is written down. The drag ends with `space_set`, which keeps it.
+#[tauri::command]
+fn space_try(app: AppHandle, space: space::Space) {
+    let mut space = space;
+    space.tidy();
+    *SPACE_TRIED.lock().unwrap_or_else(|e| e.into_inner()) = Some((space, Instant::now()));
+    let _ = app.emit("wallpaper-screens", ());
+}
+
+/// The room a drag on the page is trying, and when it last said so. It is held apart from the
+/// settings so that it is never written down by accident, and it is dropped when the drag is
+/// kept or has said nothing for a while, as when the page went away in the middle of one.
+static SPACE_TRIED: Mutex<Option<(space::Space, Instant)>> = Mutex::new(None);
+const SPACE_TRIED_FOR: Duration = Duration::from_secs(20);
+
+/// The room the wallpapers draw with: the one being tried if there is one, else the kept one.
+fn space_now(state: &State<AppState>) -> space::Space {
+    let mut tried = SPACE_TRIED.lock().unwrap_or_else(|e| e.into_inner());
+    if tried.as_ref().is_some_and(|(_, at)| at.elapsed() > SPACE_TRIED_FOR) {
+        *tried = None;
+    }
+    match tried.as_ref() {
+        Some((space, _)) => space.clone(),
+        None => state.settings.lock().unwrap().space.clone(),
+    }
 }
 
 /// The place in the room of the screen the asking wallpaper window fills, and where the person
@@ -583,7 +612,7 @@ struct WallpaperPanel {
 
 #[tauri::command(async)]
 fn wallpaper_panel(window: tauri::WebviewWindow, state: State<AppState>) -> Option<WallpaperPanel> {
-    let space = state.settings.lock().unwrap().space.clone();
+    let space = space_now(&state);
     let rect = wallpaper::slot(window.label()).and_then(|n| WALLPAPER_ROOMS.lock().unwrap_or_else(|e| e.into_inner()).get(n).copied())?;
     space.at(rect, &monitors::places()).map(|screen| WallpaperPanel { eye: space.eye, screen })
 }
@@ -2018,6 +2047,7 @@ pub fn run() {
             wallpaper_panel,
             space_get,
             space_set,
+            space_try,
             dash::dash_state,
             dash::dash_set,
             dash::dash_pages,
