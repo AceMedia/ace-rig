@@ -59,13 +59,17 @@ fn timed_out(e: &std::io::Error) -> bool {
     matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted)
 }
 
-/// Whether this answer opens the connection: status 101 and the right key, and nothing else.
+/// Whether this answer opens the connection: status 101, a change to WebSocket and the right key,
+/// and nothing else.
 fn opens(head: &str, key: &str) -> bool {
     let mut lines = head.split("\r\n");
     let mut status = lines.next().unwrap_or("").split(' ');
     let right = status.next().is_some_and(|v| v.starts_with("HTTP/1.")) && status.next() == Some("101");
-    let answers: Vec<&str> = lines.filter_map(|l| l.split_once(':')).filter(|(n, _)| n.trim().eq_ignore_ascii_case("Sec-WebSocket-Accept")).map(|(_, v)| v.trim()).collect();
-    right && answers == [accept(key)]
+    let headers: Vec<(&str, &str)> = lines.filter_map(|l| l.split_once(':')).map(|(n, v)| (n.trim(), v.trim())).collect();
+    let all = |name: &str| headers.iter().filter(|h| h.0.eq_ignore_ascii_case(name)).map(|h| h.1).collect::<Vec<_>>();
+    // One that may come as a list, with commas between.
+    let says = |name: &str, what: &str| all(name).iter().flat_map(|v| v.split(',')).any(|v| v.trim().eq_ignore_ascii_case(what));
+    right && says("Upgrade", "websocket") && says("Connection", "Upgrade") && all("Sec-WebSocket-Accept") == [accept(key)]
 }
 
 impl Ws {
@@ -361,6 +365,17 @@ mod tests {
     #[test]
     fn the_answer_to_a_key_is_the_one_of_the_standard() {
         assert_eq!(accept("dGhlIHNhbXBsZSBub25jZQ=="), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
+    }
+
+    #[test]
+    fn the_answer_has_to_change_to_websocket() {
+        let head = |more: &str| format!("HTTP/1.1 101 Switching Protocols\r\n{more}Sec-WebSocket-Accept: {}", accept("k"));
+        for fine in ["Upgrade: websocket\r\nConnection: Upgrade\r\n", "UPGRADE: WebSocket\r\nconnection: keep-alive, upgrade\r\n", "Connection: keep-alive\r\nConnection:Upgrade\r\nUpgrade:websocket\r\n"] {
+            assert!(opens(&head(fine), "k"), "{fine}");
+        }
+        for bad in ["", "Upgrade: websocket\r\n", "Connection: Upgrade\r\n", "Upgrade: h2c\r\nConnection: Upgrade\r\n", "Upgrade: websocket\r\nConnection: close\r\n", "Upgrade: websocket\r\nConnection: Upgrades\r\n"] {
+            assert!(!opens(&head(bad), "k"), "{bad}");
+        }
     }
 
     #[test]

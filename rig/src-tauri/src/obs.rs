@@ -30,6 +30,10 @@ const REFUSED: &str = "OBS did not accept its own password. Close OBS and open i
 const SILENT: &str = "OBS did not answer. Look at OBS before pressing again.";
 const LIVE: &str = "You are already live.";
 const NOT_LIVE: &str = "You are not live.";
+const KICKED: &str = "OBS closed the link. Press a key to connect again.";
+const CHANGED: &str = "Something changed in OBS between the two presses, so nothing was sent. Press again.";
+const STARTING: &str = "OBS is starting the stream.";
+const STOPPING: &str = "OBS is ending the stream.";
 
 /// How long a press may take. After that it is not sent any more.
 const PRESS: Duration = Duration::from_secs(3);
@@ -46,6 +50,8 @@ const WAITS: [Duration; 4] = [Duration::from_secs(3), Duration::from_secs(6), Du
 const WAIT_REFUSED: Duration = Duration::from_secs(30);
 /// The wait before the scenes and inputs are asked for again when OBS was not ready to say.
 const WAIT_LISTS: Duration = Duration::from_secs(2);
+/// The longest a stream counts as starting or stopping without a word from OBS.
+const CHANGING: Duration = Duration::from_secs(30);
 const POLL_BUSY: Duration = Duration::from_secs(1);
 const POLL: Duration = Duration::from_secs(5);
 
@@ -111,6 +117,8 @@ pub fn parse(what: &str) -> Result<Do, String> {
 pub struct Stream {
     pub on: bool,
     pub reconnecting: bool,
+    /// "starting" or "stopping" while it is on its way there, and otherwise empty.
+    pub changing: &'static str,
     pub ms: u64,
     pub kbps: Option<u64>,
     pub dropped: u64,
@@ -139,8 +147,8 @@ pub struct ArmedKey {
 
 #[derive(Serialize, Clone, Debug, PartialEq, Default)]
 pub struct State {
-    /// "closed", "connecting", "open", "off", "refused" or "trouble". Unless it is "open" there
-    /// is nothing below but `why`.
+    /// "closed", "connecting", "open", "off", "refused", "kicked" or "trouble". Unless it is
+    /// "open" there is nothing below but `why`.
     pub link: &'static str,
     pub why: &'static str,
     pub stream: Option<Stream>,
@@ -164,7 +172,7 @@ impl State {
     /// Without what only counts up, for telling whether anything changed worth hearing of.
     fn still(mut self) -> State {
         if let Some(s) = &mut self.stream {
-            *s = Stream { on: s.on, reconnecting: s.reconnecting, ..Stream::default() };
+            *s = Stream { on: s.on, reconnecting: s.reconnecting, changing: s.changing, ..Stream::default() };
         }
         if let Some(r) = &mut self.record {
             r.ms = 0;
@@ -178,7 +186,8 @@ impl State {
 
 // Two presses to go live.
 
-const SOONEST: Duration = Duration::from_millis(400);
+/// Longer than the slowest double click that Windows can be set to take.
+const SOONEST: Duration = Duration::from_millis(700);
 const LATEST: Duration = Duration::from_millis(4000);
 
 /// The first press of a key that starts or ends a stream.
@@ -251,6 +260,16 @@ fn arm(slot: &mut Option<Arm>, key: &str, window: &str, what: &str, live: bool, 
     Arming::Wait(first)
 }
 
+/// Why the stream cannot be told anything just now. While it starts it can still be stopped, by
+/// a key that says so and once OBS counts it as on.
+fn under_way(s: &Stream, to_stop: bool) -> Option<&'static str> {
+    match s.changing {
+        "starting" if !(to_stop && s.on) => Some(STARTING),
+        "stopping" => Some(STOPPING),
+        _ => None,
+    }
+}
+
 // OBS's own settings for its server.
 
 /// Has no `Debug` and no `Serialize`, so that the password cannot be written out by accident.
@@ -265,6 +284,8 @@ enum Fail {
     Absent,
     Off,
     Refused,
+    /// Somebody ended the connection in OBS. It must not be made again on its own.
+    Kicked,
     Silent,
 }
 
@@ -274,14 +295,17 @@ impl Fail {
             Fail::Absent => State::shut("closed", ABSENT),
             Fail::Off => State::shut("off", OFF),
             Fail::Refused => State::shut("refused", REFUSED),
+            Fail::Kicked => State::shut("kicked", KICKED),
             Fail::Silent => State::shut("trouble", SILENT),
         }
     }
 
-    /// What the code a connection ended with means. 4009 is a password that is not right.
+    /// What the code a connection ended with means. 4009 is a password that is not right, and
+    /// 4011 the Kick button in OBS.
     fn of(code: u16) -> Fail {
         match code {
             4009 => Fail::Refused,
+            4011 => Fail::Kicked,
             1000 | 1001 | 1005 | ws::GONE => Fail::Absent,
             _ => Fail::Silent,
         }
@@ -400,6 +424,8 @@ struct Conn {
     lists_again: Option<Instant>,
     /// What was muted or not while the inputs were being read.
     mutes: Vec<(String, bool)>,
+    /// What the stream is on its way to, and since when.
+    changing: Option<(&'static str, Instant)>,
     leaving: bool,
 }
 
@@ -429,7 +455,7 @@ impl Conn {
         }
         ws.text(&json!({ "op": 1, "d": me }).to_string()).map_err(|c| early(Fail::of(c)))?;
         wait(&mut ws, 2)?;
-        let mut conn = Conn { ws, asked: 0, facts: State::shut("open", ""), rate: Rate::default(), due: Instant::now(), lists: None, lists_again: None, mutes: Vec::new(), leaving: false };
+        let mut conn = Conn { ws, asked: 0, facts: State::shut("open", ""), rate: Rate::default(), due: Instant::now(), lists: None, lists_again: None, mutes: Vec::new(), changing: None, leaving: false };
         conn.read_status(until)?;
         conn.read_lists(until)?;
         Ok(conn)
@@ -460,11 +486,19 @@ impl Conn {
         }
     }
 
+    /// The stream is "starting" or "stopping" from now on, or with nothing it has settled.
+    fn change(&mut self, to: &'static str) {
+        self.changing = (!to.is_empty()).then(|| (to, Instant::now()));
+        if let Some(s) = &mut self.facts.stream {
+            s.changing = to;
+        }
+    }
+
     /// False when OBS did not say.
     fn read_stream(&mut self, until: Instant) -> Result<bool, Fail> {
         let s = self.ask("GetStreamStatus", Value::Null, until)?;
         if s.ok {
-            let mut now = Stream { on: s.data["outputActive"] == true, reconnecting: s.data["outputReconnecting"] == true, ..Stream::default() };
+            let mut now = Stream { on: s.data["outputActive"] == true, reconnecting: s.data["outputReconnecting"] == true, changing: self.changing.map_or("", |c| c.0), ..Stream::default() };
             if now.on {
                 (now.ms, now.dropped, now.frames) = (num(&s.data["outputDuration"]), num(&s.data["outputSkippedFrames"]), num(&s.data["outputTotalFrames"]));
             }
@@ -538,6 +572,12 @@ impl Conn {
                     s.on = on;
                     s.reconnecting = data["outputState"] == "OBS_WEBSOCKET_OUTPUT_RECONNECTING";
                 }
+                match data["outputState"].as_str() {
+                    Some("OBS_WEBSOCKET_OUTPUT_STARTING") => self.change("starting"),
+                    Some("OBS_WEBSOCKET_OUTPUT_STOPPING") => self.change("stopping"),
+                    Some("OBS_WEBSOCKET_OUTPUT_STARTED" | "OBS_WEBSOCKET_OUTPUT_STOPPED") | None => self.change(""),
+                    _ => {}
+                }
                 soon(self);
             }
             "RecordStateChanged" => {
@@ -582,6 +622,9 @@ impl Conn {
         }
         if self.leaving {
             return Err(Fail::Absent);
+        }
+        if self.changing.is_some_and(|(_, since)| since.elapsed() > CHANGING) {
+            self.change("");
         }
         // They often change several at a time.
         let changed = self.lists.is_some_and(|at| heard.is_none() || at.elapsed() > Duration::from_millis(500));
@@ -667,7 +710,7 @@ type Reply = Sender<Result<(), String>>;
 enum Job {
     /// Look again whether OBS is wanted, and what changed.
     Wake,
-    /// OBS was just started, so it is worth trying again soon.
+    /// OBS was just started, or somebody wanted it to be, so it is worth trying again soon.
     Started,
     /// Without anything to do it only makes sure of the connection.
     /// A stream is only started or stopped with a `Tie`.
@@ -695,7 +738,8 @@ struct Worker {
     number: u64,
     /// How often connecting failed since it last worked.
     failed: usize,
-    next_try: Instant,
+    /// None where time alone is no reason to try again.
+    next_try: Option<Instant>,
     /// OBS's file was from this time when it let nobody in. Once it changes it is worth trying
     /// again at once.
     held: Option<Option<SystemTime>>,
@@ -704,7 +748,7 @@ struct Worker {
 
 impl Worker {
     fn new(shared: Arc<Mutex<Shared>>, jobs: Receiver<Job>, path: Box<dyn Fn() -> Option<PathBuf> + Send>, tell: Box<dyn Fn(&State) + Send>, waits: Waits) -> Worker {
-        Worker { shared, jobs, path, tell, waits, conn: None, number: 0, failed: 0, next_try: Instant::now(), held: None, told: None }
+        Worker { shared, jobs, path, tell, waits, conn: None, number: 0, failed: 0, next_try: Some(Instant::now()), held: None, told: None }
     }
 
     fn run(mut self) {
@@ -768,9 +812,14 @@ impl Worker {
     /// There is no connection now, and for this reason. `stamp` is when OBS wrote its file.
     fn lost(&mut self, why: Fail, stamp: Option<SystemTime>) {
         self.conn = None;
-        self.held = [Fail::Off, Fail::Refused].contains(&why).then_some(stamp);
+        self.held = [Fail::Off, Fail::Refused, Fail::Kicked].contains(&why).then_some(stamp);
         let waits = &self.waits.failed;
-        self.next_try = Instant::now() + if self.held.is_some() { self.waits.refused } else { waits[self.failed.min(waits.len() - 1)] };
+        let wait = match why {
+            Fail::Kicked => None,
+            Fail::Off | Fail::Refused => Some(self.waits.refused),
+            Fail::Absent | Fail::Silent => Some(waits[self.failed.min(waits.len() - 1)]),
+        };
+        self.next_try = wait.map(|w| Instant::now() + w);
         self.failed += 1;
         self.publish(Some(why.state()));
     }
@@ -786,7 +835,8 @@ impl Worker {
                 Err(TryRecvError::Disconnected) => return false,
             }
         } else if wanted {
-            let nap = self.next_try.saturating_duration_since(Instant::now()).min(Duration::from_secs(1));
+            let second = Duration::from_secs(1);
+            let nap = self.next_try.map_or(second, |t| t.saturating_duration_since(Instant::now()).min(second));
             match self.jobs.recv_timeout(nap) {
                 Ok(j) => Some(j),
                 Err(RecvTimeoutError::Timeout) => None,
@@ -809,7 +859,7 @@ impl Worker {
                 let _ = reply.send(done);
                 return true;
             }
-            Some(Job::Started) => (self.failed, self.next_try, self.held) = (0, Instant::now() + self.waits.failed[0], None),
+            Some(Job::Started) => (self.failed, self.next_try, self.held) = (0, Some(Instant::now() + self.waits.failed[0]), None),
             Some(Job::Wake) | None => {}
         }
         let until = lock(&self.shared).wanted_until;
@@ -818,7 +868,7 @@ impl Worker {
             if until.is_none_or(|u| now > u + LINGER) {
                 // Not wanted any more. The next one to look finds it as it was at first.
                 self.conn = None;
-                self.next_try = now;
+                self.next_try = Some(now);
                 self.publish(Some(State::default()));
             } else if let Err(f) = c.tend() {
                 self.failed = 0;
@@ -827,7 +877,7 @@ impl Worker {
                 self.publish(None);
             }
         } else if until.is_some_and(|u| u > now) {
-            let may = now >= self.next_try || self.held.is_some_and(|stamp| self.stamp() != stamp);
+            let may = self.next_try.is_some_and(|t| now >= t) ||self.held.is_some_and(|stamp| self.stamp() != stamp);
             if may {
                 let _ = self.connect(now + CONNECTING);
             } else {
@@ -842,12 +892,20 @@ impl Worker {
         if Instant::now() >= deadline {
             return Err(SILENT.into());
         }
-        if matches!(what, Some(Do::Stream(_))) {
+        if let Some(Do::Stream(turn)) = &what {
             // What the first press was about has to be as it was, and OBS is asked once more.
-            let (Some(tie), Some(c)) = (tie.filter(|t| t.conn == self.number), &mut self.conn) else { return Err(SILENT.into()) };
+            let (Some(tie), Some(c)) = (tie.filter(|t| t.conn == self.number), &mut self.conn) else { return Err(CHANGED.into()) };
             match c.read_stream(deadline) {
-                Ok(true) if !c.leaving && c.facts.stream.as_ref().is_some_and(|s| s.on == tie.live) => {}
-                Ok(_) => return Err(SILENT.into()),
+                Ok(true) => {
+                    let now = c.facts.stream.clone().unwrap_or_default();
+                    if let Some(why) = under_way(&now, *turn == Turn::Stop) {
+                        return Err(why.into());
+                    }
+                    if c.leaving || now.on != tie.live {
+                        return Err(CHANGED.into());
+                    }
+                }
+                Ok(false) => return Err(SILENT.into()),
                 Err(f) => {
                     self.failed = 0;
                     self.lost(f, self.stamp());
@@ -862,9 +920,18 @@ impl Worker {
         if Instant::now() >= deadline {
             return Err(SILENT.into());
         }
+        // Before it is sent: OBS may say that it is done before it answers. Nobody is told until then.
+        match request {
+            "StartStream" => c.change("starting"),
+            "StopStream" => c.change("stopping"),
+            _ => {}
+        }
         match c.ask(request, data, deadline) {
             Ok(a) => {
                 c.due = Instant::now();
+                if !a.ok && matches!(what, Do::Stream(_)) {
+                    c.change("");
+                }
                 verdict(&what, request, &a)
             }
             Err(f) => {
@@ -924,7 +991,12 @@ impl Link {
         }
         let (arming, tie) = {
             let mut s = lock(&self.shared);
-            let live = s.state.stream.as_ref().map(|s| s.on).ok_or(SILENT)?;
+            let stream = s.state.stream.as_ref().ok_or(SILENT)?;
+            let (live, busy) = (stream.on, under_way(stream, what_to_do == Do::Stream(Turn::Stop)));
+            if let Some(why) = busy {
+                s.armed = None;
+                return Err(why.into());
+            }
             let tie = Tie { conn: s.conn, live };
             (arm(&mut s.armed, key, window, what, live, Instant::now()), tie)
         };
@@ -989,15 +1061,14 @@ fn start_once(running: impl Fn() -> bool, start: impl FnOnce() -> Result<(), Str
 
 #[cfg(windows)]
 fn open(app: &AppHandle) -> Result<(), String> {
-    let started = start_once(running, || {
+    start_once(running, || {
         let usual = std::env::var("ProgramFiles").ok();
         let exe = program(&crate::reg::Windows, usual.as_deref(), Path::is_file).ok_or("Ace Rig cannot find OBS on this PC.")?;
         // It looks for its own files from the folder it is started in.
         crate::deck::launch(&exe.to_string_lossy(), &[]).map_err(|_| "Ace Rig could not start OBS.".to_string())
     })?;
-    if started {
-        let _ = link(app).jobs.send(Job::Started);
-    }
+    // Where it runs already this is still a press of a key, after which it may be connected again.
+    let _ = link(app).jobs.send(Job::Started);
     Ok(())
 }
 
@@ -1064,6 +1135,9 @@ mod tests {
         HangUp,
         HalfAFrame,
         Nothing,
+        /// Says yes, and nothing comes of it yet.
+        Slow,
+        Close(u16),
         /// Says other things without end.
         Flood,
     }
@@ -1153,8 +1227,13 @@ mod tests {
             let Some(v) = read(&mut p) else { return };
             waiting.set_read_timeout(Some(ms(10))).unwrap();
             let kind = v["d"]["requestType"].as_str().unwrap().to_string();
-            let mut code = 100;
+            let (mut code, mut slow) = (100, false);
             match odd(n, &kind) {
+                Some(Odd::Slow) => slow = true,
+                Some(Odd::Close(c)) => {
+                    p.close(c);
+                    return;
+                }
                 Some(Odd::HangUp) => return,
                 Some(Odd::HalfAFrame) => {
                     p.raw(&fake::frame(0x81, b"{\"op\":7,\"d\":{}}")[..6]);
@@ -1186,7 +1265,7 @@ mod tests {
                     Value::Null
                 }
                 "GetInputMute" => json!({ "inputMuted": v["d"]["requestData"]["inputName"] == "Mic" }),
-                "StartStream" | "StopStream" => {
+                "StartStream" | "StopStream" if !slow => {
                     *live.lock().unwrap() = kind == "StartStream";
                     say.lock().unwrap().push(event("StreamStateChanged", json!({ "outputActive": kind == "StartStream", "outputState": if kind == "StartStream" { "OBS_WEBSOCKET_OUTPUT_STARTED" } else { "OBS_WEBSOCKET_OUTPUT_STOPPED" } })));
                     Value::Null
@@ -1263,9 +1342,9 @@ mod tests {
         };
         let same = ("k", "dash", "stream:toggle", false);
         // Too soon changes nothing, and the time still runs from the first press.
-        let (got, slot) = twice(same, ms(399));
-        assert_eq!((got, slot.unwrap().at), (Arming::Wait(Armed { doing: "start", left_ms: 3601 }), t));
-        for after in [400, 4000] {
+        let (got, slot) = twice(same, ms(699));
+        assert_eq!((got, slot.unwrap().at), (Arming::Wait(Armed { doing: "start", left_ms: 3301 }), t));
+        for after in [700, 4000] {
             assert_eq!(twice(same, ms(after)), (Arming::Go(Turn::Start), None), "{after}");
         }
         // Too late, or anything that is not the same, is a first press of its own.
@@ -1324,7 +1403,7 @@ mod tests {
             let s = opened(&link);
             let all = json!({
                 "link": "open", "why": "",
-                "stream": { "on": false, "reconnecting": false, "ms": 0, "kbps": null, "dropped": 0, "frames": 0 },
+                "stream": { "on": false, "reconnecting": false, "changing": "", "ms": 0, "kbps": null, "dropped": 0, "frames": 0 },
                 "record": { "on": true, "paused": true, "ms": 5000 },
                 "camera": false, "replay": null, "scene": "Desk", "scenes": ["Desk", "Ending"],
                 "inputs": [{ "name": "Mic", "muted": true }, { "name": "Desktop: Audio", "muted": false }],
@@ -1517,7 +1596,7 @@ mod tests {
         assert_eq!(link.press("k2", "dash", "stream:toggle").unwrap().unwrap().left_ms, 4000);
         until("it is told", || told.lock().unwrap().iter().any(|s| s.armed.as_ref().is_some_and(|a| a.key == "k2")));
         assert!(obs.did().is_empty());
-        sleep(ms(450));
+        sleep(ms(750));
         assert_eq!(link.press("k2", "dash", "stream:toggle"), Ok(None));
         assert_eq!(obs.did(), ["StartStream"]);
         until("live", || link.state().stream.is_some_and(|s| s.on));
@@ -1537,14 +1616,14 @@ mod tests {
         obs.event("ExitStarted", Value::Null);
         until("it went", || obs.connections() == 2);
         opened(&link);
-        sleep(ms(400));
+        sleep(ms(700));
         assert_eq!(link.press("k", "dash", "stream:start").unwrap().unwrap().left_ms, 4000);
         assert!(obs.did().is_empty());
         // And a stream is not started on a connection that has to be made first.
         let (_jobs, inbox) = channel();
         let path = file.0.clone();
         let mut w = Worker::new(Arc::default(), inbox, Box::new(move || Some(path.clone())), Box::new(|_| {}), FAST);
-        assert_eq!(w.act(Some(Do::Stream(Turn::Start)), Some(Tie { conn: 0, live: false }), Instant::now() + LONG).unwrap_err(), SILENT);
+        assert_eq!(w.act(Some(Do::Stream(Turn::Start)), Some(Tie { conn: 0, live: false }), Instant::now() + LONG).unwrap_err(), CHANGED);
         assert!(obs.did().is_empty() && w.conn.is_none());
     }
 
@@ -1563,14 +1642,111 @@ mod tests {
         let tie = Tie { conn: lock(&w.shared).conn, live: false };
         assert_ne!(old, tie);
         let go = |w: &mut Worker, tie| w.act(Some(Do::Stream(Turn::Start)), tie, soon());
-        assert_eq!((go(&mut w, Some(old)), go(&mut w, None)), (Err(SILENT.into()), Err(SILENT.into())));
+        assert_eq!((go(&mut w, Some(old)), go(&mut w, None)), (Err(CHANGED.into()), Err(CHANGED.into())));
         // It went live some other way, which nobody has told us yet.
         *obs.live.lock().unwrap() = true;
-        assert_eq!(go(&mut w, Some(tie)), Err(SILENT.into()));
+        assert_eq!(go(&mut w, Some(tie)), Err(CHANGED.into()));
         assert!(obs.did().is_empty());
         *obs.live.lock().unwrap() = false;
+        // Somebody pressed the button in OBS a moment ago.
+        w.conn.as_mut().unwrap().change("starting");
+        assert_eq!(go(&mut w, Some(tie)), Err(STARTING.into()));
+        assert!(obs.did().is_empty());
+        w.conn.as_mut().unwrap().change("");
         assert_eq!(go(&mut w, Some(tie)), Ok(()));
         assert_eq!(obs.did(), ["StartStream"]);
+    }
+
+    #[test]
+    fn a_stream_on_its_way_is_left_alone() {
+        let obs = Fake::new(None, |_, kind| ["StartStream", "StopStream"].contains(&kind).then_some(Odd::Slow));
+        let file = File::server(obs.port, None);
+        let (link, told) = start(&file);
+        let changing = || link.state().stream.map(|s| s.changing);
+        let state = |on: bool, to: &str| {
+            *obs.live.lock().unwrap() = on;
+            obs.event("StreamStateChanged", json!({ "outputActive": to == "STARTED", "outputState": format!("OBS_WEBSOCKET_OUTPUT_{to}") }));
+        };
+        let refused = |what: &str| link.press("k", "dash", what).unwrap_err();
+        let twice = |what: &str| {
+            link.press("k", "dash", what).unwrap().unwrap();
+            sleep(ms(750));
+            link.press("k", "dash", what)
+        };
+        // As soon as OBS said yes, before anything came of it.
+        assert_eq!((twice("stream:toggle"), changing()), (Ok(None), Some("starting")));
+        assert_eq!((refused("stream:start"), refused("stream:toggle"), refused("stream:stop")), (STARTING.into(), STARTING.into(), STARTING.to_string()));
+        assert!(link.state().armed.is_none());
+        state(false, "STARTING");
+        sleep(ms(150));
+        assert_eq!(changing(), Some("starting"));
+        state(true, "STARTED");
+        until("it is live", || link.state().stream.is_some_and(|s| s.on && s.changing.is_empty()));
+        assert_eq!((twice("stream:stop"), changing()), (Ok(None), Some("stopping")));
+        assert_eq!((refused("stream:start"), refused("stream:toggle"), refused("stream:stop")), (STOPPING.into(), STOPPING.into(), STOPPING.to_string()));
+        state(false, "STOPPED");
+        until("it ended", || link.state().stream.is_some_and(|s| !s.on && s.changing.is_empty()));
+        // From OBS itself, between two presses.
+        link.press("k", "dash", "stream:start").unwrap().unwrap();
+        state(false, "STARTING");
+        until("it starts", || changing() == Some("starting"));
+        assert_eq!(refused("stream:start"), STARTING);
+        assert_eq!(obs.did(), ["StartStream", "StopStream"]);
+        let mut seen: Vec<&str> = told.lock().unwrap().iter().filter_map(|s| s.stream.as_ref().map(|s| s.changing)).collect();
+        seen.dedup();
+        assert_eq!(seen, ["", "starting", "", "stopping", "", "starting"]);
+        // A connection of its own knows nothing of it.
+        obs.event("ExitStarted", Value::Null);
+        until("another connection", || obs.connections() == 2);
+        assert_eq!(opened(&link).stream.unwrap().changing, "");
+    }
+
+    #[test]
+    fn a_stream_does_not_stay_on_its_way_for_ever() {
+        let obs = Fake::new(None, |_, kind| (kind == "StartStream").then_some(Odd::Code(500)));
+        let file = File::server(obs.port, None);
+        let (path, (_jobs, inbox)) = (file.0.clone(), channel());
+        let mut w = Worker::new(Arc::default(), inbox, Box::new(move || Some(path.clone())), Box::new(|_| {}), FAST);
+        w.connect(Instant::now() + LONG).unwrap();
+        let tie = Tie { conn: 1, live: false };
+        // One that OBS did not start is not starting.
+        assert_eq!(w.act(Some(Do::Stream(Turn::Start)), Some(tie), Instant::now() + LONG), Ok(()));
+        let c = w.conn.as_mut().unwrap();
+        assert_eq!((c.changing, c.facts.stream.as_ref().unwrap().changing), (None, ""));
+        // The stand-in still tells of a start, which has to be out of the way.
+        c.tend().unwrap();
+        let now = Instant::now();
+        c.changing = now.checked_sub(CHANGING - ms(5000)).map(|t| ("starting", t));
+        c.due = now;
+        c.tend().unwrap();
+        assert_eq!(c.facts.stream.as_ref().unwrap().changing, "starting");
+        c.changing = now.checked_sub(CHANGING + ms(1)).map(|t| ("starting", t));
+        c.tend().unwrap();
+        assert_eq!(c.facts.stream.as_ref().unwrap().changing, "");
+    }
+
+    #[test]
+    fn one_that_was_kicked_out_stays_out_until_a_key_or_the_file_says_otherwise() {
+        let obs = Fake::new(None, |n, kind| (n < 2 && kind == "ToggleInputMute").then_some(Odd::Close(4011)));
+        let file = File::server(obs.port, None);
+        let (link, _) = start_with(&file, Waits { refused: ms(20), ..FAST });
+        opened(&link);
+        for n in 1..=2 {
+            assert_eq!(link.press("a", "main", "mutetoggle:Mic").unwrap_err(), SILENT);
+            for _ in 0..30 {
+                assert_eq!(link.state(), State::shut("kicked", KICKED));
+                sleep(ms(10));
+            }
+            assert_eq!(obs.connections(), n);
+            if n == 1 {
+                assert_eq!(link.press("a", "main", "mute:Mic"), Ok(None));
+            }
+        }
+        // It wrote its file again.
+        let text = std::fs::read(&file.0).unwrap();
+        std::fs::write(&file.0, text).unwrap();
+        opened(&link);
+        assert_eq!(obs.connections(), 3);
     }
 
     #[test]

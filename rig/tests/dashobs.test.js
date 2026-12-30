@@ -123,3 +123,18 @@ test('going live takes two presses, and nothing but a key in the owner\u2019s ha
   // The password is the app's alone: the page has no word for it.
   for (const file of ['dash.js', 'dashkinds.js', 'dashedit.js']) assert.ok(!/password/i.test(ui(file)), file);
 });
+
+test('while OBS is starting or ending the stream, the keys and the tile say so', () => {
+  const now = open(); now.stream.changing = 'starting';
+  assert.deepStrictEqual(['stream:toggle', 'stream:start', 'stream:stop'].map((w) => d.dashKeyName(key(w), null, now)), ['Starting', 'Starting', 'Starting']);
+  assert.strictEqual(d.dashObsLines(now, {})[0][1], 'Starting the stream');
+  now.stream.on = true; now.stream.changing = 'stopping';
+  assert.deepStrictEqual([d.dashKeyName(key('stream:toggle'), null, now), d.dashObsLines(now, {})[0][1]], ['Stopping', 'Ending the stream']);
+  // Other keys keep their words, and a key with a name of its own keeps that.
+  assert.deepStrictEqual([d.dashKeyName(key('record:toggle'), null, now), d.dashKeyName(key('stream:toggle', 'Twitch'), null, now)], ['Record', 'Twitch']);
+  // The change draws the keys anew.
+  const settled = open(); settled.stream.on = true;
+  assert.notDeepStrictEqual(plain(d.dashObsSig(now)), plain(d.dashObsSig(settled)));
+  // The main window's Try cannot go live, and does not read as if it could.
+  assert.ok(!/go live|end the stream/i.test(ui('dashedit.js')));
+});
