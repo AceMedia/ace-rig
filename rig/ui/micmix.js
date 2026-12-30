@@ -53,8 +53,8 @@ const MicMix = (() => {
       const level = k === 'monitor';
       // The level is for the output that is in use as it is moved.
       const take = () => { v.set[k] = Number(input.value); if (level) v.set.level_for = v.state.output_id || ''; show(); };
-      input.oninput = () => { if (v.stale) return; take(); soon(level); };
-      input.onchange = () => { if (v.stale) { settle(); return; } take(); send(true, level); };
+      input.oninput = () => { if (level && v.stale) return; take(); soon(level); };
+      input.onchange = () => { if (level && v.stale) { settle(); return; } take(); send(true, level); };
       show();
       if (!level) return el('div', { class: 'slide' }, out, input);
       // Held low, it stands where it is heard, so that a small move is a small change.

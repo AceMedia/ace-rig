@@ -252,18 +252,19 @@ pub fn mic_mix_settings(app: AppHandle, window: WebviewWindow) -> Result<MicMix,
     Ok(saved(&app))
 }
 
-/// The output that a level set now is for: the one the page saw in use as it was moved, or else
-/// the one it would start on.
-fn output_for(set: &MicMix) -> String {
-    if let Some(id) = [&set.level_for, &set.output].into_iter().find(|id| !id.is_empty()) {
-        return id.clone();
-    }
+/// The output that a level set now is for: the one the page saw in use as it was moved. With
+/// none in use nobody has heard it, so it stays with the output it was for before (`kept`), and
+/// only without one is it for what the mix would start on.
+fn output_for(set: &MicMix, kept: String, usual: impl FnOnce() -> String) -> String {
+    [set.level_for.clone(), kept, set.output.clone()].into_iter().find(|id| !id.is_empty()).unwrap_or_else(usual)
+}
+
+fn usual_output() -> String {
     #[cfg(windows)]
     return engine::Layer::usual(&os::Windows::new(), engine::Side::Output).map(|d| d.id).unwrap_or_default();
     #[cfg(not(windows))]
     String::new()
 }
-
 /// Takes effect at once. `keep` is false while a slider is still being moved, which leaves the
 /// settings file alone. `level` says that it is the monitor level that was moved.
 #[tauri::command(async)]
@@ -271,7 +272,8 @@ pub fn mic_mix_set(app: AppHandle, window: WebviewWindow, set: MicMix, keep: boo
     crate::quick::from_our_controls(window.label())?;
     let _order = ORDER.lock().unwrap_or_else(|e| e.into_inner());
     let mut new = set.tidy();
-    new.level_for = if level { output_for(&new) } else { saved(&app).level_for };
+    let kept = saved(&app).level_for;
+    new.level_for = if level { output_for(&new, kept, usual_output) } else { kept };
     if keep {
         let st = app.state::<AppState>();
         let mut s = st.settings.lock().unwrap();
@@ -402,6 +404,15 @@ mod tests {
         all.mic_mix = MicMix { input: "{0.0.1.00000000}.{a}".into(), monitor: 55, gain: 6.5, with_rig: true, ..MicMix::default() };
         let back: crate::Settings = serde_json::from_str(&serde_json::to_string(&all).unwrap()).unwrap();
         assert_eq!(back.mic_mix, all.mic_mix);
+    }
+
+    #[test]
+    fn a_level_is_for_the_output_it_was_heard_on() {
+        let set = |heard: &str, chosen: &str| MicMix { level_for: heard.into(), output: chosen.into(), ..MicMix::default() };
+        let of = |s: MicMix, kept: &str| output_for(&s, kept.into(), || "usual".into());
+        assert_eq!(of(set("speakers", "phones"), "phones"), "speakers");
+        assert_eq!(of(set("", "speakers"), "phones"), "phones", "moved while nothing plays");
+        assert_eq!((of(set("", "speakers"), ""), of(set("", ""), "")), ("speakers".into(), "usual".into()));
     }
 
     #[test]
