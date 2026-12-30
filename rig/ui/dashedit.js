@@ -96,7 +96,7 @@ function deckRows() {
     name.onchange = () => { const c = now(); if (!c) return; c.name = name.value; deckSave(); };
     what.onchange = async () => { const c = now(); if (!c) return; const was = c.what; c.what = what.value; if (!(await deckSave())) c.what = was; };
     does.onchange = async () => { const c = now(); if (!c) return; const was = [c.does, c.what]; c.does = does.value; c.what = ''; if (!(await deckSave())) [c.does, c.what] = was; dashRedraw(); };
-    const tryIt = key('Try', () => invoke('deck_press', { id: k.id }).catch((e) => toast(e, true)), 'btn-ghost');
+    const tryIt = key('Try', () => invoke('deck_press', { id: k.id }).then((armed) => { if (armed) toast(armed.doing === 'start' ? 'Press again within four seconds to go live.' : 'Press again within four seconds to end the stream.'); }).catch((e) => toast(e, true)), 'btn-ghost');
     tryIt.dataset.k = `deck-try-${k.id}`; tryIt.disabled = !k.what;
     const gone = key('Remove', async () => { const was = dashEdit.keys; dashEdit.keys = dashEdit.keys.filter((x) => x.id !== k.id); if (!(await deckSave())) dashEdit.keys = was; dashRedraw(); }, 'close');
     gone.dataset.k = `deck-remove-${k.id}`;

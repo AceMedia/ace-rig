@@ -15,6 +15,7 @@ mod dashweather;
 mod deck;
 mod dictate;
 mod notes;
+mod obs;
 mod assist;
 mod chat;
 mod term;
@@ -2061,6 +2062,8 @@ pub fn run() {
             deck::deck_set,
             deck::deck_press,
             deck::deck_write,
+            obs::obs_state,
+            obs::obs_open,
             notes::notes_state,
             notes::notes_set,
             notes::notes_tick,

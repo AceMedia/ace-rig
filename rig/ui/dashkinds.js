@@ -24,6 +24,7 @@ const DASH_KINDS = {
   term: { name: 'Terminal', w: 5, h: 3, min: [3, 2], options: [['shell', 'Shell', [['powershell', 'PowerShell'], ['cmd', 'Command Prompt'], ['wsl', 'WSL']], 'powershell'], ['letters', 'Letters', [['12', 'Small'], ['14', 'Medium'], ['17', 'Large']], '14']] },
   keys: { name: 'Mute and lock', w: 3, h: 1, min: [2, 1], options: [['mute', 'Mute', 'bool', true], ['lock', 'Lock', 'bool', true]] },
   key: { name: 'Key', w: 1, h: 1, min: [1, 1], options: [] },
+  obs: { name: 'OBS', w: 3, h: 2, min: [2, 1], options: [['bitrate', 'Bitrate', 'bool', true], ['dropped', 'Dropped frames', 'bool', true], ['record', 'Recording', 'bool', true]] },
 };
 // A month for the calendar tile: its name, the short names of the days from the first day of
 // the week, and whole weeks of days, each with whether it is in the month and whether it is
@@ -114,7 +115,7 @@ const DASH_KEY_ICONS = { play: '\u25b6', pause: '\u23f8', stop: '\u23f9', music:
 // The colours a key's face can have, besides the theme's own.
 const DASH_KEY_COLOURS = ['#c0392b', '#d9822b', '#c9a227', '#3f8f4f', '#2a9d8f', '#2f6fb5', '#6c4fc4', '#b0408f', '#5a6068'];
 // What a key does: [value, name, what goes in its field].
-const DASH_KEY_DOES = [['open', 'Opens', 'A program, file or folder'], ['link', 'Web address', 'https://'], ['keys', 'Presses', 'Ctrl+Shift+Esc'], ['rig', 'Ace Rig', '']];
+const DASH_KEY_DOES = [['open', 'Opens', 'A program, file or folder'], ['link', 'Web address', 'https://'], ['keys', 'Presses', 'Ctrl+Shift+Esc'], ['rig', 'Ace Rig', ''], ['obs', 'OBS', '']];
 // What Ace Rig can do from a key, from what the quick panel knows: [what, name] in rows by kind.
 // Nothing here is hard to undo.
 function dashRigChoices(quick) {
@@ -128,7 +129,8 @@ function dashRigChoices(quick) {
 }
 // Whether what a key does is on now, so that the key is lit. Only Ace Rig's own actions have a
 // state; null where there is none to show.
-function dashKeyLit(k, quick) {
+function dashKeyLit(k, quick, obs) {
+  if (k?.does === 'obs') return dashObsLit(k.what, obs);
   if (k?.does !== 'rig' || !quick) return null;
   const [kind, id] = [k.what.split(':')[0], k.what.slice(k.what.indexOf(':') + 1)];
   if (k.what === 'mute') return quick.muted == null ? null : !!quick.muted;
@@ -138,9 +140,10 @@ function dashKeyLit(k, quick) {
   return null;
 }
 // The words on a key that has no name of its own.
-function dashKeyName(k, quick) {
+function dashKeyName(k, quick, obs) {
   if (!k) return 'New key';
   if (k.name) return k.name;
+  if (k.does === 'obs') return dashObsFace(k.what, obs) || 'OBS';
   if (k.does === 'rig') return dashRigChoices(quick).flatMap(([, all]) => all).find(([v]) => v === k.what)?.[1] || 'Ace Rig';
   if (k.does === 'link') return k.what.replace(/^https?:\/\/(www\.)?/, '').split('/')[0] || 'Web address';
   if (k.does === 'keys') return k.what || 'Shortcut';
@@ -189,4 +192,73 @@ function dashTileBand(t, look) {
   if (own === 'on') return true;
   if (own === 'off') return false;
   return !(look?.flat || []).includes('band');
+}// ---------- OBS ----------
+// What a key can ask of OBS: "stream:start", "scene:Main" and so on, as src-tauri/src/obs.rs
+// reads them. Split at the first colon only, since a scene's name can have one.
+const dashObsParts = (what) => { const i = String(what || '').indexOf(':'); return i < 0 ? [String(what || ''), ''] : [what.slice(0, i), what.slice(i + 1)]; };
+const DASH_OBS_FIXED = [
+  ['Stream', [['stream:toggle', 'Go live or end'], ['stream:start', 'Go live'], ['stream:stop', 'End stream']]],
+  ['Recording', [['record:toggle', 'Record or stop'], ['record:start', 'Record'], ['record:stop', 'Stop recording']]],
+  ['Camera and replay', [['camera:toggle', 'Virtual camera'], ['replay:save', 'Save replay'], ['open', 'Open OBS']]],
+];
+// What a key is to do with a name that is typed while OBS is closed: [start of what, words].
+const DASH_OBS_NAMED = [['scene:', 'Switch to scene'], ['mutetoggle:', 'Mute or unmute'], ['mute:', 'Mute'], ['unmute:', 'Unmute']];
+// The choices in rows: the ones OBS always has, then its scenes and sound inputs while it is open.
+function dashObsChoices(obs) {
+  const open = obs?.link === 'open';
+  return [...DASH_OBS_FIXED,
+    ['Scene', open ? (obs.scenes || []).map((s) => ['scene:' + s, s]) : []],
+    ['Sound', open ? (obs.inputs || []).map((i) => ['mutetoggle:' + i.name, i.name]) : []],
+  ].filter(([, all]) => all.length);
+}
+// What a key does, in words; `short` is what goes on a key that has no name.
+function dashObsWords(what, short) {
+  const fixed = DASH_OBS_FIXED.flatMap(([, all]) => all).find(([v]) => v === what);
+  if (fixed) return fixed[1];
+  const [kind, name] = dashObsParts(what), named = DASH_OBS_NAMED.find(([v]) => v === kind + ':');
+  if (!named || !name) return '';
+  return short ? name : `${named[1]} ${name}`;
+}
+// The words on an OBS key with no name: a key that goes either way says which way it goes now.
+// A key that waits for its second press says so in its own place.
+function dashObsFace(what, obs) {
+  const open = obs?.link === 'open';
+  if (what === 'stream:toggle' && open) return obs.stream?.on ? 'End stream' : 'Go live';
+  if (what === 'record:toggle' && open) return obs.record?.on ? 'Stop recording' : 'Record';
+  return dashObsWords(what, true);
+}
+// Whether what an OBS key does is on now. Null while OBS is closed and where there is no state.
+function dashObsLit(what, obs) {
+  if (obs?.link !== 'open') return null;
+  const [kind, name] = dashObsParts(what);
+  if (kind === 'stream') return !!obs.stream?.on;
+  if (kind === 'record') return !!obs.record?.on;
+  if (kind === 'camera') return obs.camera == null ? null : !!obs.camera;
+  if (kind === 'scene') return obs.scene === name;
+  const input = (obs.inputs || []).find((i) => i.name === name);
+  if (kind === 'mute' || kind === 'mutetoggle') return input ? !!input.muted : null;
+  if (kind === 'unmute') return input ? !input.muted : null;
+  return null;
+}
+// Whether anything on the page in view needs to hear from OBS: a tile of it, or a key for it.
+const dashObsNeeded = (tiles, deck) => (tiles || []).some((t) => t.kind === 'obs' || (t.kind === 'key' && (deck || []).some((k) => k.id === t.options?.key && k.does === 'obs')));
+// What of OBS's state changes how keys are drawn: never the time or the bitrate, which move
+// every second and would draw a key anew under a finger.
+const dashObsSig = (obs) => (obs ? [obs.link, !!obs.stream?.on, !!obs.record?.on, obs.camera, obs.scene, (obs.inputs || []).map((i) => [i.name, i.muted]), obs.armed ? [obs.armed.key, obs.armed.doing] : null] : null);
+// Hours, minutes and seconds of a stream or a recording.
+function dashObsTime(ms) {
+  const s = Math.max(0, Math.floor((ms || 0) / 1000)), two = (n) => String(n).padStart(2, '0');
+  return `${Math.floor(s / 3600)}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}`;
+}
+// The lines of the OBS tile: [class, words]. Closed, it says why.
+function dashObsLines(obs, options) {
+  if (obs?.link !== 'open') return [['why', obs?.why || (obs?.link === 'connecting' ? 'Looking for OBS.' : 'OBS is not open.')]];
+  const s = obs.stream || {}, r = obs.record || {}, on = (k) => options?.[k] !== false, n = (v) => Number(v || 0).toLocaleString('en-GB');
+  return [
+    ['obs-live' + (s.on ? ' on' : ''), s.on ? (s.reconnecting ? 'Reconnecting ' : 'Live ') + dashObsTime(s.ms) : 'Not live'],
+    obs.scene ? ['obs-scene', obs.scene] : null,
+    s.on && on('bitrate') ? ['obs-rate', s.kbps == null ? 'Measuring the bitrate' : `${n(Math.round(s.kbps))} kb/s`] : null,
+    s.on && on('dropped') ? ['obs-drop', `${n(s.dropped)} of ${n(s.frames)} frames dropped` + (s.frames ? ` (${(100 * (s.dropped || 0) / s.frames).toFixed(2)}%)` : '')] : null,
+    r.on && on('record') ? ['obs-rec', (r.paused ? 'Recording paused ' : 'Recording ') + dashObsTime(r.ms)] : null,
+  ].filter(Boolean);
 }
