@@ -4,6 +4,7 @@
 //! All of it runs on the audio thread. Everything it needs is made in `Chain::new`; from then on
 //! nothing here allocates, locks or waits.
 
+use super::room::{Howl, Room, Singing};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 /// Nothing goes out louder than this: 6 dB below full scale, so that a howl or a knock on the
@@ -26,7 +27,7 @@ pub fn to_db(gain: f32) -> f32 {
 }
 
 /// Numbers that small are silence, and very slow to reckon with.
-fn flush(x: f32) -> f32 {
+pub(super) fn flush(x: f32) -> f32 {
     if x.abs() < 1e-15 {
         0.0
     } else {
@@ -35,7 +36,7 @@ fn flush(x: f32) -> f32 {
 }
 
 /// The part of the way to go for each sample, to be most of the way there after `secs`.
-fn pace(secs: f32, rate: f32) -> f32 {
+pub(super) fn pace(secs: f32, rate: f32) -> f32 {
     1.0 - (-1.0 / (secs * rate)).exp()
 }
 
@@ -52,6 +53,10 @@ pub struct Values {
     pub squeeze: f32,
     /// 0 is no reverb.
     pub reverb: f32,
+    /// Played on speakers, which the microphone hears.
+    pub speakers: bool,
+    /// How far the music goes down while somebody sings, in dB.
+    pub duck: f32,
 }
 
 /// The controls on their way to the audio thread, and the levels on their way back. Each is a
@@ -63,6 +68,14 @@ pub struct Shared {
     gate: AtomicU32,
     squeeze: AtomicU32,
     reverb: AtomicU32,
+    speakers: AtomicU32,
+    duck: AtomicU32,
+    /// How far the music is to be down now, in dB.
+    down: AtomicU32,
+    /// Goes up while the audio thread is at work.
+    beat: AtomicU32,
+    /// How often a howl was turned down, by half each time.
+    howls: AtomicU32,
     in_peak: AtomicU32,
     in_rms: AtomicU32,
     reduction: AtomicU32,
@@ -79,6 +92,8 @@ pub struct Levels {
     pub out_peak: f32,
     /// How far the compressor and the limiter hold it down, in dB.
     pub reduction: f32,
+    /// How far the music is down, in dB.
+    pub duck: f32,
 }
 
 fn put(at: &AtomicU32, v: f32) {
@@ -97,18 +112,46 @@ impl Shared {
         put(&self.gate, v.gate);
         put(&self.squeeze, v.squeeze);
         put(&self.reverb, v.reverb);
+        self.speakers.store(v.speakers as u32, Relaxed);
+        put(&self.duck, v.duck);
     }
 
     pub fn values(&self) -> Values {
         let get = |a: &AtomicU32| f32::from_bits(a.load(Relaxed));
-        Values { gain: get(&self.gain), monitor: get(&self.monitor), gate: get(&self.gate), squeeze: get(&self.squeeze), reverb: get(&self.reverb) }
+        Values { gain: get(&self.gain), monitor: get(&self.monitor), gate: get(&self.gate), squeeze: get(&self.squeeze), reverb: get(&self.reverb), speakers: self.speakers.load(Relaxed) != 0, duck: get(&self.duck) }
     }
 
     /// The levels since it was last asked.
     pub fn levels(&self) -> Levels {
         let take = |a: &AtomicU32| f32::from_bits(a.swap(0, Relaxed));
         let db = |v: f32| to_db(v).max(-90.0);
-        Levels { in_peak: db(take(&self.in_peak)), in_rms: db(f32::from_bits(self.in_rms.load(Relaxed))), out_peak: db(take(&self.out_peak)), reduction: take(&self.reduction) }
+        Levels { in_peak: db(take(&self.in_peak)), in_rms: db(f32::from_bits(self.in_rms.load(Relaxed))), out_peak: db(take(&self.out_peak)), reduction: take(&self.reduction), duck: self.down() }
+    }
+
+    pub fn down(&self) -> f32 {
+        f32::from_bits(self.down.load(Relaxed))
+    }
+
+    pub fn beat(&self) -> u32 {
+        self.beat.load(Relaxed)
+    }
+
+    pub fn howls(&self) -> u32 {
+        self.howls.load(Relaxed)
+    }
+
+    pub fn howl(&self) {
+        self.howls.fetch_add(1, Relaxed);
+    }
+
+    /// Whoever moved the level has heard the howl.
+    pub fn forget_howls(&self) {
+        self.howls.store(0, Relaxed);
+    }
+
+    /// Nobody sings where nothing runs.
+    pub fn rest(&self) {
+        put(&self.down, 0.0);
     }
 }
 
@@ -350,6 +393,11 @@ impl Limiter {
     }
 }
 
+/// So many howls in a row and nothing is played any more, until somebody moves the level.
+pub const ENOUGH: u32 = 3;
+/// Quieter than this is not singing, whatever the gate lets through.
+const FAINT: f32 = 0.0056;
+
 pub struct Chain {
     gain: f32,
     level: f32,
@@ -359,6 +407,12 @@ pub struct Chain {
     compressor: Compressor,
     reverb: Reverb,
     limiter: Limiter,
+    room: Room,
+    /// It is in use. Turned on again it listens anew.
+    in_room: bool,
+    singing: Singing,
+    howl: Howl,
+    rate: f32,
     square: f32,
     square_step: f32,
 }
@@ -376,6 +430,11 @@ impl Chain {
             compressor: Compressor::new(rate),
             reverb: Reverb::new(rate),
             limiter: Limiter { gain: 1.0, release: pace(LIMIT_RELEASE, rate) },
+            room: Room::new(rate),
+            in_room: false,
+            singing: Singing::new(rate),
+            howl: Howl::new(rate),
+            rate,
             square: 0.0,
             square_step: pace(0.1, rate),
         }
@@ -385,21 +444,40 @@ impl Chain {
     pub fn run(&mut self, voice: &[f32], left: &mut [f32], right: &mut [f32], shared: &Shared) {
         let v = shared.values();
         let curve = Curve::new(v.squeeze);
+        if v.speakers && !self.in_room {
+            self.room = Room::new(self.rate);
+        }
+        self.in_room = v.speakers;
+        let howls = shared.howls();
+        let monitor = if howls >= ENOUGH { 0.0 } else { v.monitor * 0.5f32.powi(howls as i32) };
+        let (mut down, mut howling) = (shared.down(), false);
         let (mut in_peak, mut out_peak, mut least) = (0f32, 0f32, 0f32);
         for ((x, l), r) in voice.iter().zip(left.iter_mut()).zip(right.iter_mut()) {
             self.gain += (v.gain - self.gain) * self.step;
-            self.level = flush(self.level + (v.monitor - self.level) * self.step);
-            let x = if x.is_finite() { x.clamp(-4.0, 4.0) * self.gain } else { 0.0 };
+            self.level = flush(self.level + (monitor - self.level) * self.step);
+            let raw = if x.is_finite() { x.clamp(-4.0, 4.0) } else { 0.0 };
+            let x = raw * self.gain;
             in_peak = in_peak.max(x.abs());
             self.square = flush(self.square + (x * x - self.square) * self.square_step);
-            let x = self.gate.run(self.high_pass.run(x), v.gate);
+            let plain = self.high_pass.run(x);
+            // On speakers there is always a gate, and it goes by what the room sounds like.
+            let opens = if v.speakers { v.gate.max(self.room.run(self.gate.level, down, self.gate.open)) } else { v.gate };
+            let x = self.gate.run(plain, opens);
+            let sung = if opens.is_finite() { self.singing.run(x, FAINT.max(opens * if v.speakers { 1.4 } else { 2.0 })) } else { 0.0 };
+            down = v.duck * sung;
             let x = self.compressor.run(x, &curve);
             let (a, b) = self.reverb.run(x, v.reverb);
             (*l, *r) = self.limiter.run(a * self.level, b * self.level);
             out_peak = out_peak.max(l.abs()).max(r.abs());
+            howling |= self.howl.run(raw, plain, l.abs().max(r.abs()), self.limiter.gain, v.speakers);
             let made_up = if self.gate.open { (curve.makeup - self.compressor.now).max(0.0) } else { 0.0 };
             least = least.max(made_up - to_db(self.limiter.gain));
         }
+        if howling && howls < ENOUGH {
+            shared.howl();
+        }
+        put(&shared.down, down);
+        shared.beat.fetch_add(1, Relaxed);
         raise(&shared.in_peak, in_peak);
         raise(&shared.out_peak, out_peak);
         raise(&shared.reduction, least);
@@ -412,7 +490,7 @@ mod tests {
     use super::*;
 
     const RATE: u32 = 48_000;
-    pub const PLAIN: Values = Values { gain: 1.0, monitor: 1.0, gate: 0.0, squeeze: 0.0, reverb: 0.0 };
+    pub const PLAIN: Values = Values { gain: 1.0, monitor: 1.0, gate: 0.0, squeeze: 0.0, reverb: 0.0, speakers: false, duck: 0.0 };
 
     fn sine(hz: f32, level: f32, secs: f32) -> Vec<f32> {
         (0..(RATE as f32 * secs) as usize).map(|i| level * (2.0 * std::f64::consts::PI * hz as f64 * i as f64 / RATE as f64).sin() as f32).collect()
@@ -435,6 +513,8 @@ mod tests {
         // In blocks of the kind a device asks for.
         for ((x, l), r) in voice.chunks(441).zip(l.chunks_mut(441)).zip(r.chunks_mut(441)) {
             chain.run(x, l, r, &shared);
+            // A tone of a test is just what a howl is.
+            shared.forget_howls();
         }
         (l, r, shared)
     }
@@ -527,7 +607,7 @@ mod tests {
 
     #[test]
     fn nothing_goes_over_the_ceiling() {
-        let loud = Values { gain: from_db(30.0), monitor: 1.0, gate: 0.0, squeeze: 1.0, reverb: 1.0 };
+        let loud = Values { gain: from_db(30.0), monitor: 1.0, gate: 0.0, squeeze: 1.0, reverb: 1.0, ..PLAIN };
         let mut chain = Chain::new(RATE);
         let mut voice = noise(1.0, RATE as usize);
         voice.extend(sine(440.0, 4.0, 1.0));
