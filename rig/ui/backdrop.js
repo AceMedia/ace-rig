@@ -59,7 +59,8 @@ const Backdrop = (() => {
       knobs: { strength: 'Brightness', size: 'Letter size', speed: 'Speed', colour: 'Colour' },
       draw(c, s, w, h, t, k) {
         const cell = Math.max(6, Math.round(16 * k.size)), want = Math.ceil(w / cell);
-        if (s.cell !== cell || !s.cols || s.cols.length !== want) { s.cell = cell; s.cols = Array.from({ length: want }, () => ({ y: rand(-40, 0), v: rand(6, 16) })); }
+        if (s.cell !== cell || !s.cols || s.cols.length !== want) { s.cell = cell; // Spread down the screen to begin with, so the first frame already has rain in it.
+          s.cols = Array.from({ length: want }, () => ({ y: rand(-20, h / cell), v: rand(6, 16) })); }
         c.font = Math.round(cell * 0.8) + 'px ui-monospace, Consolas, monospace';
         s.cols.forEach((col, i) => {
           col.y += col.v * (0.6 + k.load) * k.speed / 30;
@@ -180,21 +181,27 @@ const Backdrop = (() => {
   function run(canvas, name, opts) {
     const scene = scenes[name];
     const c = canvas.getContext('2d');
-    let state = {}, size = '', raf = 0, last = 0, clock = 0, stopped = false;
+    let state = {}, size = '', raf = 0, last = 0, clock = 0, stopped = false, drawn = false;
     const frame = (now) => {
       if (stopped) return;
       raf = requestAnimationFrame(frame);
-      if (held || document.hidden || !canvas.isConnected && canvas.dataset.live) return;
-      if (now - last < 33) return;
+      if (document.hidden || !canvas.isConnected && canvas.dataset.live) return;
+      const w = canvas.clientWidth, h = canvas.clientHeight;
+      if (!w || !h) return;
+      // Held still, a scene keeps the frame it has. One that has none yet draws its first, and
+      // so does one whose screen has changed size: a wallpaper that starts or is given a new
+      // scene while it is held is not a blank screen until it is let go.
+      const fits = size === w + 'x' + h;
+      if (held && drawn && fits) return;
+      if (now - last < 33 && fits) return;
       const k = look(opts?.());
       // The scene's own clock, so a change of speed carries on from where it was.
       clock += Math.min(0.25, last ? (now - last) / 1000 : 0) * k.speed;
       last = now;
-      const w = canvas.clientWidth, h = canvas.clientHeight;
-      if (!w || !h) return;
-      if (size !== w + 'x' + h) { size = w + 'x' + h; canvas.width = w; canvas.height = h; state = {}; scene.init?.(state, w, h); }
+      if (!fits) { size = w + 'x' + h; canvas.width = w; canvas.height = h; state = {}; scene.init?.(state, w, h); }
       c.clearRect(0, 0, w, h);
       scene.draw(c, state, w, h, still.matches ? 3 : clock, k);
+      drawn = true;
       if (still.matches) stopped = true;
     };
     if (scene) raf = requestAnimationFrame(frame);

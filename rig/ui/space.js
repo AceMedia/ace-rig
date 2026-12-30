@@ -51,8 +51,9 @@ const Space = (() => {
   // How far a star can be seen, how wide the sky is to each side of the eye, and how long the
   // run of sky is that the stars come down, all in millimetres.
   const SEEN = 8000, WIDE = 6000, LONG = 16000;
-  // Stars in the whole sky at 100%. About one in twenty is in front of a desk screen at a time.
-  const STARS = 6500;
+  // Stars in the whole sky at 100%. About one in thirty is in front of a desk screen at a time,
+  // which is as many as a screen with a sky of its own has.
+  const STARS = 14000;
   // Millimetres a second at 100% speed.
   const PACE = 600;
 
@@ -77,6 +78,9 @@ const Space = (() => {
 
   // Calls `draw(across, down, near)` for every star that shows on the screen at `seconds` on
   // the clock: across and down as 0..1 of the picture, near as 0 (far off) to 1 (at the eye).
+  // Most of a sky is far away, so near is not the plain distance: it is spread so that the
+  // stars in view run evenly from small and far to big and near, as a sky of a screen's own
+  // does. By the plain distance nearly all of them would be specks.
   // The stars come towards the person and on past them.
   function starsThrough(p, eye, seconds, speed, count, draw) {
     const all = stars(STARS * count), n = Math.round(STARS * count) * 3;
@@ -98,7 +102,7 @@ const Space = (() => {
       if (across < -0.05 || across > 1.05) continue;
       const down = 0.5 - (x * ux + y * uy + z * uz) / p.h;
       if (down < -0.05 || down > 1.05) continue;
-      draw(across, down, 1 - Math.sqrt(far) / SEEN);
+      draw(across, down, 1 - far / (SEEN * SEEN));
     }
   }
 

@@ -16,6 +16,8 @@ function stage(w = 2560, h = 1440, before = '', more = {}) {
       if (k === 'createRadialGradient' || k === 'createLinearGradient') return () => ({ addColorStop(_, col) { drawn.push({ kind: 'stop', colour: col }); } });
       if (k === 'arc') return (x, y, r) => drawn.push({ kind: 'arc', x, y, r, alpha: o.globalAlpha, colour: o.fillStyle });
       if (k === 'stroke') return () => drawn.push({ kind: 'stroke', alpha: o.globalAlpha, colour: o.strokeStyle, width: o.lineWidth });
+      if (k === 'fillText') return () => drawn.push({ kind: 'text', alpha: o.globalAlpha });
+      if (k === 'fillRect') return () => drawn.push({ kind: 'rect', alpha: o.globalAlpha });
       return () => {};
     },
   });
@@ -26,9 +28,10 @@ function stage(w = 2560, h = 1440, before = '', more = {}) {
     document: { documentElement: {}, hidden: false, body: { classList: { toggle() {} } }, getElementById: () => canvas, createElement: () => canvas },
     requestAnimationFrame: (f) => { next = f; return 1; }, cancelAnimationFrame() {}, setInterval: () => 0, clearInterval() {}, ...more,
   };
-  const Backdrop = vm.runInNewContext(before + source + '\nBackdrop', world);
+  const context = vm.createContext(world);
+  const Backdrop = vm.runInContext(before + source + '\nBackdrop', context);
   const frame = () => { drawn.length = 0; now += 40; next(now); return [...drawn]; };
-  return { Backdrop, canvas, frame };
+  return { Backdrop, canvas, frame, context, document: world.document };
 }
 
 test('settings that are missing or odd are the scene\'s own', () => {
@@ -98,4 +101,95 @@ test('with a place in the room, Starfield is one sky across the screens', () => 
   Backdrop.setRoom(() => null);
   Backdrop.set('stars');
   assert.ok(frame().some((d) => d.kind === 'arc'));
+});
+
+test('Starfield through the room is as plain to see as a sky of a screen\'s own', () => {
+  const space = fs.readFileSync(path.join(__dirname, '..', 'ui', 'space.js'), 'utf8');
+  const Space = vm.runInNewContext(space + '\nSpace');
+  const mm = 25.4 / 96, mean = (list) => list.reduce((a, b) => a + b, 0) / list.length;
+  // A screen as Windows has it, another the owner has pulled round to the side, and a small
+  // one leant back under the main screen.
+  const screens = [
+    [2560, 1440, { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0, width: 2560 * mm, height: 1440 * mm }],
+    [2560, 2880, { x: -527.5, y: -29.4, z: 153.5, yaw: 43.97, pitch: 0, roll: 0, width: 440.4, height: 495.4 }],
+    [1920, 720, { x: 7.9, y: -261.2, z: 51.1, yaw: 0, pitch: 27.5, roll: 0, width: 337.7, height: 126.7 }],
+  ];
+  for (const [w, h, place] of screens) {
+    const own = stage(w, h);
+    own.Backdrop.set('stars');
+    const alone = own.frame().filter((d) => d.kind === 'arc');
+    const room = stage(w, h, space);
+    room.Backdrop.setRoom(() => ({ eye: [0, 0, 600], panel: Space.panel(place) }));
+    room.Backdrop.set('stars');
+    const shared = room.frame().filter((d) => d.kind === 'arc' && d.x >= 0 && d.x <= w && d.y >= 0 && d.y <= h);
+    // A small screen far from the eye is a small window, so it has a smaller share of the sky.
+    assert.ok(shared.length >= alone.length * 0.6, `${shared.length} stars on a ${w} by ${h} screen in the room, for ${alone.length} alone`);
+    assert.ok(mean(shared.map((d) => d.r)) >= mean(alone.map((d) => d.r)) * 0.85, `as big: ${mean(shared.map((d) => d.r))} for ${mean(alone.map((d) => d.r))}`);
+    assert.ok(mean(shared.map((d) => d.alpha)) >= mean(alone.map((d) => d.alpha)) * 0.85, 'as bright');
+    // Light on the screen, as discs of that size and strength: no less than half a sky of its own.
+    const light = (list) => list.reduce((sum, d) => sum + d.r * d.r * d.alpha, 0);
+    assert.ok(light(shared) >= light(alone) * 0.5, `as much light: ${Math.round(light(shared))} for ${Math.round(light(alone))}`);
+  }
+});
+
+test('a scene picked while the wallpaper is held still draws once, then keeps that frame', () => {
+  for (const [name] of stage().Backdrop.names()) {
+    const { Backdrop, frame } = stage(1920, 1080);
+    Backdrop.hold(true);
+    Backdrop.set(name);
+    const first = frame();
+    assert.ok(first.some((d) => d.kind === 'arc' || d.kind === 'stroke' || d.kind === 'stop' || d.kind === 'text' || d.kind === 'rect'), `${name} is on the screen though held`);
+    assert.strictEqual(frame().length, 0, `${name} is then left as it is`);
+    Backdrop.hold(false);
+    assert.ok(frame().length > 0, `${name} moves again when let go`);
+  }
+});
+
+test('a held scene draws again when its screen changes size', () => {
+  const { Backdrop, canvas, frame } = stage(1920, 1080);
+  Backdrop.hold(true);
+  Backdrop.set('grid');
+  assert.ok(frame().length > 0);
+  assert.strictEqual(frame().length, 0);
+  canvas.clientWidth = 2560; canvas.clientHeight = 1440;
+  assert.ok(frame().length > 0, 'drawn for the new size');
+  assert.strictEqual(canvas.width, 2560);
+  assert.strictEqual(frame().length, 0);
+});
+
+// The wallpaper window's own page, with Ace Rig answering as it would for a screen that is
+// held still from the moment the window opens, as the touchscreen under the dashboard is.
+test('a wallpaper window that opens held, in the room, shows every scene it is given', async () => {
+  const dir = path.join(__dirname, '..', 'ui');
+  const page = fs.readFileSync(path.join(dir, 'space.js'), 'utf8') + '\n';
+  const heard = {};
+  const placed = { eye: [0, 0, 600], screen: { x: 7.9, y: -261.2, z: 51.1, yaw: 0, pitch: 27.5, roll: 0, width: 337.7, height: 126.7 } };
+  const answers = { colour_app: '#ff4fd8', wallpaper_paused: true, wallpaper_panel: placed, wallpaper_get: { kind: 'scene', scene: 'rain', tune: { rain: { size: 2.2 } } } };
+  const video = { hidden: true, dataset: {}, pause() {}, load() {}, removeAttribute() {}, play: () => Promise.resolve() };
+  const s = stage(1920, 720, page, {
+    window: { __TAURI__: { core: { invoke: (name) => Promise.resolve(answers[name]), convertFileSrc: (f) => f }, event: { listen: (name, f) => { (heard[name] ||= []).push(f); } } } },
+  });
+  // The page's script runs in the same world as the scenes.
+  const run = (code) => vm.runInContext(code, s.context);
+  s.document.getElementById = (id) => (id === 'video' ? video : s.canvas);
+  s.document.documentElement.style = { setProperty() {} };
+  run(fs.readFileSync(path.join(dir, 'wallpaper.js'), 'utf8'));
+  const settle = () => new Promise((r) => setImmediate(r));
+  await settle();
+  const marks = (list) => list.length;
+  assert.ok(marks(s.frame()) > 0, 'the scene it opened with is on the screen');
+  assert.strictEqual(s.frame().length, 0, 'and is then held');
+  for (const [name] of s.Backdrop.names()) {
+    for (const f of heard.wallpaper) f({ payload: { kind: 'scene', scene: name, tune: {} } });
+    await settle();
+    assert.ok(marks(s.frame()) > 0, `${name} shows when picked while held`);
+  }
+  // Let go, it moves; a new place in the room does not stop it.
+  answers.wallpaper_paused = false;
+  for (const f of heard['wallpaper-pause']) f({});
+  answers.wallpaper_panel = { ...placed, screen: { ...placed.screen, yaw: 30 } };
+  for (const f of heard['wallpaper-screens']) f({});
+  await settle();
+  assert.ok(s.frame().length > 0);
+  assert.ok(s.frame().length > 0);
 });
