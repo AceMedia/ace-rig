@@ -235,6 +235,7 @@ mod os {
 
     /// Windows' own list of what plays, for every app that tells Windows about it.
     fn sessions() -> windows::core::Result<Sessions> {
+        shell::keep_com()?;
         Sessions::RequestAsync()?.join()
     }
 

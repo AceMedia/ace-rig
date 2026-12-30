@@ -91,6 +91,7 @@ mod os {
     use windows::Media::Control::{GlobalSystemMediaTransportControlsSession as Session, GlobalSystemMediaTransportControlsSessionManager as Sessions, GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status};
 
     fn sessions() -> windows::core::Result<Sessions> {
+        crate::dock::shell::keep_com()?;
         Sessions::RequestAsync()?.join()
     }
 
