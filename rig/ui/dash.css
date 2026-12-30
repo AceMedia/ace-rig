@@ -412,7 +412,7 @@ body.dash .dash-tile.kind-key .ace-cassette > .cassette-aperture > .btn.btn.own-
 /* One that does nothing yet. */
 .kind-key .btn.unset .key-name { opacity: .6; }
 /* Setting one up. */
-.dash-menu:has(> .key-write) { max-width: min(1010px, calc(100vw - 12px)); }
+.dash-menu:has(> .key-write) { max-width: min(1010px, calc(100vw - 12px)); overflow-x: hidden; }
 .key-write { width: min(980px, calc(100vw - 60px)); grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
 .key-write input { min-height: 56px; }
 .key-write .key-args { grid-column: 1 / -1; min-height: 56px; height: 56px; }
