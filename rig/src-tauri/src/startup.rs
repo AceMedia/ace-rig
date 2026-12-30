@@ -179,7 +179,7 @@ fn program(command: &str, is_file: impl Fn(&str) -> bool) -> Option<String> {
 }
 
 /// Fills in %NAME% parts. Unknown ones stay as they are.
-fn expand(s: &str, var: impl Fn(&str) -> Option<String>) -> String {
+pub(crate) fn expand(s: &str, var: impl Fn(&str) -> Option<String>) -> String {
     let mut out = String::new();
     let mut rest = s;
     while let Some(a) = rest.find('%') {

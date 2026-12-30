@@ -64,6 +64,20 @@ pub(crate) fn mute_other_way() -> Result<(), String> {
     os::mute(!os::muted().ok_or("There is nothing that plays sound.")?)
 }
 
+/// The user chose this power plan, here or with a key of the dashboard.
+pub(crate) fn power_plan(app: &AppHandle, guid: &str) -> Result<(), String> {
+    if !win::power_plans()?.iter().any(|p| p.guid == guid) {
+        return Err("That power plan is not on this PC.".into());
+    }
+    power::set_plan(guid)?;
+    modes::by_hand(app, &["plan"]);
+    Ok(())
+}
+
+pub(crate) fn lock() -> Result<(), String> {
+    os::lock()
+}
+
 #[tauri::command]
 pub async fn quick_power_mode(app: AppHandle, mode: String) -> Result<Quick, String> {
     off_thread(move || {
@@ -76,11 +90,7 @@ pub async fn quick_power_mode(app: AppHandle, mode: String) -> Result<Quick, Str
 #[tauri::command]
 pub async fn quick_power_plan(app: AppHandle, guid: String) -> Result<Quick, String> {
     off_thread(move || {
-        if !win::power_plans()?.iter().any(|p| p.guid == guid) {
-            return Err("That power plan is not on this PC.".into());
-        }
-        power::set_plan(&guid)?;
-        modes::by_hand(&app, &["plan"]);
+        power_plan(&app, &guid)?;
         Ok(state(&app))
     })
     .await
@@ -148,7 +158,7 @@ pub async fn quick_mute(app: AppHandle, on: bool) -> Result<Quick, String> {
 
 #[tauri::command(async)]
 pub fn quick_lock() -> Result<(), String> {
-    os::lock()
+    lock()
 }
 
 /// How the panel looks, and gives its window the matching corners and blur.
@@ -253,7 +263,7 @@ mod tests {
         let lib = include_str!("lib.rs");
         for (text, does, notes) in [
             (quick, "power::set_mode(&mode, now.battery)?;", "modes::by_hand(&app, &[if"),
-            (quick, "power::set_plan(&guid)?;", "modes::by_hand(&app, &[\"plan\"])"),
+            (quick, "power::set_plan(guid)?;", "modes::by_hand(app, &[\"plan\"])"),
             (lib, "win::set_power_plan(&guid)?;", "modes::by_hand(&app, &[\"plan\"])"),
             (lib, "switches::set(&id, on)?;", "modes::by_hand(&app, &[&id])"),
             (lib, "let failed = !apply_live(", "modes::by_hand(&app, &[\"wsl_limits\"])"),

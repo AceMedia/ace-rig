@@ -83,33 +83,37 @@ async function deckSave() {
   return true;
 }
 function deckRows() {
-  const keys = dashEdit.keys;
+  // Keys made on the dashboard for a tile of their own are set up there, and are not in this list.
+  const keys = dashEdit.keys.filter((k) => !k.single);
   const rows = keys.map((k, i) => {
     const name = el('input', { type: 'text', 'data-ace': true, value: k.name, maxlength: 24, placeholder: 'Name', 'aria-label': `Name of key ${i + 1}`, 'data-k': `deck-name-${k.id}`, spellcheck: 'false' });
     const does = el('select', { 'data-ace': true, 'aria-label': `What key ${i + 1} does`, 'data-k': `deck-does-${k.id}` }, el('option', { value: 'open' }, 'Opens'), el('option', { value: 'keys' }, 'Presses'));
     does.value = k.does;
     const what = el('input', { type: 'text', 'data-ace': true, value: k.what, maxlength: 400, placeholder: k.does === 'keys' ? 'Ctrl+Shift+Esc' : 'A program, file, folder or link', 'aria-label': k.does === 'keys' ? `Shortcut of key ${i + 1}` : `What key ${i + 1} opens`, 'data-k': `deck-what-${k.id}`, spellcheck: 'false' });
-    name.onchange = () => { k.name = name.value; deckSave(); };
-    what.onchange = async () => { const was = k.what; k.what = what.value; if (!(await deckSave())) k.what = was; };
-    does.onchange = async () => { const was = [k.does, k.what]; k.does = does.value; k.what = ''; if (!(await deckSave())) [k.does, k.what] = was; dashRedraw(); };
+    // The list is heard anew when a key is saved, here or on the dashboard, so a row looks its
+    // key up in the list as it is now.
+    const now = () => dashEdit.keys.find((x) => x.id === k.id);
+    name.onchange = () => { const c = now(); if (!c) return; c.name = name.value; deckSave(); };
+    what.onchange = async () => { const c = now(); if (!c) return; const was = c.what; c.what = what.value; if (!(await deckSave())) c.what = was; };
+    does.onchange = async () => { const c = now(); if (!c) return; const was = [c.does, c.what]; c.does = does.value; c.what = ''; if (!(await deckSave())) [c.does, c.what] = was; dashRedraw(); };
     const tryIt = key('Try', () => invoke('deck_press', { id: k.id }).catch((e) => toast(e, true)), 'btn-ghost');
     tryIt.dataset.k = `deck-try-${k.id}`; tryIt.disabled = !k.what;
-    const gone = key('Remove', async () => { const was = dashEdit.keys; dashEdit.keys = keys.filter((x) => x !== k); if (!(await deckSave())) dashEdit.keys = was; dashRedraw(); }, 'close');
+    const gone = key('Remove', async () => { const was = dashEdit.keys; dashEdit.keys = dashEdit.keys.filter((x) => x.id !== k.id); if (!(await deckSave())) dashEdit.keys = was; dashRedraw(); }, 'close');
     gone.dataset.k = `deck-remove-${k.id}`;
     return el('div', { class: 'deck-row' }, name, does, what, cassette(tryIt, gone));
   });
   const add = key('Add a key', async () => {
-    let n = 1;
-    while (keys.some((k) => k.id === 'k' + n)) n++;
+    // A name no key has had, so nothing that named a removed key ever finds this one.
+    const id = 'k' + Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => b.toString(16).padStart(2, '0')).join('');
     const was = dashEdit.keys;
-    dashEdit.keys = [...keys, { id: 'k' + n, name: '', does: 'open', what: '' }];
+    dashEdit.keys = [...dashEdit.keys, { id, name: '', does: 'open', what: '' }];
     if (!(await deckSave())) dashEdit.keys = was;
     dashRedraw();
   }, 'btn-ghost');
   add.dataset.k = 'deck-add'; add.disabled = keys.length >= 48;
   return [el('h2', { class: 'group' }, 'Shortcut keys'),
     el('div', { class: 'card' },
-      el('div', { class: 'field stack' }, el('div', {}, el('div', { class: 'name' }, 'Keys of your own'), el('div', { class: 'help' }, 'A Shortcut keys tile shows these. A key opens a program, a file, a folder or a link, or presses a shortcut for the window that has the keyboard: Ctrl, Shift, Alt and Win, then one key, as in Ctrl+Shift+Esc, Win+E, Alt+F4, F13 or PlayPause.')), rows.length ? el('div', { class: 'deck-rows' }, rows) : null),
+      el('div', { class: 'field stack' }, el('div', {}, el('div', { class: 'name' }, 'Keys of your own'), el('div', { class: 'help' }, 'A Shortcut keys tile shows these. A key with a tile of its own is added and set up on the dashboard itself: hold a finger on an empty place there, or right-click it, and choose Key. A key here opens a program, a file, a folder or a link, or presses a shortcut for the window that has the keyboard: Ctrl, Shift, Alt and Win, then one key, as in Ctrl+Shift+Esc, Win+E, Alt+F4, F13 or PlayPause.')), rows.length ? el('div', { class: 'deck-rows' }, rows) : null),
       el('div', { class: 'actions' }, cassette(add)))];
 }
 
@@ -363,6 +367,11 @@ function dashListen() {
   listen('dash-look', (e) => looked(e.payload));
   invoke('dash_themes').then((t) => { dashThemes = t; }).catch(() => {});
   listen('dash-themes', (e) => { dashThemes = e.payload; if (tab === 'dash' && dashEdit.st) dashRedraw(); });
+  // A key was set up on the dashboard. What is being typed here is left alone.
+  listen('deck', (e) => {
+    dashEdit.keys = e.payload;
+    if (tab === 'dash' && dashEdit.st && !document.activeElement?.matches?.('.deck-row input, .deck-row select')) dashRedraw();
+  });
   // A line was ticked on the dashboard. What is being typed here is left alone.
   listen('notes', (e) => {
     dashEdit.notes = e.payload;

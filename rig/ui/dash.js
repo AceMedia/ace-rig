@@ -281,10 +281,11 @@ const TILES = {
   deck: {
     make: () => [el('div', { class: 'deck-keys' })],
     fill(box) {
-      const list = $('.deck-keys', box), sig = JSON.stringify(deck);
+      // Those made for a tile of their own are on that tile.
+      const mine = deck.filter((k) => !k.single), list = $('.deck-keys', box), sig = JSON.stringify(mine);
       if (list.dataset.sig === sig) return;
       list.dataset.sig = sig;
-      redrawKeeping(list, () => list.replaceChildren(...(deck.length ? deck.map((k) => {
+      redrawKeeping(list, () => list.replaceChildren(...(mine.length ? mine.map((k) => {
         const b = key(k.name || k.what || 'Key', () => invoke('deck_press', { id: k.id }).catch((e) => toast(e?.message ?? e, true)), 'btn-ghost');
         b.dataset.k = 'deck-' + k.id; b.title = k.does === 'keys' ? `Presses ${k.what}` : `Opens ${k.what}`;
         return cassette(b);
@@ -484,7 +485,37 @@ const TILES = {
       return [keys];
     },
   },
+  // One key of your own, as large as its tile. What it does is kept with the settings under
+  // the key's id, and a press only ever says which key it was.
+  key: {
+    keys: true,
+    make(t) {
+      const k = deck.find((x) => x.id === t.options?.key), lit = dashKeyLit(k, quick), sign = DASH_KEY_ICONS[k?.icon];
+      const b = key(el('span', { class: 'key-face' }, sign ? el('span', { class: 'key-icon', 'aria-hidden': 'true' }, sign) : null, el('span', { class: 'key-name' }, dashKeyName(k, quick))), () => keyPress(t, k, b), lit == null ? 'btn-ghost' : '');
+      b.dataset.k = 'key-' + t.id;
+      if (lit != null) b.setAttribute('aria-pressed', String(lit));
+      if (!k?.what) b.classList.add('unset');
+      if (k?.colour) { b.classList.add('own-colour'); b.style.setProperty('--key-own', k.colour); b.style.setProperty('--key-ink', dashKeyInk(k.colour)); }
+      b.title = !k?.what ? 'Press to say what this key does' : k.does === 'keys' ? `Presses ${k.what}` : k.does === 'rig' ? '' : `Opens ${k.what}`;
+      return [cassette(b)];
+    },
+  },
 };
+// The page a tile is on, counted from the first: the one in view where it is on none.
+const pageOf = (t) => { const i = pages.findIndex((p) => p.tiles.some((x) => x === t)); return i < 0 ? at : i; };
+// A key of your own was pressed. One that does nothing yet asks what it is to do.
+async function keyPress(t, k, b) {
+  if (!k?.what) { const r = b.getBoundingClientRect(); keyWrite(t, k, r.left + r.width / 2, r.top + r.height / 2); return; }
+  if (k.does === 'rig' && k.what.startsWith('mode:')) {
+    // Not before it is known what the mode would do.
+    if (!quick || !snap) return;
+    const m = quick.modes, id = k.what.slice(5), next = m?.modes.find((x) => x.id === id);
+    // As in the Gaming mode tile: the tray menu says what a pause costs and asks.
+    if (m?.active !== id && next?.wsl === 'pause' && snap?.wsl_can_pause && snap?.wsl_running && !quick.paused?.on) { toast(`${next.name} pauses WSL. Turn it on from the tray menu, which asks first.`, true); return; }
+  }
+  try { await invoke('deck_press', { id: k.id }); } catch (e) { toast(e?.message ?? e, true); }
+  if (k.does === 'rig') loadQuick();
+}
 
 // ---------- what plays ----------
 const mediaTime = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
@@ -1073,9 +1104,12 @@ setInterval(() => { if (game && gameView && (gpu?.pending || ++gameTick % 5 === 
 let menu = null, menuOf = null;
 // `writing` is while a note is being written in a menu: the dashboard has the keyboard then.
 let writing = false;
+// A layout heard while something was being typed in a menu is drawn when the menu closes.
+let drawLater = false;
 function closeMenu() {
   menu?.remove(); menu = null; menuOf = null;
   if (writing) { writing = false; invoke('dash_keyboard', { on: false }).catch(() => {}); }
+  if (drawLater) { drawLater = false; setTimeout(() => { if (!menu) { drawn = ''; build(); } }); }
 }
 // A town for a weather tile, searched for here with the PC's keyboard. What is sent and to whom
 // is said before a town can be chosen, and choosing one agrees to it, as on the Dock page.
@@ -1131,6 +1165,45 @@ async function noteWrite(t, n, x, y) {
   await take(text);
   text.setSelectionRange(text.value.length, text.value.length);
 }
+// A key of your own, set up here: its name, sign and colour, and the one thing it does. `t` is
+// its tile and `k` the key, none yet for a new one. `d` is what has been chosen so far, kept
+// while the menu is drawn anew for each choice. Only what is typed and chosen here is kept.
+function keyWrite(t, k, x, y, d) {
+  const first = !d;
+  d = d || { name: k?.name || '', icon: k?.icon || '', colour: k?.colour || '', does: k?.does || 'open', what: k?.what || '', args: (k?.args || []).join('\n') };
+  const again = () => keyWrite(t, k, x, y, d);
+  const field = (tag, name, attrs) => { const f = el(tag, { 'data-k': 'key-' + name, autocomplete: 'off', spellcheck: 'false', ...attrs }); f.value = d[name]; f.addEventListener('input', () => { d[name] = f.value; }); return f; };
+  const name = field('input', 'name', { type: 'text', class: 'note-name', maxlength: '24', placeholder: 'Name', 'aria-label': 'Name on the key' });
+  const sign = (n) => { const b = key(n ? el('span', { class: 'key-icon' }, DASH_KEY_ICONS[n]) : 'None', () => { d.icon = n; again(); }); b.classList.add('chip-key'); b.dataset.k = 'key-icon-' + (n || 'none'); b.setAttribute('aria-label', n || 'No sign'); b.setAttribute('aria-pressed', String(d.icon === n)); return b; };
+  const signs = ['', ...Object.keys(DASH_KEY_ICONS)], half = Math.ceil(signs.length / 2);
+  const chip = (v) => { const b = key(el('span', { class: 'chip', style: `background:${v}` }), () => { d.colour = v; again(); }); b.classList.add('chip-key'); b.dataset.k = 'key-colour-' + v.slice(1); b.setAttribute('aria-label', v); b.setAttribute('aria-pressed', String(d.colour === v)); return b; };
+  const does = DASH_KEY_DOES.find(([v]) => v === d.does) || DASH_KEY_DOES[0];
+  const what = d.does === 'rig' ? null : field('input', 'what', { type: 'text', class: 'note-name', maxlength: '400', placeholder: does[2], 'aria-label': does[1] });
+  const args = d.does === 'open' ? field('textarea', 'args', { class: 'note-text key-args', maxlength: '1600', 'aria-label': 'Arguments', placeholder: 'For a program: what to start it with, one to a line. Leave empty otherwise.' }) : null;
+  const rig = d.does !== 'rig' ? [] : quick ? dashRigChoices(quick).map(([label, all]) => menuRow(label, all.map(([v, text]) => menuKey(text.replace(/^AMD Ryzen\S*\s+/i, 'Ryzen '), () => { d.what = v; again(); }, d.what === v)))) : [el('p', { class: 'why' }, 'Asking Windows...')];
+  // A new key belongs to the tile it was made on: the app writes both at once, and the layout
+  // with the key's name in it is heard from the app like any other change to it.
+  const keep = () => invoke('deck_write', { key: { id: k?.id || '', name: d.name, icon: d.icon, colour: d.colour, does: d.does, what: d.what.trim().replace(/^"(.*)"$/, '$1'), args: d.does === 'open' ? dashKeyArgs(d.args) : [], single: k?.single ?? true }, tile: k ? null : t.id, page: k ? null : pageOf(t) }).then((all) => {
+    deck = all;
+    closeMenu();
+    drawn = ''; build();
+  }).catch((e) => toast(e?.message ?? e, true));
+  const box = el('div', { class: 'note-write key-write' }, name, what, args);
+  // Drawn anew for a choice, it keeps the keyboard it has.
+  if (!first) writing = false;
+  openMenu(x, y, k ? 'Set up the key' : 'A new key', [
+    box,
+    el('div', { class: 'dash-menu-row chooser' }, el('span', { class: 'pixel label' }, 'Sign'), cassette(signs.slice(0, half).map(sign)), cassette(signs.slice(half).map(sign))),
+    el('div', { class: 'dash-menu-row chooser' }, el('span', { class: 'pixel label' }, 'Colour'), cassette([menuKey('Theme\u2019s own', () => { d.colour = ''; again(); }, !d.colour), ...DASH_KEY_COLOURS.map(chip)])),
+    menuRow('Does', DASH_KEY_DOES.map(([v, text]) => menuKey(text, () => { if (d.does !== v) { d.does = v; d.what = ''; d.args = ''; } again(); }, d.does === v))),
+    rig.length ? el('div', { class: 'key-rig' }, rig) : null,
+    el('div', { class: 'dash-menu-row key-save' }, cassette([menuKey('Save', () => keep()), menuKey('Cancel', closeMenu)]))]);
+  menuOf = null; writing = true;
+  const take = async (f) => { try { await invoke('dash_keyboard', { on: true }); } catch { /* it says so when typing does nothing */ } f.focus(); };
+  box.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(); else if (e.key === 'Enter' && (e.ctrlKey || e.target !== args)) { e.preventDefault(); keep(); } });
+  for (const f of [name, what, args]) f?.addEventListener('pointerdown', () => { if (!document.hasFocus()) take(f); });
+  if (first) take(name);
+}
 function menuBack(of) {
   if (!of || arranging) return;
   const t = of.id && tilesNow().find((x) => x.id === of.id);
@@ -1147,9 +1220,15 @@ function openMenu(x, y, title, rows) {
   if (x < room.width / 2) s.left = Math.max(6, x) + 'px'; else { s.left = 'auto'; s.right = Math.max(6, room.right - x) + 'px'; }
   if (y < room.height / 2) s.top = Math.max(6, y) + 'px'; else { s.top = 'auto'; s.bottom = Math.max(6, room.bottom - y) + 'px'; }
   // A menu taller or wider than the room on that side is held to the edge it would have left by.
-  const got = menu.getBoundingClientRect();
-  if (got.top < 6) { s.top = '6px'; s.bottom = 'auto'; } else if (got.bottom > room.bottom - 6) { s.top = 'auto'; s.bottom = '6px'; }
-  if (got.left < 6) { s.left = '6px'; s.right = 'auto'; } else if (got.right > room.right - 6) { s.left = 'auto'; s.right = '6px'; }
+  // Once more when its keys have their full size, which they get a moment after they are made.
+  const mine = menu, fit = () => {
+    if (menu !== mine) return;
+    const got = mine.getBoundingClientRect();
+    if (got.top < 6) { s.top = '6px'; s.bottom = 'auto'; } else if (got.bottom > room.bottom - 6) { s.top = 'auto'; s.bottom = '6px'; }
+    if (got.left < 6) { s.left = '6px'; s.right = 'auto'; } else if (got.right > room.right - 6) { s.left = 'auto'; s.right = '6px'; }
+  };
+  fit();
+  requestAnimationFrame(() => requestAnimationFrame(fit));
 }
 // A key that shows a choice is a full key, so the chosen one lights up; one that acts is plain.
 const menuKey = (text, act, on, kind) => { const b = key(text, act, kind ?? (on == null ? 'btn-ghost' : undefined)); b.dataset.k = 'menu-' + text.toLowerCase().replace(/[^a-z0-9]+/g, '-'); if (on != null) b.setAttribute('aria-pressed', String(!!on)); return b; };
@@ -1171,6 +1250,7 @@ function tileMenu(t, x, y) {
   const page = (tab) => () => { closeMenu(); invoke('show_main', { tab }).catch((e) => toast(e?.message ?? e, true)); };
   const own = t.kind === 'note' ? menuRow('Write', [shown ? menuKey('This note', () => noteWrite(t, shown, x, y)) : null, menuKey('A new note', () => noteWrite(t, null, x, y))])
     : t.kind === 'weather' ? menuRow('Towns', [menuKey('Find a town', () => townFind(t, x, y)), ...(weather?.towns || []).filter((w) => w.own).map((w) => menuKey('Forget ' + w.name, () => invoke('dash_weather_set', { remove: w.id }).then(() => { if (dashOption(t, 'town') === w.id) { t.options = { ...t.options, town: '' }; save(); } return loadWeather(); }).then(() => { build(); tileMenu(t, x, y); }).catch((e) => toast(e?.message ?? e, true))))])
+      : t.kind === 'key' ? menuRow('Key', [menuKey('Set up', () => keyWrite(t, deck.find((k) => k.id === t.options?.key), x, y))])
       : t.kind === 'deck' || t.kind === 'assist' ? menuRow('Set up', [menuKey(t.kind === 'deck' ? 'Edit the keys' : 'Edit the prompts', page('dash'))]) : null;
   openMenu(x, y, dashTileName(t), [own, ...rows,
     menuRow('Size', [menuKey('Narrower', size(-1, 0)), menuKey('Wider', size(1, 0)), menuKey('Shorter', size(0, -1)), menuKey('Taller', size(0, 1))]),
@@ -1266,7 +1346,7 @@ function drawKeys() {
   if (game && gameView) { gameDraw(); return; }
   // What is being dragged is newer than what the screen last said.
   if ($('.dragging', stage)) { addEventListener('slid', () => setTimeout(drawKeys, 700), { once: true }); return; }
-  const sig = JSON.stringify([quick && { ...quick, paused: !!quick.paused?.on }, wait, screens, at]);
+  const sig = JSON.stringify([quick && { ...quick, paused: !!quick.paused?.on }, wait, screens, at, deck]);
   if (sig === drawn) return;
   drawn = sig;
   for (const t of tilesNow().filter((x) => TILES[x.kind].keys)) { const box = boxOf(t); if (box) redrawKeeping(box, () => box.replaceChildren(...TILES[t.kind].make(t).filter(Boolean))); }
@@ -1290,6 +1370,11 @@ async function quickDo(cmd, args) {
 // with two fingers. None of this waits for Windows' own word that a menu is wanted, which does
 // not always come: the touches themselves are read.
 let swipe = null, hold = 0, held = null, pair = null, downAt = 0;
+// A key of your own fills its tile, so a finger held on the key is the hold on that tile, and
+// the click the lifted finger would give the key is not a press.
+let keyAt = null, keyHeld = 0;
+const keyHold = (e) => { keyAt = null; held = null; keyHeld = Date.now(); menuAt(e); };
+stage.addEventListener('click', (e) => { if (Date.now() - keyHeld < 800 && e.target.closest('.kind-key')) { keyHeld = 0; e.stopPropagation(); e.preventDefault(); } }, true);
 const fingers = new Set();
 stage.addEventListener('pointerdown', (e) => {
   clearTimeout(hold);
@@ -1303,8 +1388,9 @@ stage.addEventListener('pointerdown', (e) => {
   swipe = arranging || (game && gameView) || e.target.closest('button, input, select, label, .dash-menu, .term-screen') ? null : [e.clientX, e.clientY];
   held = swipe ? e : null;
   if (swipe) hold = setTimeout(() => { swipe = null; held = null; menuAt(e); }, 450);
+  else if (!arranging && e.pointerType !== 'mouse' && e.target.closest('.kind-key button')) { keyAt = [e.clientX, e.clientY]; held = e; hold = setTimeout(() => keyHold(e), 450); }
 });
-stage.addEventListener('pointermove', (e) => { if (swipe && Math.hypot(e.clientX - swipe[0], e.clientY - swipe[1]) > 12) { clearTimeout(hold); held = null; } });
+stage.addEventListener('pointermove', (e) => { const from = swipe || keyAt; if (from && Math.hypot(e.clientX - from[0], e.clientY - from[1]) > 12) { clearTimeout(hold); held = null; keyAt = null; } });
 stage.addEventListener('pointercancel', (e) => {
   clearTimeout(hold);
   fingers.delete(e.pointerId);
@@ -1312,7 +1398,7 @@ stage.addEventListener('pointercancel', (e) => {
   // it. That is the hold. A list that starts to scroll under the finger ends the same way,
   // but sooner, and is no hold.
   const was = Date.now() - downAt > 350 ? held : null;
-  swipe = null; held = null;
+  swipe = null; held = null; keyAt = null;
   if (!fingers.size) pair = null;
   else if (pair) return;
   if (was && e.pointerType === 'touch') menuAt(was);
@@ -1320,7 +1406,7 @@ stage.addEventListener('pointercancel', (e) => {
 stage.addEventListener('pointerup', (e) => {
   clearTimeout(hold);
   fingers.delete(e.pointerId);
-  held = null;
+  held = null; keyAt = null;
   if (pair) {
     const p = pair;
     if (!fingers.size) { pair = null; if (Date.now() - p.at < 500) menuAt(p.e); }
@@ -1362,7 +1448,7 @@ stage.addEventListener('pointerup', (e) => {
   setInterval(fillMedia, 1000);
   invoke('sound_state').then((s) => { sound = s; fillSound(); }).catch(() => {});
   listen('sound', (e) => { sound = e.payload; fillSound(); });
-  const keysOfOurs = (k) => { deck = k; for (const t of tilesNow()) if (t.kind === 'deck' && boxOf(t)) TILES.deck.fill(boxOf(t), t); };
+  const keysOfOurs = (k) => { deck = k; for (const t of tilesNow()) if (t.kind === 'deck' && boxOf(t)) TILES.deck.fill(boxOf(t), t); drawKeys(); };
   invoke('deck_state').then(keysOfOurs).catch(() => {});
   listen('deck', (e) => keysOfOurs(e.payload));
   invoke('notes_state').then((n) => { notes = n; fillNotes(); }).catch(() => { notes = []; fillNotes(); });
@@ -1382,7 +1468,12 @@ stage.addEventListener('pointerup', (e) => {
   setInterval(fillAssist, 5000);
   // The layout was changed on the Dashboard page.
   // While it is being arranged here, what comes back is this window's own saving.
-  listen('dash', (e) => { if (arranging) return; const of = menuOf; pages = e.payload; build(); menuBack(of); });
+  listen('dash', (e) => {
+    if (arranging) return;
+    // What is being typed in a menu is not wiped by a layout that comes meanwhile.
+    if (writing && menu) { pages = e.payload; drawLater = true; return; }
+    const of = menuOf; pages = e.payload; build(); menuBack(of);
+  });
   addEventListener('resize', fill);
   screensDraw.on = drawKeys;
   loadScreens();

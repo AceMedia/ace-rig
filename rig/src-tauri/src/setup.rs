@@ -108,21 +108,30 @@ fn wallpaper_out(w: &wallpaper::Wallpaper, left_out: &mut Vec<String>) -> Option
     }
 }
 
-/// Only short plain choices, and none that say where or who.
-fn only_choices(pages: &mut [dash::Page]) -> bool {
-    let mut dropped = false;
+/// Only short plain choices, and none that say where or who. A key tile comes without its key:
+/// the key stays here, and elsewhere the tile must not find another one by the same id. Says
+/// whether a choice was dropped, and whether a key was.
+fn only_choices(pages: &mut [dash::Page]) -> (bool, bool) {
+    let (mut dropped, mut keys) = (false, false);
     for t in pages.iter_mut().flat_map(|p| &mut p.tiles) {
+        if t.kind == "key" {
+            keys |= t.options.remove("key").is_some();
+        }
         let before = t.options.len();
         t.options.retain(|k, v| !PERSONAL.contains(&k.as_str()) && !v.is_object() && !v.is_array() && !v.as_str().is_some_and(|s| s.contains(['\\', '/', ':'])));
         dropped |= t.options.len() != before;
     }
-    dropped
+    (dropped, keys)
 }
 
 fn dashboard_out(d: &dash::Dash, left_out: &mut Vec<String>) -> Value {
     let mut pages = d.pages.clone();
-    if only_choices(&mut pages) {
+    let (dropped, keys) = only_choices(&mut pages);
+    if dropped {
         left_out.push("The towns and computers on the dashboard's tiles.".into());
+    }
+    if keys {
+        left_out.push("What the keys on the dashboard do: their tiles come without a key.".into());
     }
     json!({ "pages": pages })
 }
@@ -452,6 +461,13 @@ fn back(b: &Before, s: &mut Settings) {
     }
     s.dock = s.dock.clone().clean();
     s.dashboard = s.dashboard.clone().tidy();
+    if b.parts.iter().any(|p| p == "dashboard") {
+        // Keys made for a tile went with it when the other pages were saved.
+        let named = dash::named_keys(&s.dashboard.pages);
+        let mut keys = s.deck.clone();
+        keys.extend(b.settings.deck.iter().filter(|k| k.single && named.contains(&k.id) && !s.deck.iter().any(|o| o.id == k.id)).cloned());
+        s.deck = crate::deck::tidy(keys, false).unwrap_or_else(|_| s.deck.clone());
+    }
 }
 
 // ---------- for the page ----------
@@ -501,6 +517,9 @@ fn settle(app: &AppHandle, before: &Settings, now: &Settings) {
     let _ = app.emit("settings", now.clone());
     if before.dock != now.dock {
         crate::dock::refresh(app);
+    }
+    if before.deck != now.deck {
+        let _ = app.emit("deck", &now.deck);
     }
     if before.dashboard.pages != now.dashboard.pages {
         let _ = app.emit("dash", &now.dashboard.pages);
@@ -648,7 +667,7 @@ mod tests {
         tiles[0].options.insert("unit".into(), "f".into());
         tiles[1].kind = "host".into();
         tiles[1].options.insert("host".into(), "my-server".into());
-        s.deck = vec![crate::deck::Key { id: "k1".into(), name: "Run".into(), does: "open".into(), what: r"C:\tools\secret.exe".into() }];
+        s.deck = vec![crate::deck::Key { id: "k1".into(), name: "Run".into(), does: "open".into(), what: r"C:\tools\secret.exe".into(), ..Default::default() }];
         s.remote.hosts = vec!["my-server".into()];
         s.debug_link = true;
         s.modes[0].wsl = "profile".into();
@@ -826,6 +845,61 @@ mod tests {
         assert_eq!(s.dock.strips[0].skin.picture, r"C:\Users\me\Pictures\back.png");
         assert_eq!((s.sample_ms, s.dashboard.pages[0].name.as_str()), (5000, "Later"));
         assert!(kept(&dir.join("missing.json")).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A dashboard with two key tiles, one with a key made for it and one with a shared key.
+    fn with_keys() -> Settings {
+        let mut s = Settings::default();
+        s.dashboard.pages = dash::pages(&json!([{ "name": "Mine", "tiles": [{ "id": "key", "kind": "key", "options": { "key": "d1", "size": "big" } }, { "id": "t1", "kind": "key", "options": { "key": "k1" } }] }])).unwrap();
+        s.dashboard = s.dashboard.tidy();
+        let one = |id: &str, single: bool| crate::deck::Key { id: id.into(), does: "open".into(), what: "notepad".into(), single, ..Default::default() };
+        s.deck = vec![one("k1", false), one("d1", true)];
+        s
+    }
+
+    #[test]
+    fn key_tiles_come_and_go_without_their_keys() {
+        // Out: neither the key nor which one it was.
+        let (text, left_out) = write(&with_keys(), &Outside::default(), "", &all()).unwrap();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        let tiles = &v["parts"]["dashboard"]["pages"][0]["tiles"];
+        assert_eq!((&tiles[0]["options"], &tiles[1]["options"]), (&json!({ "size": "big" }), &json!({})));
+        assert!(!text.contains("notepad"));
+        assert_eq!(left_out.iter().filter(|l| l.contains("keys")).count(), 1, "{left_out:?}");
+        // In: a file that names a key all the same finds none here.
+        let odd = json!({ "format": FORMAT, "version": 1, "parts": { "dashboard": { "pages": [{ "tiles": [{ "id": "key", "kind": "key", "options": { "key": "k1", "size": "big" } }] }] } } }).to_string();
+        let mut s = with_keys();
+        let deck = s.deck.clone();
+        assert_eq!(read(&odd).unwrap().onto(&mut s, &all()), ["dashboard"]);
+        assert_eq!(serde_json::to_value(&s.dashboard.pages[0].tiles[0].options).unwrap(), json!({ "size": "big" }));
+        assert_eq!((dash::named_keys(&s.dashboard.pages).len(), &s.deck), (0, &deck));
+    }
+
+    #[test]
+    fn putting_the_pages_back_brings_their_keys_back() {
+        let dir = std::env::temp_dir().join(format!("acerig-setup-keys-{}", std::process::id()));
+        let file = dir.join("setup-before.json");
+        let mut was = with_keys();
+        // One that no tile of the old pages names is not brought back.
+        was.deck.push(crate::deck::Key { id: "d2".into(), does: "open".into(), single: true, ..Default::default() });
+        let (text, _) = write(&Settings::default(), &Outside::default(), "", &["dashboard".into()]).unwrap();
+        let mut s = was.clone();
+        let done = read(&text).unwrap().onto(&mut s, &all());
+        keep(&file, "", &done, &was, &Outside::default()).unwrap();
+        // The new pages are saved once, as `dash_layout` does, and a key is changed since.
+        s.deck = crate::deck::without_unused(s.deck, &dash::named_keys(&s.dashboard.pages));
+        s.deck[0].name = "Later".into();
+        assert_eq!(s.deck.len(), 1);
+        let b = kept(&file).unwrap();
+        back(&b, &mut s);
+        assert_eq!(s.dashboard.pages, was.dashboard.pages);
+        assert_eq!(dash::named_keys(&s.dashboard.pages), ["d1", "k1"]);
+        assert_eq!((s.deck.len(), s.deck[0].name.as_str(), &s.deck[1]), (2, "Later", &was.deck[1]));
+        // Another part put back brings no keys.
+        s.deck.truncate(1);
+        back(&Before { parts: vec!["app".into()], ..b }, &mut s);
+        assert_eq!(s.deck.len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
