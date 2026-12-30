@@ -223,6 +223,11 @@ function dashObsWords(what, short) {
 // A key that waits for its second press says so in its own place.
 function dashObsFace(what, obs) {
   const open = obs?.link === 'open';
+  // While OBS is on its way to the streaming service or away from it, every stream key says so:
+  // a press then would do nothing, and the key must not look as if it had not been pressed.
+  const changing = open && what.startsWith('stream:') ? obs.stream?.changing : '';
+  if (changing === 'starting') return 'Starting';
+  if (changing === 'stopping') return 'Stopping';
   if (what === 'stream:toggle' && open) return obs.stream?.on ? 'End stream' : 'Go live';
   if (what === 'record:toggle' && open) return obs.record?.on ? 'Stop recording' : 'Record';
   return dashObsWords(what, true);
@@ -244,7 +249,7 @@ function dashObsLit(what, obs) {
 const dashObsNeeded = (tiles, deck) => (tiles || []).some((t) => t.kind === 'obs' || (t.kind === 'key' && (deck || []).some((k) => k.id === t.options?.key && k.does === 'obs')));
 // What of OBS's state changes how keys are drawn: never the time or the bitrate, which move
 // every second and would draw a key anew under a finger.
-const dashObsSig = (obs) => (obs ? [obs.link, !!obs.stream?.on, !!obs.record?.on, obs.camera, obs.scene, (obs.inputs || []).map((i) => [i.name, i.muted]), obs.armed ? [obs.armed.key, obs.armed.doing] : null] : null);
+const dashObsSig = (obs) => (obs ? [obs.link, !!obs.stream?.on, !!obs.record?.on, obs.camera, obs.scene, (obs.inputs || []).map((i) => [i.name, i.muted]), obs.stream?.changing || '', obs.armed ? [obs.armed.key, obs.armed.doing] : null] : null);
 // Hours, minutes and seconds of a stream or a recording.
 function dashObsTime(ms) {
   const s = Math.max(0, Math.floor((ms || 0) / 1000)), two = (n) => String(n).padStart(2, '0');
@@ -255,7 +260,7 @@ function dashObsLines(obs, options) {
   if (obs?.link !== 'open') return [['why', obs?.why || (obs?.link === 'connecting' ? 'Looking for OBS.' : 'OBS is not open.')]];
   const s = obs.stream || {}, r = obs.record || {}, on = (k) => options?.[k] !== false, n = (v) => Number(v || 0).toLocaleString('en-GB');
   return [
-    ['obs-live' + (s.on ? ' on' : ''), s.on ? (s.reconnecting ? 'Reconnecting ' : 'Live ') + dashObsTime(s.ms) : 'Not live'],
+    ['obs-live' + (s.on ? ' on' : ''), s.changing === 'starting' ? 'Starting the stream' : s.changing === 'stopping' ? 'Ending the stream' : s.on ? (s.reconnecting ? 'Reconnecting ' : 'Live ') + dashObsTime(s.ms) : 'Not live'],
     obs.scene ? ['obs-scene', obs.scene] : null,
     s.on && on('bitrate') ? ['obs-rate', s.kbps == null ? 'Measuring the bitrate' : `${n(Math.round(s.kbps))} kb/s`] : null,
     s.on && on('dropped') ? ['obs-drop', `${n(s.dropped)} of ${n(s.frames)} frames dropped` + (s.frames ? ` (${(100 * (s.dropped || 0) / s.frames).toFixed(2)}%)` : '')] : null,
