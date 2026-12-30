@@ -12,7 +12,7 @@ const DASH_KINDS = {
   mode: { name: 'Gaming mode', w: 3, h: 2, min: [3, 1], options: [] },
   brightness: { name: 'Brightness', w: 3, h: 1, min: [2, 1], options: [] },
   host: { name: 'Computer', w: 3, h: 3, min: [2, 2], options: [['host', 'Computer', 'hosts', '']] },
-  media: { name: 'Now playing', w: 3, h: 2, min: [2, 1], options: [['show', 'Shows', [['all', 'Every player'], ['one', 'The one in front']], 'all']] },
+  media: { name: 'Now playing', w: 3, h: 2, min: [2, 1], options: [['show', 'Shows', [['all', 'Every player'], ['one', 'The one in front']], 'all'], ['lyrics', 'Lyrics', 'bool', true]] },
   volume: { name: 'Volume', w: 3, h: 1, min: [2, 1], options: [['mute', 'Mute key', 'bool', true]] },
   mixer: { name: 'Mixer', w: 3, h: 3, min: [2, 2], options: [['show', 'Shows', [['all', 'Every app'], ['active', 'Only what sounds now']], 'all'], ['main', 'Main volume', 'bool', false]] },
   weather: { name: 'Weather', w: 3, h: 2, min: [2, 1], options: [['town', 'Town', 'towns', ''], ['unit', 'Degrees', [['c', 'Celsius'], ['f', 'Fahrenheit']], 'c'], ['wind', 'Wind in', [['ms', 'm/s'], ['mph', 'mph'], ['kmh', 'km/h']], 'ms'], ['days', 'Days ahead', 'bool', true]] },
@@ -261,4 +261,21 @@ function dashObsLines(obs, options) {
     s.on && on('dropped') ? ['obs-drop', `${n(s.dropped)} of ${n(s.frames)} frames dropped` + (s.frames ? ` (${(100 * (s.dropped || 0) / s.frames).toFixed(2)}%)` : '')] : null,
     r.on && on('record') ? ['obs-rec', (r.paused ? 'Recording paused ' : 'Recording ') + dashObsTime(r.ms)] : null,
   ].filter(Boolean);
+}// ---------- lyrics ----------
+// The line of a song that is being sung at `ms`: the last whose time has come, -1 before the first.
+function dashLyricAt(lines, ms) {
+  let at = -1;
+  for (let i = 0; i < (lines || []).length; i++) { if (lines[i].ms <= ms) at = i; else break; }
+  return at;
+}
+// How late a tile shows its lyrics, in half seconds either way, kept within ten seconds.
+const dashLyricLate = (t) => Math.max(-20, Math.min(20, Math.round(Number(t?.options?.late) || 0)));
+const dashLyricLateWords = (n) => (n === 0 ? 'In time' : `${Math.abs(n) / 2} s ${n > 0 ? 'later' : 'earlier'}`);
+// What is shown of what was found: lines with a time where the song has them and the player
+// says where it is, lines to read otherwise. Nothing found is nothing shown.
+function dashLyricLines(found, timed) {
+  if (!found?.found) return { synced: false, lines: [] };
+  if (timed && found.synced?.length) return { synced: true, lines: found.synced };
+  const plain = found.plain?.length ? found.plain : (found.synced || []).map((l) => l.text);
+  return { synced: false, lines: plain.map((text) => ({ text })) };
 }

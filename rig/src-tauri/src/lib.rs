@@ -25,6 +25,7 @@ mod gpu;
 mod hook;
 mod icons;
 mod live;
+mod lyrics;
 mod modes;
 mod monitors;
 mod panel;
@@ -177,6 +178,8 @@ pub struct Settings {
     /// Where the screens are in the room.
     #[serde(deserialize_with = "space::lenient")]
     space: space::Space,
+    /// The user agreed to the lyrics of what plays being looked up at LRCLIB: see `lyrics`.
+    lyrics_online: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -218,6 +221,7 @@ impl Default for Settings {
             assist: assist::Assist::default(),
             remote: remote::Remote::default(),
             space: space::Space::default(),
+            lyrics_online: false,
         }
     }
 }
@@ -459,6 +463,7 @@ fn save_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> 
         s.remote = now.remote.clone();
         s.dictate = now.dictate.clone();
         s.space = now.space.clone();
+        s.lyrics_online = now.lyrics_online;
         store_settings(&s)?;
         let changed = now.wallpaper != s.wallpaper;
         *now = s.clone();
@@ -2056,6 +2061,10 @@ pub fn run() {
             remote::remote_state,
             media::media_state,
             media::media_press,
+            lyrics::lyrics_state,
+            lyrics::lyrics_online_set,
+            lyrics::lyrics_for,
+            lyrics::lyrics_forget,
             dashweather::dash_weather,
             dashweather::dash_towns,
             deck::deck_state,
